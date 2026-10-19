@@ -51,15 +51,14 @@ export default function ActionPanel(p: ActionPanelProps) {
 
   // Pot-fraction raise-to: call first, then raise by a fraction of the pot after calling.
   const potAfterCall = p.pot + p.callAmount
-  // Default size: raise to 3x the bet you're facing (preflop that's 3 big blinds; facing a raise to
+  // Default size (no button for it, it's just what the box starts at): raise to 3x the bet you're facing (preflop that's 3 big blinds; facing a raise to
   // 6 it's 18). With no bet to face, open for half the pot. Never below the server's floor
   // (min_raise_to) and never more than your stack - the server still judges the amount.
   const threeX = clamp(p.lastBet * 3)
   const defaultTo = p.lastBet > 0 ? threeX : clamp(Math.max(p.bigBlind, potAfterCall / 2))
   const raiseTo = amount ?? defaultTo
   const presets: { label: string; to: number }[] = [
-    { label: "Min", to: p.minRaiseTo },
-    ...(p.lastBet > 0 ? [{ label: "3x", to: threeX }] : []),
+    { label: "Min", to: p.minRaiseTo }, // the server's minimum legal raise
     { label: "½ Pot", to: clamp(p.lastBet + potAfterCall / 2) },
     { label: "¾ Pot", to: clamp(p.lastBet + (potAfterCall * 3) / 4) },
     { label: "Pot", to: clamp(p.lastBet + potAfterCall) },
