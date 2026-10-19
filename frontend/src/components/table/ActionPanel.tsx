@@ -9,8 +9,8 @@
 //   - something to call → no Check
 //   - can't make a full raise → no Raise / sizing (an all-in for more is still allowed)
 //   - nobody else left who can act (everyone else all-in) → only Call or Fold
-// The sizing presets are only *suggestions* for the amount box; the floor is the server's
-// min_raise_to and nothing here re-derives it.
+// The sizing presets are only *suggestions* for the amount box (the default is 3x the bet you
+// face); the floor is the server's min_raise_to and nothing here re-derives it.
 
 import { useEffect, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -41,19 +41,25 @@ interface ActionPanelProps {
 }
 
 export default function ActionPanel(p: ActionPanelProps) {
-  // null = follow the server's floor (min_raise_to) as it changes.
+  // null = use the default size below (recomputed as the server's numbers change).
   const [amount, setAmount] = useState<number | null>(null)
   useEffect(() => setAmount(null), [p.turnKey])
 
   const maxTo = p.stack + p.myBet
   const floor = Math.min(p.minRaiseTo, maxTo)
-  const raiseTo = amount ?? p.minRaiseTo
   const clamp = (v: number) => Math.max(floor, Math.min(maxTo, Math.round(v)))
 
   // Pot-fraction raise-to: call first, then raise by a fraction of the pot after calling.
   const potAfterCall = p.pot + p.callAmount
+  // Default size: raise to 3x the bet you're facing (preflop that's 3 big blinds; facing a raise to
+  // 6 it's 18). With no bet to face, open for half the pot. Never below the server's floor
+  // (min_raise_to) and never more than your stack - the server still judges the amount.
+  const threeX = clamp(p.lastBet * 3)
+  const defaultTo = p.lastBet > 0 ? threeX : clamp(Math.max(p.bigBlind, potAfterCall / 2))
+  const raiseTo = amount ?? defaultTo
   const presets: { label: string; to: number }[] = [
     { label: "Min", to: p.minRaiseTo },
+    ...(p.lastBet > 0 ? [{ label: "3x", to: threeX }] : []),
     { label: "½ Pot", to: clamp(p.lastBet + potAfterCall / 2) },
     { label: "¾ Pot", to: clamp(p.lastBet + (potAfterCall * 3) / 4) },
     { label: "Pot", to: clamp(p.lastBet + potAfterCall) },
