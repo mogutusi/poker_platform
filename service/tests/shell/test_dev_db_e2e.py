@@ -141,7 +141,7 @@ async def test_e2e_hand_record_persists_to_db():
     async with sm() as s:
         hr = (await s.execute(select(HandRecord))).scalar_one()
         assert hr.end_time is not None  # dispatch 盖了墙钟(core 留 None)
-        assert hr.dedupe_key == "r1:1"
+        assert hr.dedupe_key.startswith("r1:1@")  # 房名:序号@开局时间(0113)
         parts = (await s.execute(select(HandParticipant))).scalars().all()
         assert {p.uid for p in parts} == expected_uids  # FK 解析到种子用户(uid 取自同一 world)
 

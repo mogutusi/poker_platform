@@ -80,3 +80,27 @@ def test_action_log_classifies_raise_call_fold():
         ("pre_flop", uid["B"], "fold", 1),
         ("pre_flop", uid["C"], "fold", 2),
     )
+
+
+def test_same_room_and_seq_after_restart_gets_a_new_key():
+    # 0113:后端重启后 hand.seq 从 1 重数。只用「房名:序号」当键,同一房间的新手会撞上库里的旧手,被静默丢掉。
+    from dataclasses import replace
+    from datetime import timedelta
+
+    def record_for(start):
+        world = hand_world(
+            [player("A", 50, seat=0, has_acted=True, hole=KK), player("B", 50, seat=1, has_acted=False, hole=AA)],
+            button=0, status=HandStatus.RIVER, acting_position=1,
+            contributed={"A": 10, "B": 10}, flop=BOARD[:3], turn=BOARD[3], river=BOARD[4],
+        )
+        h = world.rooms["r1"].hand
+        world.rooms["r1"].hand = replace(h, start_time=start)
+        _, events, err = run(world, PlayerAction(origin="B", action=PlayerActionType.CHECK))
+        assert err is None
+        return _record(events).dedupe_key
+
+    from tests.builders import T0
+    first, again, later = record_for(T0), record_for(T0), record_for(T0 + timedelta(days=1))
+    assert first == again  # 同一手重放:键不变,幂等
+    assert first != later  # 重启后同房同序号的新手:键不同,不会被当成重复丢掉
+    assert first.rsplit(":", 1)[0] == "r1"  # 前端按最后一个冒号切房名,仍然切得对

@@ -568,7 +568,10 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
             settled_status.append((p.nickname, p.seat_position, settled, s.new_here))
 
     record = HandRecordWrite(
-        dedupe_key=f"{work.room_name}:{hand.seq}",
+        # 键里带上开局时间(0113):hand.seq 每次重启后端都从 1 重数,只用「房名:序号」的话,同一个房间
+        # (比如一直用的 dev)重启后的新手牌会撞上库里的旧键,被当成「已落过」静默丢掉。开局时间由 shell 盖、
+        # 同一手重放时不变,所以幂等照旧。后缀里不放冒号:前端按最后一个冒号切出房名(rest.ts handRoom)。
+        dedupe_key=f"{work.room_name}:{hand.seq}@{hand.start_time:%Y%m%dT%H%M%S%f}",
         room=work.room_name,  # denormalized 供 HandRecord.room 列过滤(work.room_name 已在函数顶 assert 非 None)
         start_time=hand.start_time,
         final_pot=sum(pot.amount for pot in payout.pots),

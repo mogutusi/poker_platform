@@ -231,7 +231,8 @@ def test_hand_record_persisted():
     world, events, err = run(world, PlayerAction(origin="C", action=CHECK))
     rec = next(e.payload for e in events if isinstance(e, Persist))
     assert isinstance(rec, HandRecordWrite)
-    assert rec.dedupe_key == "r1:1" and rec.final_pot == 300  # 单池 300
+    # 键 = 房名:序号@开局时间(0113:序号重启后从 1 重数,带上开局时间才不会撞上库里的旧手牌)
+    assert rec.dedupe_key == "r1:1@20260101T000000000000" and rec.final_pot == 300  # 单池 300
     assert rec.start_time == T0  # 开局墙钟(core 携带,不读时钟)
     finals = {p.uid: (p.initial_points, p.final_points) for p in rec.participants}
     assert len(finals) == 3
