@@ -47,6 +47,16 @@ export default function PlayerInfoCard({
           : "0 4px 12px rgba(0, 0, 0, 0.6)",
       }}
     >
+      {/* Folded: a FOLD tag on the corner, on top of the grey bar */}
+      {folded && (
+        <div
+          data-fold-tag
+          className="absolute -right-2 -top-2.5 z-10 rounded-md border border-slate-400/60 bg-slate-700 px-1.5 py-0.5 text-[10px] font-extrabold leading-none tracking-wider text-slate-100 shadow-lg"
+        >
+          FOLD
+        </div>
+      )}
+
       {/* Position this hand. The button gets the white dealer-disc look; the blinds are blue. */}
       {position && (
         <div

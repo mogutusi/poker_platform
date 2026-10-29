@@ -61,6 +61,11 @@ function actionBubble(a: LastAction): { text: string; cls: string } {
   }
 }
 
+/** 协议牌的短码,如 "Th";比对摊牌用到的 5 张时用(服务器给的 best_cards 也是协议牌)。 */
+function cardCode(c: { rank: string; suit: string }): string {
+  return c.rank + c.suit
+}
+
 // useSearchParams 让这棵子树只能在客户端渲染,Next 15 要求它落在 Suspense 边界内,
 // 否则整页预渲染报错。故拆成「内层用 searchParams + 外层给边界」两段。
 function GameView() {
@@ -255,6 +260,32 @@ function GameView() {
     for (const r of state.reveals) byNick.set(r.nickname, toUiCards(r.hole_cards))
     return byNick
   }, [state.reveals])
+
+  /**
+   * 摊牌时每个亮牌者的「这手牌」:用到的 5 张 + 名称(服务器算的,见 service/app/core/deck.py best_hand)。
+   * 公共牌上高亮的是赢家那 5 张(平分时取第一个赢家)。牌用协议里的「点数+花色」比对,如 "Th"。
+   */
+  const madeHands = useMemo(() => {
+    const byNick = new Map<string, { best: Set<string>; name: string }>()
+    for (const r of state.reveals) {
+      if (r.hand_name) byNick.set(r.nickname, { best: new Set((r.best_cards ?? []).map(cardCode)), name: r.hand_name })
+    }
+    return byNick
+  }, [state.reveals])
+  const showMadeHands = showingShowdown && boardDone && madeHands.size > 0
+  const showdownWinner = useMemo(() => {
+    const won = new Map((state.lastResult?.winnings ?? []).map((w) => [w.nickname, w.amount]))
+    let best: string | null = null
+    for (const r of state.reveals) if ((won.get(r.nickname) ?? 0) > (best ? (won.get(best) ?? 0) : 0)) best = r.nickname
+    return best
+  }, [state.reveals, state.lastResult])
+  /** 一张牌在摊牌高亮里的样子:在这手牌里 → 抬起 + 发光;不在 → 压暗。不在摊牌 → 不动。 */
+  const madeClass = (inHand: boolean) =>
+    !showMadeHands
+      ? ""
+      : inHand
+        ? "-translate-y-3 ring-2 ring-amber-300 shadow-[0_0_18px_rgba(251,191,36,0.8)] transition-all duration-500"
+        : "brightness-[0.55] transition-all duration-500"
 
   const pot = state.pot
 
@@ -546,7 +577,11 @@ function GameView() {
                       <PokerCard
                         card={communityCards[i]}
                         size="md"
-                        className={cn("h-full w-full", i < 3 ? "flop-slide" : "deal-in")}
+                        className={cn(
+                          "h-full w-full",
+                          i < 3 ? "flop-slide" : "deal-in",
+                          showdownWinner && madeClass(madeHands.get(showdownWinner)?.best.has(cardCode(state.board[i])) ?? false),
+                        )}
                         style={i < 3 ? ({ "--dx": `${-i * 64}px` } as React.CSSProperties) : undefined}
                       />
                     ) : null}
@@ -644,6 +679,24 @@ function GameView() {
               // 自己的座位取自己的底牌,别人的座位只可能取到摊牌亮出来的那份。
               const hand = (tableCardsVisible ? (isCurrent ? myHand : revealed) : null) ?? []
               const lastAction = state.lastActions[seat.player.name]
+              const made = showMadeHands ? madeHands.get(seat.player.name) : undefined
+              // 这个座位两张底牌的协议形(比对「用没用到」):自己取私发的底牌,别人取摊牌亮出的那份
+              const holeWire = isCurrent ? state.yourHoleCards : state.reveals.find((r) => r.nickname === seat.player!.name)?.hole_cards
+              const holeClass = (k: number) => (made && holeWire ? madeClass(made.best.has(cardCode(holeWire[k]))) : "")
+              const madeLabel = made && (
+                <span
+                  data-hand-name={made.name}
+                  className={cn(
+                    "deal-in z-30 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold shadow-lg ring-1",
+                    seat.player.name === showdownWinner
+                      ? "bg-gradient-to-b from-amber-300 to-amber-500 text-black ring-amber-200"
+                      : "bg-black/80 text-slate-100 ring-white/15",
+                  )}
+                >
+                  {seat.player.name === showdownWinner && "★ "}
+                  {made.name}
+                </span>
+              )
               const seatFolded =
                 tableCardsVisible && state.players.find((p) => p.nickname === seat.player!.name)?.status === "folded"
 
@@ -694,11 +747,12 @@ function GameView() {
                     <>
                       {/* Current player: cards on top, half covered by info bar. Folded: no cards at all, just
                           the grey bar (the slot keeps its size so the bar doesn't jump). */}
+                      {madeLabel && <div className="absolute -top-9 left-1/2 -translate-x-1/2">{madeLabel}</div>}
                       {tableCardsVisible && hand.length === 2 && (
                         <div className={cn("relative z-0 flex justify-center -mb-10", currentPlayerFolded && "invisible")}>
                           <div className="flex items-end min-h-[32px]">
-                            <PokerCard card={hand[0]} size="lg" className="origin-bottom -mr-6 -rotate-[10deg]" />
-                            <PokerCard card={hand[1]} size="lg" className="origin-bottom -ml-6 rotate-[10deg]" />
+                            <PokerCard card={hand[0]} size="lg" className={cn("origin-bottom -mr-6 -rotate-[10deg]", holeClass(0))} />
+                            <PokerCard card={hand[1]} size="lg" className={cn("origin-bottom -ml-6 rotate-[10deg]", holeClass(1))} />
                           </div>
                         </div>
                       )}
@@ -732,10 +786,11 @@ function GameView() {
                         // `isHidden` 今天恒为 false(取不到牌就根本不渲染),写成条件式是因为判据在这里:
                         // 朝上与否取决于**服务器发没发这张牌**。局中给对手画牌背还没做,见 TODO 0105·A。
                         <div className="flex origin-center -mr-2">
-                          <PokerCard card={hand[0]} isHidden={!isRevealed} size="lg" className="-mr-2" />
-                          <PokerCard card={hand[1]} isHidden={!isRevealed} size="lg" className="-ml-2" />
+                          <PokerCard card={hand[0]} isHidden={!isRevealed} size="lg" className={cn("-mr-2", holeClass(0))} />
+                          <PokerCard card={hand[1]} isHidden={!isRevealed} size="lg" className={cn("-ml-2", holeClass(1))} />
                         </div>
                       )}
+                      {madeLabel}
                     </>
                   )}
                 </div>
