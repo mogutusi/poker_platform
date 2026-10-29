@@ -284,7 +284,7 @@ function GameView() {
     !showMadeHands
       ? ""
       : inHand
-        ? "-translate-y-3 ring-2 ring-amber-300 shadow-[0_0_18px_rgba(251,191,36,0.8)] transition-all duration-500"
+        ? "-translate-y-1.5 ring-2 ring-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.8)] transition-all duration-500"
         : "brightness-[0.55] transition-all duration-500"
 
   const pot = state.pot
@@ -785,12 +785,15 @@ function GameView() {
                         // 渲染出来还是牌背 —— 而 BACKEND_GUIDE §5 的口径是「摊牌才翻」。
                         // `isHidden` 今天恒为 false(取不到牌就根本不渲染),写成条件式是因为判据在这里:
                         // 朝上与否取决于**服务器发没发这张牌**。局中给对手画牌背还没做,见 TODO 0105·A。
-                        <div className="flex origin-center -mr-2">
-                          <PokerCard card={hand[0]} isHidden={!isRevealed} size="lg" className={cn("-mr-2", holeClass(0))} />
-                          <PokerCard card={hand[1]} isHidden={!isRevealed} size="lg" className={cn("-ml-2", holeClass(1))} />
+                        // 摊牌亮出来的牌用小号(sm),紧贴在信息条下面,名称再贴在牌下:大号会压到桌沿和别的座位
+                        <div className="-mt-1 flex flex-col items-center gap-1">
+                          <div className="flex gap-0.5">
+                            <PokerCard card={hand[0]} isHidden={!isRevealed} size="sm" className={cn("rounded-md", holeClass(0))} />
+                            <PokerCard card={hand[1]} isHidden={!isRevealed} size="sm" className={cn("rounded-md", holeClass(1))} />
+                          </div>
+                          {madeLabel}
                         </div>
                       )}
-                      {madeLabel}
                     </>
                   )}
                 </div>
