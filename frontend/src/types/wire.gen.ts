@@ -40,6 +40,8 @@ export interface ShowdownReveal {
   seat_position: number;
   nickname: string;
   hole_cards: [Card, Card];
+  best_cards?: Card[];
+  hand_name?: string;
 }
 
 export interface NickAmount {

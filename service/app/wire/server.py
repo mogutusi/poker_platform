@@ -42,6 +42,8 @@ class ShowdownReveal(_Frozen):
     seat_position: int  # 摊牌者座位
     nickname: str  # 摊牌者
     hole_cards: tuple[Card, Card]  # 隐私揭示:仅摊牌(HandShowDown)合法公开未弃牌者底牌
+    best_cards: tuple[Card, ...] = ()  # 这手牌用到的 5 张(底牌 + 公共牌里挑最强的 5 张;0114,纯展示)
+    hand_name: str = ""  # 这手牌叫什么,如 "Ten high straight"、"Aces full of Jacks"(0114,纯展示)
 
 
 class NickAmount(_Frozen):

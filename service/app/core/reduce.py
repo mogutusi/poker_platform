@@ -25,7 +25,7 @@ from app.core.commands import (
     Timeout,
     VoteFreeEntry,
 )
-from app.core.deck import BOARD_CARDS, evaluate, shuffled_deck
+from app.core.deck import BOARD_CARDS, best_hand, evaluate, shuffled_deck
 from app.core.domain import EntryVote, Hand, Player, Room, Seat, UserState, Work
 from app.core.enums import (
     HandStatus,
@@ -480,7 +480,13 @@ def _settle_and_end(work: Work, hand: Hand, *, reveal: bool) -> list[Event]:
             assert p.hole_cards is not None  # 在局者开局已发底牌
             strength[p.nickname] = evaluate(board, p.hole_cards)
             reveals.append(
-                ShowdownReveal(seat_position=p.seat_position, nickname=p.nickname, hole_cards=p.hole_cards)
+                ShowdownReveal(
+                    seat_position=p.seat_position,
+                    nickname=p.nickname,
+                    hole_cards=p.hole_cards,
+                    best_cards=(made := best_hand(board, p.hole_cards))[0],
+                    hand_name=made[1],
+                )
             )
         hand.status = HandStatus.SHOWDOWN
         hand.showed = {p.nickname for p in live}
