@@ -597,6 +597,8 @@ def _settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False
                     board=tuple(board),
                     reveals=tuple(r for r in reveals if r.nickname in hand.shown),
                     second_board=tuple(board2),
+                    board_winners=_best_of(strength, hand.shown),
+                    board_winners2=_best_of(strength2, hand.shown) if twice else (),
                 ),
             )
         )
@@ -606,6 +608,15 @@ def _settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False
     departing = {p.nickname for p in hand.players} & set(room.leaving)  # 取在 finalize 清空 leaving 之前
     events += _finalize_hand(work, hand, payout)
     return events + _settlement_copies_for_departing(events, departing)
+
+
+def _best_of(strength: dict[str, int], shown: dict[str, set[int]]) -> tuple[str, ...]:
+    # 这块牌面上(亮出来的人里)牌力最大的人;treys 分越小越强,平手都算(0120,纯展示)
+    seen = {n: v for n, v in strength.items() if shown.get(n) == {0, 1}}
+    if not seen:
+        return ()
+    best = min(seen.values())
+    return tuple(sorted(n for n, v in seen.items() if v == best))
 
 
 def _merge_payouts(a: sidepot.Payout, b: sidepot.Payout) -> sidepot.Payout:
@@ -1565,7 +1576,7 @@ def _rabbit_hunt(work: Work, cmd: RabbitHunt) -> ReduceResult:
 def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
     # 亮牌(0116 / 0117 / 0119)。两种时机:
     #   手牌进行中:只剩两个人(单挑)时,还在局的人可以亮**一张**给对面看,也可以收回(cards=() = 收回),
-    #               收回后可以改亮另一张。结束时亮着的那张照样留在桌上、记进手牌历史。
+    #               收回后只能再亮同一张(不能换另一张,免得前后亮出两张)。结束时亮着的那张照样留在桌上、记进手牌历史。
     #   两手之间:上一手发到牌、**还坐在桌上打**(没起身 / 没暂离)的人,可以亮一张或两张;亮了不收回。
     #             新一手开始就不能亮了。
     room = work.room
@@ -1583,6 +1594,11 @@ def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
             return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌进行中只有单挑时,还在局的人才能亮牌")
         if len(picked) > 1:
             return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌进行中只能亮一张")
+        locked = hand.show_locked.get(nick)
+        if picked and locked is not None and picked != {locked}:
+            return [], Err(ErrorCode.NOTHING_TO_SHOW, "这手已经亮过另一张了,只能再亮那一张")
+        if picked:
+            hand.show_locked[nick] = next(iter(picked))
         if hand.shown.get(nick, set()) == picked:
             return [], None  # 没变:幂等
         if picked:

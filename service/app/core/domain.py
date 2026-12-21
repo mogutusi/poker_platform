@@ -55,6 +55,8 @@ class Hand:
     # 亮给别人看的底牌(0116):昵称 → 亮了哪几张(0 左 / 1 右)。摊牌时赢家、或有人全下时所有人自动亮;
     # 输家默认盖牌。和 showed(「打到了摊牌」,统计用)不是一回事。
     shown: dict[str, set[int]] = field(default_factory=dict)
+    # 单挑中途亮过哪一张(0120):亮过一次就锁定这一张,收回后只能再亮同一张,不能换另一张(免得前后亮出两张)
+    show_locked: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

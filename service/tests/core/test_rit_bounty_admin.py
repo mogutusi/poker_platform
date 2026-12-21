@@ -85,6 +85,7 @@ def test_both_agree_runs_twice_and_splits_the_pot():
     sd = msgs(events, HandShowDown)[0]
     assert sd.board == (*FLOP, TURN, RIVER)
     assert sd.second_board == (*FLOP, TURN2, RIVER2)  # 第二块只补发 turn/river,flop 共用
+    assert (sd.board_winners, sd.board_winners2) == (("A",), ("B",))  # 第一块 A 赢,第二块 B 赢
     names = {r.nickname: (r.hand_name, r.hand_name2) for r in sd.reveals}
     assert names["A"] == ("Three of a kind, Aces", "Aces full of Kings")
     assert names["B"] == ("Three of a kind, Kings", "Four of a kind, Kings")
@@ -435,11 +436,13 @@ def test_mid_hand_show_is_one_card_and_can_be_taken_back():
     assert err is None
     shown = msgs(events, CardsShown)[0]
     assert (shown.left, shown.right) == (None, None)
-    world, events, _ = run(world, ShowCards(origin="B", cards=(1,)))  # 改亮另一张
-    assert (msgs(events, CardsShown)[0].left, msgs(events, CardsShown)[0].right) == (None, card("Ks"))
+    _, _, err = run(world, ShowCards(origin="B", cards=(1,)))  # 收回后不能换另一张
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
+    world, events, err = run(world, ShowCards(origin="B", cards=(0,)))  # 同一张可以再亮
+    assert err is None and msgs(events, CardsShown)[0].left == card("Kc")
     world, events, _ = run(world, PlayerAction(origin="B", action=FOLD))
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
-    assert next(p for p in record.participants if p.seat_position == 1).shown == "??Ks"
+    assert next(p for p in record.participants if p.seat_position == 1).shown == "Kc??"
 
 
 def test_cannot_show_after_sitting_out_or_standing_up():

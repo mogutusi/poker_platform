@@ -127,6 +127,10 @@ class HandShowDown(ServerMessage):
     board: tuple[Card, ...]  # 完整 5 张公共牌
     reveals: tuple[ShowdownReveal, ...]  # 未弃牌者底牌(底牌唯一合法公开点,见 core.md 不变量 3)
     second_board: tuple[Card, ...] = ()  # 发两次时的第二块完整牌面(0115;只发一次为空)
+    # 每块牌面上牌力最大的人(0120,纯展示:高亮赢的那 5 张用;平手可能多人)。只算亮出来的人里比,
+    # 不等于谁分到多少钱(边池另算,见 HandEnded)。发两次时 board_winners2 是第二块的。
+    board_winners: tuple[str, ...] = ()
+    board_winners2: tuple[str, ...] = ()
 
 
 class HandEnded(ServerMessage):

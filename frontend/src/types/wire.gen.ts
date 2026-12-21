@@ -125,6 +125,8 @@ export interface HandShowDown {
   board: Card[];
   reveals: ShowdownReveal[];
   second_board?: Card[];
+  board_winners?: string[];
+  board_winners2?: string[];
 }
 
 export interface HandEnded {
