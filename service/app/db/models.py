@@ -74,6 +74,14 @@ class HandActionLog(SQLModel, table=True):
     actions: str = Field(default="[]", sa_column=Column(Text, nullable=False))
 
 
+class HandShown(SQLModel, table=True):
+    # 别人看得到的底牌(0116):摊牌时自动亮的(赢家 / 全下),和两手之间自己选择亮的(可以只亮一张)。
+    # cards 形如 "AsKd" / "As??" / "??Kd"。没有这一行 = 盖牌。单独成表:启动时 create_all 自动建出。
+    hand_id: int = Field(foreign_key="handrecord.id", primary_key=True)
+    uid: int = Field(foreign_key="user.id", primary_key=True)
+    cards: str = Field(max_length=4)
+
+
 class ChipGrant(SQLModel, table=True):
     # 管理员加筹码的账(0115,事件写,追加)。线下收钱、线上加码:每一笔谁加给谁、多少、什么时候、加到哪,都在这里。
     # 单独成表:启动时 create_all 自动建出(同 0110),老库不用先跑迁移。

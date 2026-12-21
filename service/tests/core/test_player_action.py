@@ -201,9 +201,9 @@ def test_showdown_single_pot_high_hand_wins():
     assert all(s.in_game_points == 0 for s in room.seats if s is not None)
     assert room.users_in_room == {"A": UserStatus.SITTING_IN, "B": UserStatus.SITTING_IN, "C": UserStatus.SITTING_IN}
 
-    # 事件:PlayerActed → HandShowDown(揭示 3 人底牌、5 张 board)→ HandEnded → Persist → ClearAction
+    # 事件:PlayerActed → HandShowDown(5 张 board;只亮赢家 B,输家 A/C 自动盖牌,0116)→ HandEnded → Persist → ClearAction
     showdown = next(e.msg for e in events if isinstance(e, Broadcast) and isinstance(e.msg, HandShowDown))
-    assert len(showdown.board) == 5 and {r.nickname for r in showdown.reveals} == {"A", "B", "C"}
+    assert len(showdown.board) == 5 and {r.nickname for r in showdown.reveals} == {"B"}
     ended = next(e.msg for e in events if isinstance(e, Broadcast) and isinstance(e.msg, HandEnded))
     assert {w.nickname: w.amount for w in ended.winnings} == {"B": 300}
     # stacks 是结算后的座位筹码上 wire(BUG-20):断言的是与 commit 后座位的派生关系,不是字面量。

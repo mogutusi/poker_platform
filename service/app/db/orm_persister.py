@@ -10,10 +10,10 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.events import PersistPayload
-from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite, ShownCardsWrite
 from app.db.dm_records import DMReadCursorWrite, DMWrite
 from app.db.queries import as_utc
-from app.db.models import ChipGrant, DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, User
+from app.db.models import ChipGrant, DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
 
 log = logging.getLogger(__name__)
 
@@ -93,8 +93,22 @@ class OrmPersister:
                 await self._insert_dm(session, payload)
             case ChipGrantWrite():
                 await self._insert_chip_grant(session, payload)
+            case ShownCardsWrite():
+                await self._merge_shown(session, payload)
             case _:
                 log.warning("OrmPersister unknown event write %s, skipped", type(payload).__name__)
+
+    async def _merge_shown(self, session: AsyncSession, payload: ShownCardsWrite) -> None:
+        # 两手之间补亮的牌(0116):找到那一手,把亮了的那几张并进 HandShown(重放幂等:并集不变)。
+        hand_id = await session.scalar(select(HandRecord.id).where(HandRecord.dedupe_key == payload.record_key))
+        if hand_id is None:
+            log.warning("ShownCardsWrite: hand %s not found, skipped", payload.record_key)
+            return
+        row = await session.get(HandShown, (hand_id, payload.uid))
+        if row is None:
+            session.add(HandShown(hand_id=hand_id, uid=payload.uid, cards=payload.cards))
+        else:
+            row.cards = merge_shown(row.cards, payload.cards)
 
     async def _insert_chip_grant(self, session: AsyncSession, payload: ChipGrantWrite) -> None:
         # 加筹码账幂等 INSERT(0115):同 grant_key 已在就跳过(整批重试不重记)。
@@ -173,6 +187,8 @@ class OrmPersister:
                     showed=part.showed,
                 )
             )
+            if part.shown:
+                session.add(HandShown(hand_id=record.id, uid=part.uid, cards=part.shown))
         session.add(
             HandDetail(
                 hand_id=record.id,
@@ -182,3 +198,10 @@ class OrmPersister:
             )
         )
         session.add(HandActionLog(hand_id=record.id, actions=json.dumps([list(a) for a in payload.actions])))
+
+
+def merge_shown(a: str, b: str) -> str:
+    # "As??" + "??Kd" → "AsKd"(0116):两张各取亮了的那份。
+    a = a if len(a) == 4 else "????"
+    b = b if len(b) == 4 else "????"
+    return "".join(x if x != "??" else y for x, y in ((a[0:2], b[0:2]), (a[2:4], b[2:4])))

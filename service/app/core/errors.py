@@ -16,6 +16,10 @@ class ErrorCode(StrEnum):
     NOT_ADMIN = "NOT_ADMIN"  # 只有管理员账号能加筹码(0115)
     INVALID_AMOUNT = "INVALID_AMOUNT"  # 加筹码额度非法(0115)
     NO_SUCH_PLAYER = "NO_SUCH_PLAYER"  # 加筹码对象不在这个房间(0115)
+    CHIP_REQUEST_PENDING = "CHIP_REQUEST_PENDING"  # 已经有一张待批的加筹码申请(0116)
+    NO_SUCH_REQUEST = "NO_SUCH_REQUEST"  # 没有这张申请(已批 / 已拒 / 已撤)(0116)
+    NOTHING_TO_SHOW = "NOTHING_TO_SHOW"  # 没有可亮的牌(不在上一手里,或这手已经开始)(0116)
+    TABLE_CLOSED = "TABLE_CLOSED"  # 只开一张桌(0116):别的房名进不去
     INVALID_BUY_IN = "INVALID_BUY_IN"  # 买入额非法(≤0 由 reduce 兜;SetBuyIn 上下限由 shell 按 gameconfig.MIN/MAX_BUY_IN 防护,见 config.md)
     INVALID_SMALL_BLIND = "INVALID_SMALL_BLIND"  # 小盲额非法(≤0 由 reduce 兜;上下限由 shell 按 gameconfig.MIN/MAX_SMALL_BLIND 防护,见 config.md)
     HAND_IN_PROGRESS = "HAND_IN_PROGRESS"  # 手牌进行中不可执行该操作

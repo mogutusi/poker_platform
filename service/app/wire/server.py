@@ -201,6 +201,40 @@ class SevenDeuceBounty(ServerMessage):
     total: int
 
 
+class ChipRequestView(_Frozen):
+    # 一张待批的加筹码申请(0116)。
+    id: int
+    nickname: str
+    amount: int
+
+
+class ChipRequestOpened(ServerMessage):
+    # 有人申请加筹码(0116)。管理员据此批 / 拒;申请人据此看到「等待批准」。
+    type: Literal["chip_request_opened"] = "chip_request_opened"
+    id: int
+    nickname: str
+    amount: int
+
+
+class ChipRequestClosed(ServerMessage):
+    # 申请有了结果(0116):批准(随后有 ChipsAdded)、拒绝、或本人撤回 / 离开了房间。
+    type: Literal["chip_request_closed"] = "chip_request_closed"
+    id: int
+    nickname: str
+    amount: int
+    outcome: Literal["approved", "rejected", "cancelled"]
+    by: str = ""  # 谁处理的(管理员 / 本人)
+
+
+class CardsShown(ServerMessage):
+    # 有人亮了底牌(0116):两手之间主动亮,可以只亮一张。没亮的那张为 null。
+    type: Literal["cards_shown"] = "cards_shown"
+    nickname: str
+    seat_position: int | None = None
+    left: Card | None = None
+    right: Card | None = None
+
+
 class ChipsAdded(ServerMessage):
     # 管理员加了筹码(0115),全房可见,方便对账。
     type: Literal["chips_added"] = "chips_added"
@@ -247,6 +281,7 @@ class StateSnapshot(ServerMessage):
     seven_deuce: bool = False  # 7-2 奖励开着没(0115)
     action_timeout: int = 45  # 行动倒计时秒数(客户端画时钟)
     rit: RitView | None = None  # 进行中的「发两次」征求(0115);没在问为 None
+    chip_requests: tuple[ChipRequestView, ...] = ()  # 待批的加筹码申请(0116)
 
 
 class ChatMessage(ServerMessage):
@@ -333,5 +368,8 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     RitResolved,
     SevenDeuceBounty,
     ChipsAdded,
+    ChipRequestOpened,
+    ChipRequestClosed,
+    CardsShown,
     ErrorMessage,
 )

@@ -52,6 +52,27 @@ class Hand:
     rit_pending: set[str] | None = None
     rit_yes: set[str] = field(default_factory=set)  # 已同意的人;等于 rit_pending 即发两次
     rit_base: int = 0  # 征求时已发的公共牌张数:第二轮只补发其后的牌
+    # 亮给别人看的底牌(0116):昵称 → 亮了哪几张(0 左 / 1 右)。摊牌时赢家、或有人全下时所有人自动亮;
+    # 输家默认盖牌。和 showed(「打到了摊牌」,统计用)不是一回事。
+    shown: dict[str, set[int]] = field(default_factory=dict)
+
+
+@dataclass
+class ChipRequest:
+    # 玩家的加筹码申请(0116):管理员在别处收到钱后批准,才真正加上。
+    id: int
+    nickname: str
+    amount: int
+
+
+@dataclass
+class LastHand:
+    # 上一手结束时留下的东西(0116):谁拿着什么底牌、已经亮了哪几张,供两手之间的「亮牌」用。
+    record_key: str  # 这手的手牌记录键(HandRecordWrite.dedupe_key):补亮的牌要记到这手上
+    holes: dict[str, tuple[Card, Card]]
+    seats: dict[str, int]
+    uids: dict[str, int]
+    shown: dict[str, set[int]]
 
 
 @dataclass
@@ -86,6 +107,9 @@ class Room:
     sitting_out_next: set[str] = field(default_factory=set)  # 局中请求 SITTING_OUT、延到手尾生效(留房、下手不发)
     seven_deuce: bool = False  # 7-2 奖励(0115):拿 7-2 赢下底池,其余每位发到牌的人付 2 个大盲
     pending_topups: dict[str, int] = field(default_factory=dict)  # 管理员加的筹码,人在手里时先记着,手尾并进座位(0115)
+    chip_requests: dict[int, "ChipRequest"] = field(default_factory=dict)  # 待批的加筹码申请(0116),id → 申请
+    next_chip_request: int = 1  # 下一张申请的 id(房内单调)
+    last_hand: "LastHand | None" = None  # 上一手的底牌(0116):两手之间玩家可以选择亮牌;新一手开始清掉
     action_timeout: int = 45  # 行动倒计时秒数(建房时 shell 从 gameconfig 盖;客户端画时钟用)
     rit_timeout: int = 12  # 发两次表态窗口秒数(同上)
     chat_history: "deque[ChatMessage]" = field(default_factory=deque)  # 房聊环形历史(纯展示,规则不读;随房生灭,0071)。生产房经 _join_room 建,maxlen=RoomCreate.chat_history_size;直接构造默认无界(测试用)

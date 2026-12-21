@@ -38,6 +38,8 @@ class GameConfig(BaseSettings):
     # ── 管理员(0115)──
     # 能给别人加筹码的账号昵称,逗号分隔(如 "yang")。线下收钱、线上手动加码用;每一笔都记账(chipgrant 表)。
     ADMIN_NICKNAMES: str = ""
+    # 只开一张桌(0116):非空时只能进这个房名,别的房名一律拒(TABLE_CLOSED)。留空 = 任意房名都能开(测试隔离用)。
+    ONLY_ROOM: str = ""
 
     @property
     def admin_nicknames(self) -> frozenset[str]:

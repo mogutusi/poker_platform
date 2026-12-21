@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import gameconfig
 from app.auth.session import SessionStore
-from app.db.queries import list_hands, load_hand_details, load_user_by_nick
+from app.db.queries import list_hands, load_hand_details, load_shown_cards, load_user_by_nick
 from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_response
 
 
@@ -28,7 +28,8 @@ class HandParticipantView(BaseModel):
     net: int  # 本手盈亏 = final_points - initial_points(便利派生)
     # ↓ 0110 起的明细;更早的手没有,给 None / False
     seat_position: int | None = None  # 本手座位(前端据此和 button_position 推 BTN/SB/BB…)
-    hole_cards: list[str] | None = None  # 底牌,如 ["As","Kd"];**只给本人,或摊牌亮过牌的人**,其余恒为 None
+    # 底牌,如 ["As","Kd"];**只给本人,或别人亮给大家看过的**(0116 起可以只亮一张:没亮的那张为 None),其余恒为 None
+    hole_cards: list[str | None] | None = None
     showed: bool = False  # 摊牌时亮了牌
 
 
@@ -97,18 +98,29 @@ def make_hands_router(
             sessionmaker, room=room, participant_uid=participant_uid, before_id=before, limit=limit
         )
         details, part_details = await load_hand_details(sessionmaker, [r[0] for r in rows])
+        shown_cards = await load_shown_cards(sessionmaker, [r[0] for r in rows])
 
         def participant(hid: int, n: str, i: int, f: int) -> HandParticipantView:
             d = part_details.get(hid, {}).get(n)
-            # 隐私边界(core.md 不变量 3,0110 修订):底牌只给本人,或摊牌时亮过的人——和牌桌上看到的一样多。
-            visible = d is not None and d.hole_cards and (n == session.nickname or d.showed)
+            # 隐私边界(core.md 不变量 3,0110 / 0116 修订):底牌只给本人,或亮给大家看过的那几张——和牌桌上看到的一样多。
+            # 0116 起「亮没亮」记在 HandShown(输家可以盖牌、可以只亮一张);更早的手没有这张表的行,沿用「打到摊牌就亮」。
+            hole: list[str | None] | None = None
+            if d is not None and d.hole_cards:
+                if n == session.nickname:
+                    hole = list(_split_cards(d.hole_cards))
+                elif hid in shown_cards:
+                    seen = shown_cards[hid].get(n, "")
+                    if seen:
+                        hole = [None if seen[i : i + 2] == "??" else seen[i : i + 2] for i in (0, 2)]
+                elif d.showed:
+                    hole = list(_split_cards(d.hole_cards))
             return HandParticipantView(
                 nickname=n,
                 initial_points=i,
                 final_points=f,
                 net=f - i,
                 seat_position=d.seat_position if d else None,
-                hole_cards=_split_cards(d.hole_cards) if visible else None,
+                hole_cards=hole,
                 showed=d.showed if d else False,
             )
 

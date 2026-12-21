@@ -128,7 +128,25 @@ class SetSevenDeuce(Command):
 
 
 @dataclass(frozen=True, slots=True)
-class AdminAddChips(Command):
-    # 管理员给某人加筹码(0115)。权限在 shell 校验(ADMIN_NICKNAMES),core 不读配置;这里只管怎么加。
-    target: str  # 加给谁(须在同一房间)
-    amount: int  # 加多少(正数)
+class RequestChips(Command):
+    # 玩家申请加筹码(0116):在别处付了钱,开一张申请等管理员批。一人同时只能有一张。额度上下限由 shell 防护。
+    amount: int
+
+
+@dataclass(frozen=True, slots=True)
+class CancelChipRequest(Command):
+    # 撤回自己的申请(0116)。
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveChipRequest(Command):
+    # 管理员批准 / 拒绝一张申请(0116)。权限在 shell 校验(ADMIN_NICKNAMES),core 不读配置。
+    request_id: int
+    approve: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ShowCards(Command):
+    # 手牌结束后亮牌(0116):0 = 左边那张,1 = 右边那张;两张都给就是全亮。不亮 = 盖牌,什么都不用发。
+    cards: tuple[int, ...]

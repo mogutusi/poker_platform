@@ -1,13 +1,33 @@
 """0115:全下后「发两次」、7-2 奖励、管理员加筹码。"""
 
-from app.core.commands import AdminAddChips, PlayerAction, RitVote, SetSevenDeuce, Timeout
+from app.core.commands import (
+    CancelChipRequest,
+    LeaveRoom,
+    PlayerAction,
+    RequestChips,
+    ResolveChipRequest,
+    RitVote,
+    SetSevenDeuce,
+    ShowCards,
+    Timeout,
+)
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, Persist, TurnChanged
-from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite, ShownCardsWrite
 from app.core.reduce import RIT_TIMER_NICK
 from app.core.domain import UserState
-from app.wire.server import ChipsAdded, HandEnded, HandShowDown, RitOffered, RitResolved, SevenDeuceBounty
+from app.wire.server import (
+    CardsShown,
+    ChipRequestClosed,
+    ChipRequestOpened,
+    ChipsAdded,
+    HandEnded,
+    HandShowDown,
+    RitOffered,
+    RitResolved,
+    SevenDeuceBounty,
+)
 from tests.builders import card, hand_world, make_table, player, run, seat
 
 BET = PlayerActionType.BET
@@ -138,7 +158,8 @@ def test_seven_deuce_bounty_paid_by_everyone_dealt_in():
     # A:剩 40 + 底池 34 + 奖励 8 = 82;B:50 - 4;C:50 - 4
     assert (room.seats[0].points, room.seats[1].points, room.seats[2].points) == (82, 46, 46)
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
-    assert next(p for p in record.participants if p.seat_position == 0).showed  # 历史里能看到他的 7-2
+    a = next(p for p in record.participants if p.seat_position == 0)
+    assert a.shown == "7c2d" and not a.showed  # 历史里能看到他的 7-2;没打到摊牌,统计不算摊牌
 
 
 def test_no_bounty_when_off_or_not_seven_deuce():
@@ -160,7 +181,7 @@ def test_seven_deuce_toggle_is_a_room_setting():
     assert msgs(events, type(events[0].msg))[0].seven_deuce is True  # RoomConfigChanged 带上它
 
 
-# ── 管理员加筹码 ──
+# ── 加筹码申请(0116)──
 def _table_with_watcher():
     world = make_table({0: seat("yang", 100, new_here=False), 1: seat("bob", 0, new_here=False)})
     room = world.rooms["r1"]
@@ -169,26 +190,70 @@ def _table_with_watcher():
     return world
 
 
-def test_add_chips_to_a_busted_seat_between_hands():
-    world = _table_with_watcher()
-    world, events, err = run(world, AdminAddChips(origin="yang", target="bob", amount=200))
+def _request(world, nick, amount):
+    world, events, err = run(world, RequestChips(origin=nick, amount=amount))
     assert err is None
+    opened = msgs(events, ChipRequestOpened)[0]
+    assert (opened.nickname, opened.amount) == (nick, amount)
+    return world, opened.id
+
+
+def test_request_then_approve_puts_chips_on_a_busted_seat():
+    world, rid = _request(_table_with_watcher(), "bob", 200)
+    assert world.rooms["r1"].seats[1].points == 0  # 申请本身不加
+    world, events, err = run(world, ResolveChipRequest(origin="yang", request_id=rid, approve=True))
+    assert err is None
+    closed = msgs(events, ChipRequestClosed)[0]
+    assert (closed.outcome, closed.by) == ("approved", "yang")
     assert world.rooms["r1"].seats[1].points == 200
     added = msgs(events, ChipsAdded)[0]
     assert (added.nickname, added.amount, added.by, added.applied, added.stack) == ("bob", 200, "yang", "seat", 200)
     grant = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, ChipGrantWrite))
     assert (grant.amount, grant.applied, grant.room) == (200, "seat", "r1")
+    assert world.rooms["r1"].chip_requests == {}
 
 
-def test_add_chips_to_someone_without_a_seat_goes_to_their_account():
-    world = _table_with_watcher()
-    world, events, err = run(world, AdminAddChips(origin="yang", target="carol", amount=300))
+def test_reject_adds_nothing():
+    world, rid = _request(_table_with_watcher(), "bob", 200)
+    world, events, err = run(world, ResolveChipRequest(origin="yang", request_id=rid, approve=False))
+    assert err is None and msgs(events, ChipRequestClosed)[0].outcome == "rejected"
+    assert msgs(events, ChipsAdded) == [] and world.rooms["r1"].seats[1].points == 0
+    assert not any(isinstance(e, Persist) for e in events)
+    _, _, err = run(world, ResolveChipRequest(origin="yang", request_id=rid, approve=True))  # 处理过就没了
+    assert err.code is ErrorCode.NO_SUCH_REQUEST
+
+
+def test_one_request_at_a_time_and_cancel():
+    world, rid = _request(_table_with_watcher(), "bob", 200)
+    _, _, err = run(world, RequestChips(origin="bob", amount=100))
+    assert err.code is ErrorCode.CHIP_REQUEST_PENDING
+    world, events, err = run(world, CancelChipRequest(origin="bob"))
+    assert err is None and msgs(events, ChipRequestClosed)[0].outcome == "cancelled"
+    world, _ = _request(world, "bob", 100)  # 撤了可以重新申请
+
+
+def test_watcher_request_goes_to_account():
+    world, rid = _request(_table_with_watcher(), "carol", 300)
+    world, events, err = run(world, ResolveChipRequest(origin="yang", request_id=rid, approve=True))
     assert err is None and world.users["carol"].points == 350
     assert any(isinstance(e, Persist) and isinstance(e.payload, PointsWrite) for e in events)
     assert msgs(events, ChipsAdded)[0].applied == "account"
 
 
-def test_add_chips_mid_hand_lands_after_the_hand_and_is_not_counted_as_winnings():
+def test_leaving_cancels_the_request_and_snapshot_lists_open_ones():
+    world, _ = _request(_table_with_watcher(), "carol", 300)
+    world, _ = _request(world, "bob", 50)
+    from app.core.reduce import _state_snapshot
+
+    snap = _state_snapshot(world.rooms["r1"], "r1", for_nick="yang")
+    assert [(r.nickname, r.amount) for r in snap.chip_requests] == [("carol", 300), ("bob", 50)]
+    world, events, err = run(world, LeaveRoom(origin="carol"))
+    assert err is None
+    assert [(c.nickname, c.outcome) for c in msgs(events, ChipRequestClosed)] == [("carol", "cancelled")]
+    assert [r.nickname for r in world.rooms["r1"].chip_requests.values()] == ["bob"]
+
+
+def test_approve_mid_hand_lands_after_the_hand_and_is_not_counted_as_winnings():
     world = hand_world(
         [
             player("A", 40, seat=0, bet_amount=10, has_acted=True, hole=TRIP_ACES),
@@ -197,25 +262,93 @@ def test_add_chips_mid_hand_lands_after_the_hand_and_is_not_counted_as_winnings(
         button=0, status=HandStatus.RIVER, last_bet=10, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, AdminAddChips(origin="A", target="B", amount=100))
+    world, rid = _request(world, "B", 100)
+    world, events, err = run(world, ResolveChipRequest(origin="A", request_id=rid, approve=True))
     assert err is None and msgs(events, ChipsAdded)[0].applied == "after_hand"
     assert world.rooms["r1"].seats[1].points == 0  # 还在手里:先不动
     world, events, err = run(world, PlayerAction(origin="B", action=FOLD))
     assert err is None
     assert world.rooms["r1"].seats[1].points == 150  # 手尾:剩 50 + 加码 100
-    stacks = {s.nickname: s.points for s in msgs(events, HandEnded)[0].stacks}
-    assert stacks["B"] == 150
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     assert next(p for p in record.participants if p.seat_position == 1).final_points == 50  # 记录不算加码
     assert msgs(events, ChipsAdded)[0].applied == "seat"
 
 
-def test_add_chips_rejects_bad_amount_and_unknown_player():
-    world = _table_with_watcher()
-    _, _, err = run(world, AdminAddChips(origin="yang", target="bob", amount=0))
+def test_bad_amount_rejected_in_core_too():
+    _, _, err = run(_table_with_watcher(), RequestChips(origin="bob", amount=0))
     assert err.code is ErrorCode.INVALID_AMOUNT
-    _, _, err = run(world, AdminAddChips(origin="yang", target="zed", amount=10))
-    assert err.code is ErrorCode.NO_SUCH_PLAYER
+
+
+# ── 亮牌 / 盖牌(0116)──
+def _river_showdown(*, all_in=False):
+    # A 下注 10,B 跟 → 摊牌:A 三条 A 赢,B 三条 K 输
+    b_status = PlayerStatus.ALLIN if all_in else PlayerStatus.ACTIVE
+    return hand_world(
+        [
+            player("A", 40, seat=0, bet_amount=10, has_acted=True, hole=TRIP_ACES),
+            player("B", 50, seat=1, bet_amount=0, has_acted=False, hole=TRIP_KINGS, status=b_status),
+        ],
+        button=0, status=HandStatus.RIVER, last_bet=10, acting_position=1,
+        contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
+    )
+
+
+def test_showdown_shows_the_winner_and_mucks_the_loser():
+    world, events, err = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    assert err is None
+    sd = msgs(events, HandShowDown)[0]
+    assert [r.nickname for r in sd.reveals] == ["A"]  # 输家 B 自动盖牌
+    record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
+    parts = {p.seat_position: p for p in record.participants}
+    assert parts[0].shown == "AcAd" and parts[1].shown == ""
+    assert parts[0].showed and parts[1].showed  # 两人都打到了摊牌(统计照旧)
+
+
+def test_loser_can_show_one_card_then_the_other():
+    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, events, err = run(world, ShowCards(origin="B", cards=(1,)))
+    assert err is None
+    shown = msgs(events, CardsShown)[0]
+    assert (shown.nickname, shown.left, shown.right) == ("B", None, card("Ks"))
+    w = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, ShownCardsWrite))
+    assert w.cards == "??Ks" and w.record_key.startswith("r1:1@")
+    world, events, err = run(world, ShowCards(origin="B", cards=(0,)))
+    shown = msgs(events, CardsShown)[0]
+    assert (shown.left, shown.right) == (card("Kc"), card("Ks"))
+    _, events, err = run(world, ShowCards(origin="B", cards=(0, 1)))  # 全亮过了:幂等
+    assert err is None and events == []
+
+
+def test_winner_without_showdown_can_show():
+    world = _three_handed(False, (card("7c"), card("2d")))
+    world, _, _ = run(world, PlayerAction(origin="B", action=FOLD))
+    world, events, err = run(world, ShowCards(origin="A", cards=(0, 1)))
+    assert err is None and msgs(events, CardsShown)[0].left == card("7c")
+    world, events, err = run(world, ShowCards(origin="C", cards=(0,)))  # 弃了牌的也能亮
+    assert err is None
+
+
+def test_all_in_showdown_shows_everyone():
+    # A 已经全下,B 跟 → 有人全下:两家的牌都翻开
+    world = _river_showdown(all_in=False)
+    world.rooms["r1"].hand.players[0].status = PlayerStatus.ALLIN
+    world.rooms["r1"].hand.players[0].points = 0
+    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=10))
+    assert err is None
+    assert sorted(r.nickname for r in msgs(events, HandShowDown)[0].reveals) == ["A", "B"]
+
+
+def test_cannot_show_when_not_dealt_in_or_once_next_hand_starts():
+    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world.rooms["r1"].users_in_room["zed"] = UserStatus.WATCHING
+    world.users["zed"] = UserState(uid=7, nickname="zed", points=0, room="r1")
+    _, _, err = run(world, ShowCards(origin="zed", cards=(0,)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
+    _, _, err = run(world, ShowCards(origin="B", cards=(2,)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
+    world.rooms["r1"].last_hand = None  # 新一手开始时清掉(见 _start_hand)
+    _, _, err = run(world, ShowCards(origin="B", cards=(0,)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
 
 
 def test_rit_timer_routes_to_its_room_through_checkout():

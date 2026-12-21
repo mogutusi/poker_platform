@@ -11,14 +11,14 @@ from sqlalchemy.pool import StaticPool
 from app import gameconfig
 from app.auth.channel import derive_rest_keys, open_envelope, seal_envelope
 from app.auth.session import SessionStore
-from app.core.commands import AdminAddChips
+from app.core.commands import RequestChips, ResolveChipRequest
 from app.core.records import ChipGrantWrite
 from app.db.engine import create_all, make_engine, make_sessionmaker
 from app.db.models import ChipGrant, User
 from app.db.orm_persister import OrmPersister
 from app.rest.admin import make_admin_router
 from app.rest.secure import SecureRequest
-from app.shell.receiver import ADMIN_MAX_GRANT, _guard_admin
+from app.shell.receiver import ADMIN_MAX_GRANT, _guard_admin, _guard_chip_request
 from app.wire import client as wire_client
 from tests.shell._fakes import drain, make_conn
 
@@ -31,24 +31,38 @@ def _admin_is_yang(monkeypatch):
 
 
 # ── 收端防护 ──
-def test_admin_passes_with_connection_nick():
+def test_admin_can_resolve():
     conn = make_conn("yang")
-    cmd = _guard_admin(conn, wire_client.AdminAddChips(nickname="bob", amount=200))
-    assert isinstance(cmd, AdminAddChips) and (cmd.origin, cmd.target, cmd.amount) == ("yang", "bob", 200)
+    cmd = _guard_admin(conn, wire_client.ResolveChipRequest(request_id=3, approve=True))
+    assert isinstance(cmd, ResolveChipRequest) and (cmd.origin, cmd.request_id, cmd.approve) == ("yang", 3, True)
     assert drain(conn) == []
 
 
-def test_non_admin_is_refused_before_reduce():
+def test_non_admin_cannot_approve():
     conn = make_conn("bob")
-    assert _guard_admin(conn, wire_client.AdminAddChips(nickname="bob", amount=200)) is None
+    assert _guard_admin(conn, wire_client.ResolveChipRequest(request_id=3, approve=True)) is None
     assert [e.code.value for e in drain(conn)] == ["NOT_ADMIN"]
 
 
+def test_anyone_can_request_within_bounds():
+    conn = make_conn("bob")
+    cmd = _guard_chip_request(conn, wire_client.RequestChips(amount=200))
+    assert isinstance(cmd, RequestChips) and (cmd.origin, cmd.amount) == ("bob", 200)
+
+
 @pytest.mark.parametrize("amount", [0, -5, ADMIN_MAX_GRANT + 1])
-def test_bad_amount_refused(amount):
-    conn = make_conn("yang")
-    assert _guard_admin(conn, wire_client.AdminAddChips(nickname="bob", amount=amount)) is None
+def test_bad_request_amount_refused(amount):
+    conn = make_conn("bob")
+    assert _guard_chip_request(conn, wire_client.RequestChips(amount=amount)) is None
     assert [e.code.value for e in drain(conn)] == ["INVALID_AMOUNT"]
+
+
+def test_merge_shown_cards():
+    from app.db.orm_persister import merge_shown
+
+    assert merge_shown("As??", "??Kd") == "AsKd"
+    assert merge_shown("As??", "As??") == "As??"
+    assert merge_shown("", "??Kd") == "??Kd"
 
 
 # ── 账本落库 ──
@@ -117,3 +131,15 @@ async def test_ledger_is_admin_only():
     with pytest.raises(HTTPException) as e:
         await _call(sm, store, sid, session)
     assert e.value.status_code == 403
+
+
+# ── 只开一张桌(0116)──
+async def test_only_room_refuses_other_tables(monkeypatch):
+    from app.shell.receiver import _frame_to_command
+
+    monkeypatch.setattr(gameconfig.config, "ONLY_ROOM", "dev")
+    conn = make_conn("bob")
+    # 被拒发生在读 DB 之前,其余依赖用不到
+    out = await _frame_to_command(conn, '{"type":"join_room","room":"ghost"}', None, None, None, None, None, None)  # type: ignore[arg-type]
+    assert out is None
+    assert [e.code.value for e in drain(conn)] == ["TABLE_CLOSED"]

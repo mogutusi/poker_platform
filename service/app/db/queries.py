@@ -8,7 +8,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
-from app.db.models import DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, User
+from app.db.models import DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
 
 
 class LoginUser(NamedTuple):
@@ -240,6 +240,24 @@ async def load_hand_details(
         for hid, nick, seat, hole, vpip, showed in (await session.execute(stmt)).all():
             parts.setdefault(hid, {})[nick] = ParticipantDetailRow(seat, hole, bool(vpip), bool(showed))
         return hands, parts
+
+
+async def load_shown_cards(
+    sessionmaker: async_sessionmaker[AsyncSession], hand_ids: list[int]
+) -> dict[int, dict[str, str]]:
+    # 别人看得到的底牌(0116):hand_id → 昵称 → "AsKd" / "As??"。0116 之前的手没有这些行(调用方按旧口径)。
+    if not hand_ids:
+        return {}
+    async with sessionmaker() as session:
+        out: dict[int, dict[str, str]] = {}
+        stmt = (
+            select(HandShown.hand_id, User.nickname, HandShown.cards)
+            .join(User, User.id == HandShown.uid)
+            .where(HandShown.hand_id.in_(hand_ids))
+        )
+        for hid, nick, cards in (await session.execute(stmt)).all():
+            out.setdefault(hid, {})[nick] = cards
+        return out
 
 
 class StatsRow(NamedTuple):

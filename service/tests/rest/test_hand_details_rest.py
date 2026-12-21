@@ -105,3 +105,36 @@ def test_compute_stats_since_filters_old_hands_and_handles_missing_details():
     assert today["alice"].vpip is None and today["alice"].bb_per_100 is None  # 旧手没明细
     total = {e.nickname: e for e in compute_stats(rows, None)}
     assert total["alice"].net == 45 and total["alice"].vpip == 1.0
+
+
+async def test_mucked_and_one_card_shows_in_history():
+    # 0116:hand2 起有 HandShown 行 → 按它给牌:bob 赢了亮两张;carol 输了只亮了一张(右边),另一张 None。
+    from app.db.models import HandShown
+
+    sm = await _seeded()
+    async with sm() as s:
+        async with s.begin():
+            s.add_all([HandShown(hand_id=2, uid=2, cards="KcKs"), HandShown(hand_id=2, uid=3, cards="??4d")])
+    endpoint, sid, session = _hands_endpoint(sm, "alice")
+    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    h2 = {p["nickname"]: p for p in hands[2]["participants"]}
+    assert h2["bob"]["hole_cards"] == ["Kc", "Ks"]
+    assert h2["carol"]["hole_cards"] == [None, "4d"]
+    assert h2["carol"]["showed"] is True  # 打到了摊牌(统计用)照旧
+
+
+async def test_mucked_loser_stays_hidden():
+    from app.db.models import HandShown
+
+    sm = await _seeded()
+    async with sm() as s:
+        async with s.begin():
+            s.add(HandShown(hand_id=2, uid=2, cards="KcKs"))  # 只有赢家 bob 亮;carol 盖牌
+    endpoint, sid, session = _hands_endpoint(sm, "alice")
+    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    h2 = {p["nickname"]: p for p in hands[2]["participants"]}
+    assert h2["carol"]["hole_cards"] is None
+    # carol 自己看得到自己的牌
+    endpoint, sid, session = _hands_endpoint(sm, "carol")
+    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    assert {p["nickname"]: p for p in hands[2]["participants"]}["carol"]["hole_cards"] == ["3c", "4d"]

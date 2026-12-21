@@ -19,7 +19,7 @@ export type UserStatus = "watching" | "offline" | "sitting_in" | "ready_to_play"
 
 export type RoomStatus = "pending_start" | "hand_started";
 
-export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
+export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "CHIP_REQUEST_PENDING" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
 
 // ── value objects ──
 
@@ -75,6 +75,12 @@ export interface RitView {
   players: string[];
   agreed: string[];
   timeout_s: number;
+}
+
+export interface ChipRequestView {
+  id: number;
+  nickname: string;
+  amount: number;
 }
 
 // ── server → client messages ──
@@ -192,6 +198,7 @@ export interface StateSnapshot {
   seven_deuce?: boolean;
   action_timeout?: number;
   rit?: RitView | null;
+  chip_requests?: ChipRequestView[];
 }
 
 export interface ChatMessage {
@@ -272,6 +279,30 @@ export interface ChipsAdded {
   applied: "seat" | "after_hand" | "account";
   seat_position?: number | null;
   stack?: number | null;
+}
+
+export interface ChipRequestOpened {
+  type: "chip_request_opened";
+  id: number;
+  nickname: string;
+  amount: number;
+}
+
+export interface ChipRequestClosed {
+  type: "chip_request_closed";
+  id: number;
+  nickname: string;
+  amount: number;
+  outcome: "approved" | "rejected" | "cancelled";
+  by?: string;
+}
+
+export interface CardsShown {
+  type: "cards_shown";
+  nickname: string;
+  seat_position?: number | null;
+  left?: Card | null;
+  right?: Card | null;
 }
 
 export interface ErrorMessage {
@@ -371,10 +402,24 @@ export interface SetSevenDeuce {
   enabled: boolean;
 }
 
-export interface AdminAddChips {
-  type: "admin_add_chips";
-  nickname: string;
+export interface RequestChips {
+  type: "request_chips";
   amount: number;
+}
+
+export interface CancelChipRequest {
+  type: "cancel_chip_request";
+}
+
+export interface ResolveChipRequest {
+  type: "resolve_chip_request";
+  request_id: number;
+  approve: boolean;
+}
+
+export interface ShowCards {
+  type: "show_cards";
+  cards: number[];
 }
 
 // ── discriminated unions ──
@@ -404,6 +449,9 @@ export type ServerMessage =
   | RitResolved
   | SevenDeuceBounty
   | ChipsAdded
+  | ChipRequestOpened
+  | ChipRequestClosed
+  | CardsShown
   | ErrorMessage;
 
 export type ClientMessage =
@@ -424,7 +472,10 @@ export type ClientMessage =
   | DMMarkRead
   | RitVote
   | SetSevenDeuce
-  | AdminAddChips;
+  | RequestChips
+  | CancelChipRequest
+  | ResolveChipRequest
+  | ShowCards;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

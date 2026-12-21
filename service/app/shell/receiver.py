@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import gameconfig
 from app.auth.channel import FrameError
 from app.core.commands import (
-    AdminAddChips,
+    ResolveChipRequest,
+    RequestChips,
     Command,
     Connect,
     Disconnect,
@@ -147,6 +148,12 @@ async def _frame_to_command(
         detail = str(e)[: gameconfig.ERROR_DETAIL_MAX_LEN]
         conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.INVALID_MESSAGE, detail)))
         return None
+    if isinstance(msg, wire_client.JoinRoom) and gameconfig.config.ONLY_ROOM and msg.room != gameconfig.config.ONLY_ROOM:
+        # 只开一张桌(0116):别的房名不建房、不进房
+        conn.outbound.put_nowait(
+            ErrorMessage.from_err(Err(ErrorCode.TABLE_CLOSED, f"只开了一张桌:{gameconfig.config.ONLY_ROOM}"))
+        )
+        return None
     if isinstance(msg, wire_client.JoinRoom):
         # JoinRoom 需读 DB 富化 uid/loaded(0030)+ 读前过载入屏障(0073,封驱逐后重读陈旧 DB 的 N1 窗口)
         return await _build_join(conn, msg, sessionmaker, inbox, persistwriter)
@@ -154,8 +161,10 @@ async def _frame_to_command(
         return _guard_room_chat(conn, msg)  # 房聊进 reduce 前过文本防护 + 限速(见 changes/0033 / messaging.md)
     if isinstance(msg, (wire_client.SetSmallBlind, wire_client.SetBuyIn)):
         return _guard_room_config(conn, msg)  # 房配进 reduce 前按 gameconfig 上下限防护(见 changes/0043)
-    if isinstance(msg, wire_client.AdminAddChips):
-        return _guard_admin(conn, msg)  # 加筹码只给管理员账号(ADMIN_NICKNAMES),额度也在这里防(0115)
+    if isinstance(msg, wire_client.ResolveChipRequest):
+        return _guard_admin(conn, msg)  # 批 / 拒加筹码申请只给管理员账号(ADMIN_NICKNAMES)(0116)
+    if isinstance(msg, wire_client.RequestChips):
+        return _guard_chip_request(conn, msg)  # 申请额在这里防(0116)
     if isinstance(msg, wire_client.FetchRoomChat):
         _serve_room_chat_history(conn, msg, world)  # 房聊历史 shell 直服务(只读 committed world,见 changes/0071)
         return None
@@ -218,17 +227,22 @@ def _guard_room_config(
 ADMIN_MAX_GRANT = 1_000_000  # 单笔加码上限:防手滑多打几个 0(0115)
 
 
-def _guard_admin(conn: Connection, msg: wire_client.AdminAddChips) -> Command | None:
-    # 管理员加筹码(0115):core 不读配置,身份校验在这里做;不是管理员 → NOT_ADMIN,不进 reduce。
+def _guard_admin(conn: Connection, msg: wire_client.ResolveChipRequest) -> Command | None:
+    # 批 / 拒加筹码申请(0116):core 不读配置,身份校验在这里做;不是管理员 → NOT_ADMIN,不进 reduce。
     if conn.nick not in gameconfig.config.admin_nicknames:
-        conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.NOT_ADMIN, "只有管理员账号能加筹码")))
+        conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.NOT_ADMIN, "只有管理员账号能批加筹码")))
         return None
+    return ResolveChipRequest(origin=conn.nick, request_id=msg.request_id, approve=msg.approve)
+
+
+def _guard_chip_request(conn: Connection, msg: wire_client.RequestChips) -> Command | None:
+    # 申请加筹码(0116):额度 1 ~ ADMIN_MAX_GRANT。
     if not (0 < msg.amount <= ADMIN_MAX_GRANT):
         conn.outbound.put_nowait(
-            ErrorMessage.from_err(Err(ErrorCode.INVALID_AMOUNT, f"加筹码须在 1 到 {ADMIN_MAX_GRANT} 之间"))
+            ErrorMessage.from_err(Err(ErrorCode.INVALID_AMOUNT, f"申请额须在 1 到 {ADMIN_MAX_GRANT} 之间"))
         )
         return None
-    return AdminAddChips(origin=conn.nick, target=msg.nickname, amount=msg.amount)
+    return RequestChips(origin=conn.nick, amount=msg.amount)
 
 
 def _serve_room_chat_history(conn: Connection, msg: wire_client.FetchRoomChat, world: World) -> None:

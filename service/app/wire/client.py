@@ -111,10 +111,28 @@ class SetSevenDeuce(ClientMessage):
     enabled: bool  # 开/关 7-2 奖励(0115;任何在房成员可改,局中不能改)
 
 
-class AdminAddChips(ClientMessage):
-    type: Literal["admin_add_chips"] = "admin_add_chips"
-    nickname: str  # 加给谁(同房)
-    amount: int  # 加多少;权限(ADMIN_NICKNAMES)与上限由 shell 防护(0115)
+class RequestChips(ClientMessage):
+    # 申请加筹码(0116):在别处付了钱,等管理员批。额度上下限由 shell 防护。
+    type: Literal["request_chips"] = "request_chips"
+    amount: int
+
+
+class CancelChipRequest(ClientMessage):
+    # 撤回自己的加筹码申请(0116)。
+    type: Literal["cancel_chip_request"] = "cancel_chip_request"
+
+
+class ResolveChipRequest(ClientMessage):
+    # 管理员批准 / 拒绝加筹码申请(0116);只有 ADMIN_NICKNAMES 发得出去(shell 防护)。
+    type: Literal["resolve_chip_request"] = "resolve_chip_request"
+    request_id: int
+    approve: bool
+
+
+class ShowCards(ClientMessage):
+    # 两手之间亮牌(0116):0 = 左,1 = 右;[0, 1] 全亮。不想亮(盖牌)就什么都不发。
+    type: Literal["show_cards"] = "show_cards"
+    cards: tuple[int, ...]
 
 
 # codegen 注册表 + parse 可辨识联合的成员(scripts/gen_wire_ts.py 据此生成);新增报文须登记。
@@ -136,12 +154,15 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     DMMarkRead,
     RitVote,
     SetSevenDeuce,
-    AdminAddChips,
+    RequestChips,
+    CancelChipRequest,
+    ResolveChipRequest,
+    ShowCards,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, AdminAddChips
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, RequestChips, CancelChipRequest, ResolveChipRequest, ShowCards
     ],
     Field(discriminator="type"),
 ]
@@ -199,7 +220,14 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.RitVote(origin=origin, agree=msg.agree)
         case SetSevenDeuce():
             return commands.SetSevenDeuce(origin=origin, enabled=msg.enabled)
-        case AdminAddChips():
-            # 实际收发路径里 Receiver 先在 _guard_admin 校验管理员身份与额度(0115);这里只是纯映射。
-            return commands.AdminAddChips(origin=origin, target=msg.nickname, amount=msg.amount)
+        case RequestChips():
+            # 实际收发路径里 Receiver 先防护额度(0116);这里只是纯映射。
+            return commands.RequestChips(origin=origin, amount=msg.amount)
+        case CancelChipRequest():
+            return commands.CancelChipRequest(origin=origin)
+        case ResolveChipRequest():
+            # 实际收发路径里 Receiver 先在 _guard_admin 校验管理员身份(0116);这里只是纯映射。
+            return commands.ResolveChipRequest(origin=origin, request_id=msg.request_id, approve=msg.approve)
+        case ShowCards():
+            return commands.ShowCards(origin=origin, cards=tuple(msg.cards))
     raise AssertionError(f"unmapped client message: {type(msg).__name__}")  # 不可达:CLIENT_MESSAGES 穷尽

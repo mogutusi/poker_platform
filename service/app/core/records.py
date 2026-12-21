@@ -20,7 +20,16 @@ class ParticipantWrite:
     seat_position: int | None = None  # 本手所坐的座位(手牌历史里推算 BTN/SB/BB… 位置用)
     hole_cards: str | None = None  # 底牌 treys 串,如 "AsKd";隐私:读侧只给本人 / 摊牌亮过的人
     vpip: bool = False  # 翻牌前是否自愿入池(统计 VPIP 用)
-    showed: bool = False  # 是否在摊牌时亮了牌
+    showed: bool = False  # 是否打到了摊牌(统计 WTSD / 摊牌盈亏用;不等于别人看得到他的牌)
+    shown: str = ""  # 别人看得到的底牌(0116),如 "AsKd" / "As??" / "??Kd";空 = 盖牌
+
+
+@dataclass(frozen=True)
+class ShownCardsWrite(PersistPayload):
+    # 两手之间补亮的牌(0116,事件写):记到那一手上,手牌历史里别人就能看到。cards 同 ParticipantWrite.shown。
+    record_key: str
+    uid: int
+    cards: str
 
 
 @dataclass(frozen=True)
