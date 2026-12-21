@@ -109,11 +109,20 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   const firstActor = await whoActs([a, b])
   const other = firstActor === a ? b : a
   const otherSeat = other === a ? 1 : 2
-  await other.locator('[data-testid="show-cards-midhand"] [data-show-card="1"]').click()
-  await expect(firstActor!.locator(`[data-seat="${otherSeat}"]`).locator(FACE_UP_CARD)).toHaveCount(1, { timeout: 10_000 })
+  const mid = other.getByTestId('show-cards-midhand')
+  await mid.locator('[data-show-card="0"]').click() // 亮左
+  const otherOnFirst = firstActor!.locator(`[data-seat="${otherSeat}"]`)
+  await expect(otherOnFirst.locator(FACE_UP_CARD)).toHaveCount(1, { timeout: 10_000 })
+  await expect(mid.locator('[data-show-card="1"]')).toBeDisabled() // 只能亮一张:另一张灰
+  await mid.locator('[data-show-card="0"]').click() // 收回
+  await expect(otherOnFirst.locator(FACE_UP_CARD)).toHaveCount(0, { timeout: 10_000 })
+  await mid.locator('[data-show-card="1"]').click() // 改亮右
+  await expect(otherOnFirst.locator(FACE_UP_CARD)).toHaveCount(1, { timeout: 10_000 })
   await firstActor!.screenshot({ path: 'test-results/midhand-show.png' })
   const folder = firstActor!
   await folder.getByRole('button', { name: /^Fold$/ }).click()
+  // 上一手留在桌上:弃牌的 FOLD 标在两手之间也还在
+  await expect(other.locator('[data-fold-tag]')).toHaveCount(1, { timeout: 10_000 })
   const winner = other
   const winnerSeat = otherSeat
   await expect(winner.getByTestId('show-cards-bar')).toBeVisible({ timeout: 10_000 })
@@ -135,6 +144,7 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await expect(a.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
   await b.getByTestId('sit-out-toggle').click()
   await expect(a.getByTestId('next-hand-bar')).toHaveCount(0, { timeout: 10_000 })
+  await expect(b.getByTestId('show-cards-bar')).toHaveCount(0) // 暂离了:亮牌选项没了
   await expect(b.getByTestId('sit-out-toggle')).toHaveText('回来')
 
   // ── 加筹码申请:bob 申请 50 批准 → 桌上 +50;再申请一次被拒 ──

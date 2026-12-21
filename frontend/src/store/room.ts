@@ -536,9 +536,16 @@ export function applyServerMessage(msg: ServerMessage): void {
       set({ rabbit: { by: msg.nickname, cards: msg.cards ?? [] } })
       break
 
-    case 'cards_shown':
-      set({ shownCards: { ...state.shownCards, [msg.nickname]: [msg.left ?? null, msg.right ?? null] } })
+    case 'cards_shown': {
+      // 两张都是 null = 收回了(单挑中途亮的那张可以收回)
+      const rest = { ...state.shownCards }
+      delete rest[msg.nickname]
+      set({
+        shownCards:
+          msg.left || msg.right ? { ...rest, [msg.nickname]: [msg.left ?? null, msg.right ?? null] } : rest,
+      })
       break
+    }
 
     case 'chip_request_opened':
       set({

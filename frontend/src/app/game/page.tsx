@@ -136,8 +136,13 @@ function GameView() {
   const rabbitCards = useMemo(() => (state.rabbit ? toUiCards(state.rabbit.cards) : []), [state.rabbit])
   /** 能看兔子牌:这手公共牌没发满就结束了(都弃了),还没人点过 */
   const canRabbit = !gameStarted && state.players.length > 0 && state.board.length < 5 && state.rabbit === null
-  /** 桌上「有一手牌可谈」没有:进行中的手牌,或结算展示期。牌面、Folded 标与变暗都跟它走。 */
-  const tableCardsVisible = gameStarted || showingShowdown
+  /**
+   * 上一手留在桌上(0119):手牌结束到下一手发牌之间,公共牌、谁弃了牌都照旧摆着(等下一手时看得到上一手怎么结束的)。
+   * `players` 只在新一手 / 快照时换掉,hand_ended 不清,所以「有 players 且没在打」= 刚打完一手。
+   */
+  const lastHandOnTable = !gameStarted && state.players.length > 0
+  /** 桌上「有一手牌可谈」没有:进行中的手牌,或上一手还摆着。牌面、Folded 标与变暗都跟它走。 */
+  const tableCardsVisible = gameStarted || showingShowdown || lastHandOnTable
 
   /** 把服务器的座位/玩家投影成这一页 JSX 期望的形状。空座渲染成「可入座」。 */
   const seats = useMemo(() => {
@@ -663,13 +668,19 @@ function GameView() {
             {/*
               结算展示期的标签,占底池的位置。没有它,留在桌上的牌与「正在打的一手」在视觉上分不开。
             */}
-            {showingShowdown && (
+            {tableCardsVisible && !gameStarted && (
               <div
                 className="absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-emerald-500/40 bg-black/70 px-3 py-1 text-xs font-semibold text-emerald-200"
                 style={{ left: `${POT_SPOT.left}%`, top: `${POT_SPOT.top}%` }}
                 data-testid="showdown-recap"
               >
-                {state.reveals.length > 0 ? "上一手摊牌" : state.rabbit ? `剩余公共牌 · ${state.rabbit.by} 看的` : "上一手亮牌"}
+                {state.reveals.length > 0
+                  ? "上一手摊牌"
+                  : state.rabbit
+                    ? `剩余公共牌 · ${state.rabbit.by} 看的`
+                    : anyShown
+                      ? "上一手亮牌"
+                      : "上一手"}
               </div>
             )}
 
@@ -912,21 +923,23 @@ function GameView() {
                 <RequestChips state={state} prominent />
               )}
 
-              {/* 单挑、手牌还在打:可以亮一张或两张给对面看 */}
-              {gameStarted && mine && mine.status !== "folded" && state.yourHoleCards &&
-                state.players.filter((p) => p.status !== "folded").length === 2 && (
-                  <ShowCardsBar
-                    midHand
-                    hole={state.yourHoleCards}
-                    shown={[
-                      (state.shownCards[state.me ?? ""]?.[0] ?? null) !== null,
-                      (state.shownCards[state.me ?? ""]?.[1] ?? null) !== null,
-                    ]}
-                  />
-                )}
+              {/* 手牌进行中:只有单挑时能亮**一张**(可收回);不是单挑就灰着 */}
+              {gameStarted && mine && mine.status !== "folded" && state.yourHoleCards && (
+                <ShowCardsBar
+                  midHand
+                  enabled={state.players.filter((p) => p.status !== "folded").length === 2}
+                  hole={state.yourHoleCards}
+                  shown={[
+                    (state.shownCards[state.me ?? ""]?.[0] ?? null) !== null,
+                    (state.shownCards[state.me ?? ""]?.[1] ?? null) !== null,
+                  ]}
+                />
+              )}
 
               {/* 手牌结束:亮牌 / 只亮一张 / 盖牌(不点就是盖牌) */}
-              {!gameStarted && boardDone && mine && state.yourHoleCards && (state.lastResult !== null || showingShowdown) && (
+              {/* 起身 / 暂离之后就没有了(服务器也不收) */}
+              {!gameStarted && boardDone && mine && me && me.status !== "sitting_out" && state.yourHoleCards &&
+                (state.lastResult !== null || showingShowdown) && (
                 <ShowCardsBar
                   hole={state.yourHoleCards}
                   shown={[

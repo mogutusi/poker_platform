@@ -94,11 +94,10 @@ test.describe('两人同桌', () => {
       await a.getByRole('button', { name: '关闭结算' }).click()
       await expect(a.locator('text=/本手结算/')).toBeHidden()
 
-      // 有人弃牌收尾的手牌**没有**结算展示期:没摊牌就没有别人的牌可亮,桌面该清空(0105)。
-      // 展示期的判据是 reveals 非空,而这一手根本没产生 HandShowDown——把判据换成「board 非空」
-      // 或「永远显示」的话,这条会红。
-      await expect(a.locator(FACE_UP_CARD)).toHaveCount(0)
-      await expect(a.getByTestId('showdown-recap')).toBeHidden()
+      // 0119 起上一手留在桌上直到下一手发牌(公共牌、弃牌标照旧摆着,桌心标「上一手」)。
+      // 但没摊牌、没人亮的话,**对手的牌照样看不到**:隐私边界不因「留在桌上」放宽。
+      await expect(a.getByTestId('showdown-recap')).toHaveText('上一手')
+      await expect(a.locator('[data-seat="2"]').locator(FACE_UP_CARD)).toHaveCount(0)
 
       expect(errors, `页面抛出未捕获错误:\n${errors.join('\n')}`).toEqual([])
     } finally {
