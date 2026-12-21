@@ -19,7 +19,7 @@ export type UserStatus = "watching" | "offline" | "sitting_in" | "ready_to_play"
 
 export type RoomStatus = "pending_start" | "hand_started";
 
-export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "CHIP_REQUEST_PENDING" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
+export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "CHIP_REQUEST_PENDING" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "NO_RABBIT" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
 
 // ── value objects ──
 
@@ -308,6 +308,13 @@ export interface NextHandCountdown {
   eligible?: string[];
 }
 
+export interface RabbitHunted {
+  type: "rabbit_hunted";
+  nickname: string;
+  board?: Card[];
+  cards?: Card[];
+}
+
 export interface ErrorMessage {
   type: "error";
   code: ErrorCode;
@@ -423,6 +430,10 @@ export interface ShowCards {
   cards: number[];
 }
 
+export interface RabbitHunt {
+  type: "rabbit_hunt";
+}
+
 // ── discriminated unions ──
 
 export type ServerMessage =
@@ -454,6 +465,7 @@ export type ServerMessage =
   | ChipRequestClosed
   | CardsShown
   | NextHandCountdown
+  | RabbitHunted
   | ErrorMessage;
 
 export type ClientMessage =
@@ -477,7 +489,8 @@ export type ClientMessage =
   | SetAutoNext
   | NextHandVote
   | ExtendNextHand
-  | ShowCards;
+  | ShowCards
+  | RabbitHunt;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

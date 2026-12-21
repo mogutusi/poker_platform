@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from app.core.commands import (
     ExtendNextHand,
+    RabbitHunt,
     GrantChips,
     NextHandDue,
     NextHandVote,
@@ -26,6 +27,7 @@ from app.wire.server import (
     CardsShown,
     ChipsAdded,
     HandStarted,
+    RabbitHunted,
     HandEnded,
     HandShowDown,
     RitOffered,
@@ -452,3 +454,33 @@ def test_rit_timer_routes_to_its_room_through_checkout():
     hand = world.rooms["r1"].hand
     cmd = Timeout(origin=None, nick=RIT_TIMER_NICK, room="r1", hand_seq=hand.seq, epoch=hand.epoch)
     assert checkout(world, cmd).room_name == "r1"
+
+
+# ── 兔子牌(0118)──
+def test_rabbit_hunt_after_everyone_folds_on_the_flop():
+    # flop 上 B 弃 → 这手结束,turn / river 没发;兔子牌就是牌堆接下来那两张
+    world = hand_world(
+        [
+            player("A", 40, seat=0, bet_amount=10, has_acted=True, hole=TRIP_ACES),
+            player("B", 50, seat=1, bet_amount=0, has_acted=False, hole=TRIP_KINGS),
+        ],
+        button=0, status=HandStatus.FLOP, last_bet=10, acting_position=1,
+        contributed={"A": 10, "B": 10}, flop=FLOP, deck=[TURN, RIVER, card("3d")],
+    )
+    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))
+    assert err is None
+    record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
+    world, events, err = run(world, RabbitHunt(origin="B"))
+    assert err is None
+    r = msgs(events, RabbitHunted)[0]
+    assert (r.nickname, r.board, r.cards) == ("B", FLOP, (TURN, RIVER))
+    assert not any(isinstance(e, Persist) for e in events)  # 只看,不记
+    assert record.board == "".join(c.to_treys() for c in FLOP)  # 手牌记录里的公共牌不变
+    _, events, err = run(world, RabbitHunt(origin="A"))  # 已经亮过:不重复
+    assert err is None and events == []
+
+
+def test_no_rabbit_when_the_board_ran_out():
+    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    _, _, err = run(world, RabbitHunt(origin="A"))
+    assert err.code is ErrorCode.NO_RABBIT

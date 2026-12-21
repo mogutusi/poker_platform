@@ -229,6 +229,14 @@ class NextHandCountdown(ServerMessage):
     eligible: tuple[str, ...] = ()
 
 
+class RabbitHunted(ServerMessage):
+    # 兔子牌(0118):有人点了「兔子牌」,把这手没发出来的公共牌亮给全桌看。board 是这手已发的,cards 是本来会发的。
+    type: Literal["rabbit_hunted"] = "rabbit_hunted"
+    nickname: str
+    board: tuple[Card, ...] = ()
+    cards: tuple[Card, ...] = ()
+
+
 class CardsShown(ServerMessage):
     # 有人亮了底牌(0116):两手之间主动亮,可以只亮一张。没亮的那张为 null。
     type: Literal["cards_shown"] = "cards_shown"
@@ -376,5 +384,6 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     ChipRequestClosed,
     CardsShown,
     NextHandCountdown,
+    RabbitHunted,
     ErrorMessage,
 )

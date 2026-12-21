@@ -72,6 +72,10 @@ class LastHand:
     seats: dict[str, int]
     uids: dict[str, int]
     shown: dict[str, set[int]]
+    # 兔子牌(0118):这手没发出来的公共牌(牌堆接下来那几张,不烧牌所以就是本来会发的);公共牌发满了为空
+    rabbit: list[Card] = field(default_factory=list)
+    rabbit_hunted: bool = False
+    board: list[Card] = field(default_factory=list)  # 这手已发的公共牌(兔子牌接在它后面)
 
 
 @dataclass

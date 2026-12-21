@@ -126,6 +126,11 @@ class ExtendNextHand(ClientMessage):
     type: Literal["extend_next_hand"] = "extend_next_hand"
 
 
+class RabbitHunt(ClientMessage):
+    # 兔子牌(0118):看看这手没发出来的公共牌。
+    type: Literal["rabbit_hunt"] = "rabbit_hunt"
+
+
 class ShowCards(ClientMessage):
     # 两手之间亮牌(0116):0 = 左,1 = 右;[0, 1] 全亮。不想亮(盖牌)就什么都不发。
     type: Literal["show_cards"] = "show_cards"
@@ -155,11 +160,12 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     NextHandVote,
     ExtendNextHand,
     ShowCards,
+    RabbitHunt,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt
     ],
     Field(discriminator="type"),
 ]
@@ -223,6 +229,8 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.NextHandVote(origin=origin, started_at=now)
         case ExtendNextHand():
             return commands.ExtendNextHand(origin=origin)
+        case RabbitHunt():
+            return commands.RabbitHunt(origin=origin)
         case ShowCards():
             return commands.ShowCards(origin=origin, cards=tuple(msg.cards))
     raise AssertionError(f"unmapped client message: {type(msg).__name__}")  # 不可达:CLIENT_MESSAGES 穷尽

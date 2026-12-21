@@ -21,6 +21,7 @@ from app.core.commands import (
     NextHandDue,
     NextHandVote,
     PlayerAction,
+    RabbitHunt,
     RitVote,
     RoomChat,
     SetBuyIn,
@@ -62,6 +63,7 @@ from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadc
     PlayerActed,
     PlayerBoughtIn,
     PlayerView,
+    RabbitHunted,
     RitOffered,
     RitResolved,
     RitView,
@@ -158,6 +160,8 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _next_hand_due(work, cmd)
         case ShowCards():
             return _show_cards(work, cmd)
+        case RabbitHunt():
+            return _rabbit_hunt(work, cmd)
         case _:
             # 防御性兜底:现有命令全集都有专臂,此分支不可达。仅当日后新增命令类却漏写臂时命中——
             # 归一为内部错误(工作副本被丢弃、world 不动),绝不 raise(守「helper/reduce 不抛」不变量)。
@@ -805,6 +809,9 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
         seats={p.nickname: p.seat_position for p in hand.players},
         uids={p.nickname: work.users[p.nickname].uid for p in hand.players},
         shown={n: set(ix) for n, ix in hand.shown.items()},
+        # 兔子牌:公共牌没发满就结束了 → 牌堆接下来那几张就是本来会发的(不烧牌)
+        rabbit=list(hand.deck[: max(0, BOARD_CARDS - len(_board(hand)))]),
+        board=list(_board(hand)),
     )
     hand.status = HandStatus.ENDING
     hand.acting_position = None
@@ -1533,6 +1540,26 @@ def _shown_str(hole: tuple[Card, Card] | None, shown: set[int]) -> str:
     if hole is None or not shown:
         return ""
     return "".join(c.to_treys() if i in shown else "??" for i, c in enumerate(hole))
+
+
+def _rabbit_hunt(work: Work, cmd: RabbitHunt) -> ReduceResult:
+    # 兔子牌(0118):两手之间,房里任何人都能点;亮给全桌看一次(再点不重复)。只看,不改任何结果和记录。
+    room = work.room
+    nick = cmd.origin
+    if room is None or nick is None or nick not in room.users_in_room:
+        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
+    last = room.last_hand
+    if room.hand is not None or last is None or not last.rabbit:
+        return [], Err(ErrorCode.NO_RABBIT, "现在没有兔子牌可看")
+    if last.rabbit_hunted:
+        return [], None
+    last.rabbit_hunted = True
+    return [
+        Broadcast(
+            room=work.room_name,
+            msg=RabbitHunted(nickname=nick, board=tuple(last.board), cards=tuple(last.rabbit)),
+        )
+    ], None
 
 
 def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:

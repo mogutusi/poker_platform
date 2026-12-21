@@ -166,6 +166,12 @@ class NextHandDue(Command):
 
 
 @dataclass(frozen=True, slots=True)
+class RabbitHunt(Command):
+    # 兔子牌(0118):一手没发完公共牌就结束了(都弃了),看看剩下的公共牌本来会是什么。只看不算,不影响结果。
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class ShowCards(Command):
     # 手牌结束后亮牌(0116):0 = 左边那张,1 = 右边那张;两张都给就是全亮。不亮 = 盖牌,什么都不用发。
     cards: tuple[int, ...]
