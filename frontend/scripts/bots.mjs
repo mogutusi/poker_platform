@@ -459,6 +459,34 @@ async function main() {
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
+
+  // 真人都走了,AI 也跟着离桌(0120):不让 AI 自己跟自己一直打下去。
+  // 「真人」= 坐在桌上、不是我们这批 AI 的人。看到过真人后桌上一个真人都没了(连续 2 秒)→ 离桌退出;
+  // 启动 60 秒内一直没有真人坐下(比如只在观战时加了 AI)也退出。
+  {
+    const mine = new Set(bots.map((b) => b.name))
+    const startedAt = Date.now()
+    let everHuman = false
+    let emptySince = null
+    let leaving = false
+    setInterval(() => {
+      if (leaving) return
+      const host = bots.find((b) => !b.leaving) ?? bots[0]
+      const humans = host.seats.filter((x) => !mine.has(x.nickname)).length
+      if (humans > 0) {
+        everHuman = true
+        emptySince = null
+        return
+      }
+      emptySince ??= Date.now()
+      const gone = everHuman ? Date.now() - emptySince >= 2000 : Date.now() - startedAt >= 60_000
+      if (gone) {
+        leaving = true
+        console.log(everHuman ? '真人都离桌了,AI 也离桌。' : '一直没有真人坐下,AI 离桌。')
+        void shutdown()
+      }
+    }, 500)
+  }
   // 由 Next 的 /api/bots 拉起时,父进程用关闭 stdin 来通知退出(Windows 上没有可靠的 SIGTERM)。
   if (process.env.BOTS_STDIN_CONTROL === '1') {
     process.stdin.on('end', shutdown)

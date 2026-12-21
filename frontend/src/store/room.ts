@@ -93,6 +93,11 @@ export interface RoomState {
   ritTwice: boolean | null
   /** 发两次时的第二块公共牌(摊牌时服务器给);只发一次时为空。 */
   secondBoard: Card[]
+  /** 每块牌面上牌力最大的人(服务器给,只用来高亮赢的那 5 张)。boardWinners2 是发两次的第二块。 */
+  boardWinners: string[]
+  boardWinners2: string[]
+  /** 单挑中途亮过哪一张:亮过就锁定那一张(收回后也只能再亮它)。新一手清空。 */
+  myShowLock: 0 | 1 | null
   /** 本手的 7-2 奖励(有人拿 7-2 赢了);新一手清空。 */
   bounty: SevenDeuceBounty | null
   /** 最近的加筹码通知(给全桌看);界面显示几秒后自己收起。 */
@@ -153,6 +158,9 @@ const EMPTY: RoomState = {
   rit: null,
   ritTwice: null,
   secondBoard: [],
+  boardWinners: [],
+  boardWinners2: [],
+  myShowLock: null,
   bounty: null,
   chipNotices: [],
   pendingTopups: {},
@@ -352,6 +360,9 @@ export function applyServerMessage(msg: ServerMessage): void {
         rit: null,
         ritTwice: null,
         secondBoard: [],
+        boardWinners: [],
+        boardWinners2: [],
+        myShowLock: null,
         bounty: null,
         shownCards: {},
         nextHand: null,
@@ -420,6 +431,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         board: msg.board,
         reveals: msg.reveals,
         secondBoard: msg.second_board ?? [],
+        boardWinners: msg.board_winners ?? [],
+        boardWinners2: msg.board_winners2 ?? [],
         actingPosition: null,
         turnStartedAt: null,
         rit: null,
@@ -540,9 +553,13 @@ export function applyServerMessage(msg: ServerMessage): void {
       // 两张都是 null = 收回了(单挑中途亮的那张可以收回)
       const rest = { ...state.shownCards }
       delete rest[msg.nickname]
+      const lock = msg.nickname === state.me && state.handStatus !== null && state.myShowLock === null
+        ? msg.left ? 0 : msg.right ? 1 : null
+        : state.myShowLock
       set({
         shownCards:
           msg.left || msg.right ? { ...rest, [msg.nickname]: [msg.left ?? null, msg.right ?? null] } : rest,
+        myShowLock: lock,
       })
       break
     }

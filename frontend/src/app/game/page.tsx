@@ -318,10 +318,15 @@ function GameView() {
    * 公共牌上高亮的是赢家那 5 张(平分时取第一个赢家)。牌用协议里的「点数+花色」比对,如 "Th"。
    */
   const madeHands = useMemo(() => {
-    const byNick = new Map<string, { best: Set<string>; name: string; name2: string }>()
+    const byNick = new Map<string, { best: Set<string>; best2: Set<string>; name: string; name2: string }>()
     for (const r of state.reveals) {
       if (r.hand_name)
-        byNick.set(r.nickname, { best: new Set((r.best_cards ?? []).map(cardCode)), name: r.hand_name, name2: r.hand_name2 ?? "" })
+        byNick.set(r.nickname, {
+          best: new Set((r.best_cards ?? []).map(cardCode)),
+          best2: new Set((r.best_cards2 ?? []).map(cardCode)),
+          name: r.hand_name,
+          name2: r.hand_name2 ?? "",
+        })
     }
     return byNick
   }, [state.reveals])
@@ -332,6 +337,17 @@ function GameView() {
     for (const r of state.reveals) if ((won.get(r.nickname) ?? 0) > (best ? (won.get(best) ?? 0) : 0)) best = r.nickname
     return best
   }, [state.reveals, state.lastResult])
+  /**
+   * 每块牌面高亮谁的 5 张:服务器给的那块牌面上牌力最大的人(发两次时两块各一个);旧服务器没给就退回分钱最多的人。
+   * 共用的那几张公共牌:在任一块赢家的 5 张里就亮。
+   */
+  const winner1 = state.boardWinners[0] ?? showdownWinner
+  const winner2 = state.boardWinners2[0] ?? null
+  const best1 = winner1 ? madeHands.get(winner1)?.best : undefined
+  const best2 = winner2 ? madeHands.get(winner2)?.best2 : undefined
+  const isBoardWinner = (nick: string) =>
+    state.boardWinners.includes(nick) || state.boardWinners2.includes(nick) || (state.boardWinners.length === 0 && nick === showdownWinner)
+  const twice = state.secondBoard.length > 0
   /** 一张牌在摊牌高亮里的样子:在这手牌里 → 抬起 + 发光;不在 → 压暗。不在摊牌 → 不动。 */
   const madeClass = (inHand: boolean) =>
     !showMadeHands
@@ -577,56 +593,64 @@ function GameView() {
             {/* 一手没发公共牌就结束了(翻牌前弃牌),之后只是有人亮牌:不画空的五个牌槽 */}
             {tableCardsVisible && (gameStarted || state.board.length > 0 || state.rabbit !== null) && (
               <div
-                className={cn(
-                  "absolute left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2",
-                  state.secondBoard.length > 0 ? "top-[44%]" : "top-1/2",
-                )}
+                data-testid={twice ? "second-board" : undefined}
+                className="absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2"
               >
-                {state.secondBoard.length > 0 && <span className="w-5 text-center font-condensed text-sm font-bold text-amber-200">①</span>}
-                {[0, 1, 2, 3, 4].map((i) => (
-                  <div
-                    key={i}
-                    className={cn(
-                      "relative shrink-0 rounded-[10px] border border-white/10 bg-black/15",
-                      state.secondBoard.length > 0 ? "h-[68px] w-12" : "h-20 w-14",
-                    )}
-                    style={{ zIndex: 5 - i }}
-                  >
-                    {communityCards[i] && i < shownBoard ? (
-                      // 翻牌:三张一起落在第一张的位置,再向右滑开到各自的槽位;转牌/河牌单张落下
-                      <PokerCard
-                        card={communityCards[i]}
-                        size="md"
-                        className={cn(
-                          "h-full w-full",
-                          i < 3 ? "flop-slide" : "deal-in",
-                          showdownWinner && madeClass(madeHands.get(showdownWinner)?.best.has(cardCode(state.board[i])) ?? false),
-                        )}
-                        style={i < 3 ? ({ "--dx": `${-i * 64}px` } as React.CSSProperties) : undefined}
-                      />
-                    ) : !gameStarted && i >= state.board.length && rabbitCards[i - state.board.length] ? (
-                      <div data-rabbit-card className="deal-in h-full w-full rounded-[10px] opacity-60 outline-2 outline-offset-2 outline-dashed outline-pink-300/80">
-                        <PokerCard card={rabbitCards[i - state.board.length]} size="md" className="h-full w-full" />
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const code = state.board[i] ? cardCode(state.board[i]) : ""
+                  // 发两次:全下之后才发的那几张分成上下两半(上 = 第一次,下 = 第二次),和共用的牌左右对齐、上下对称
+                  if (twice && i >= ritBase) {
+                    return (
+                      <div key={i} className="flex shrink-0 flex-col items-center gap-1.5">
+                        <div data-run1-card className="relative h-16 w-12 rounded-[10px] border border-white/10 bg-black/15">
+                          {i === ritBase && (
+                            <span className="absolute -left-5 top-1/2 -translate-y-1/2 font-condensed text-sm font-bold text-amber-200">①</span>
+                          )}
+                          {communityCards[i] && i < shownBoard && (
+                            <PokerCard
+                              card={communityCards[i]}
+                              size="md"
+                              className={cn("deal-in h-full w-full", madeClass(best1?.has(code) ?? false))}
+                            />
+                          )}
+                        </div>
+                        <div data-run2-card className="relative h-16 w-12 rounded-[10px] border border-white/10 bg-black/15">
+                          {i === ritBase && (
+                            <span className="absolute -left-5 top-1/2 -translate-y-1/2 font-condensed text-sm font-bold text-amber-200">②</span>
+                          )}
+                          {secondCards[i] && shownSecond && (
+                            <PokerCard
+                              card={secondCards[i]}
+                              size="md"
+                              className={cn("deal-in h-full w-full", madeClass(best2?.has(cardCode(state.secondBoard[i])) ?? false))}
+                            />
+                          )}
+                        </div>
                       </div>
-                    ) : null}
-                  </div>
-                ))}
-                {state.secondBoard.length > 0 && <span className="w-5" />}
-              </div>
-            )}
-
-            {/* 发两次:第二块公共牌,共用已发的牌,只有新发的那几张做发牌动画 */}
-            {tableCardsVisible && state.secondBoard.length > 0 && (
-              <div data-testid="second-board" className="absolute left-1/2 top-[57%] z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2">
-                <span className="w-5 text-center font-condensed text-sm font-bold text-amber-200">②</span>
-                {[0, 1, 2, 3, 4].map((i) => (
-                  <div key={i} className="relative h-[68px] w-12 shrink-0 rounded-[10px] border border-white/10 bg-black/15">
-                    {secondCards[i] && (i < ritBase || shownSecond) ? (
-                      <PokerCard card={secondCards[i]} size="md" className={cn("h-full w-full", i >= ritBase && "deal-in")} />
-                    ) : null}
-                  </div>
-                ))}
-                <span className="w-5" />
+                    )
+                  }
+                  return (
+                    <div key={i} className="relative h-20 w-14 shrink-0 rounded-[10px] border border-white/10 bg-black/15" style={{ zIndex: 5 - i }}>
+                      {communityCards[i] && i < shownBoard ? (
+                        // 翻牌:三张一起落在第一张的位置,再向右滑开到各自的槽位;转牌/河牌单张落下
+                        <PokerCard
+                          card={communityCards[i]}
+                          size="md"
+                          className={cn(
+                            "h-full w-full",
+                            i < 3 ? "flop-slide" : "deal-in",
+                            madeClass((best1?.has(code) ?? false) || (twice && (best2?.has(code) ?? false))),
+                          )}
+                          style={i < 3 ? ({ "--dx": `${-i * 64}px` } as React.CSSProperties) : undefined}
+                        />
+                      ) : !gameStarted && i >= state.board.length && rabbitCards[i - state.board.length] ? (
+                        <div data-rabbit-card className="deal-in h-full w-full rounded-[10px] opacity-60 outline-2 outline-offset-2 outline-dashed outline-pink-300/80">
+                          <PokerCard card={rabbitCards[i - state.board.length]} size="md" className="h-full w-full" />
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
               </div>
             )}
 
@@ -748,18 +772,19 @@ function GameView() {
               const made = showMadeHands ? madeHands.get(seat.player.name) : undefined
               // 这个座位两张底牌的协议形(比对「用没用到」):自己取私发的底牌,别人取摊牌亮出的那份
               const holeWire = isCurrent ? state.yourHoleCards : state.reveals.find((r) => r.nickname === seat.player!.name)?.hole_cards
-              const holeClass = (k: number) => (made && holeWire ? madeClass(made.best.has(cardCode(holeWire[k]))) : "")
+              const holeClass = (k: number) =>
+                made && holeWire ? madeClass(made.best.has(cardCode(holeWire[k])) || made.best2.has(cardCode(holeWire[k]))) : ""
               const madeLabel = made && (
                 <span
                   data-hand-name={made.name}
                   className={cn(
                     "deal-in z-30 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold shadow-lg ring-1",
-                    seat.player.name === showdownWinner
+                    isBoardWinner(seat.player.name)
                       ? "bg-gradient-to-b from-amber-300 to-amber-500 text-black ring-amber-200"
                       : "bg-black/80 text-slate-100 ring-white/15",
                   )}
                 >
-                  {seat.player.name === showdownWinner && "★ "}
+                  {isBoardWinner(seat.player.name) && "★ "}
                   {made.name2 ? (
                     <>
                       <span className="opacity-70">①</span> {zhHandName(made.name)} <span className="opacity-70">②</span>{" "}
@@ -822,7 +847,10 @@ function GameView() {
                           the grey bar (the slot keeps its size so the bar doesn't jump). */}
                       {madeLabel && <div className="absolute -top-9 left-1/2 -translate-x-1/2">{madeLabel}</div>}
                       {tableCardsVisible && hand.length === 2 && (
-                        <div className={cn("relative z-0 flex justify-center -mb-10", currentPlayerFolded && "invisible")}>
+                        <div
+                          data-my-cards-folded={currentPlayerFolded || undefined}
+                          className={cn("relative z-0 flex justify-center -mb-10", currentPlayerFolded && "opacity-45 grayscale")}
+                        >
                           <div className="flex items-end min-h-[32px]">
                             <PokerCard card={hand[0]} size="lg" className={cn("origin-bottom -mr-6 -rotate-[10deg]", holeClass(0))} />
                             <PokerCard card={hand[1]} size="lg" className={cn("origin-bottom -ml-6 rotate-[10deg]", holeClass(1))} />
@@ -927,6 +955,7 @@ function GameView() {
               {gameStarted && mine && mine.status !== "folded" && state.yourHoleCards && (
                 <ShowCardsBar
                   midHand
+                  lock={state.myShowLock}
                   enabled={state.players.filter((p) => p.status !== "folded").length === 2}
                   hole={state.yourHoleCards}
                   shown={[

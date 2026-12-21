@@ -2,7 +2,7 @@
 
 // 亮牌(0116 / 0117 / 0119)。两种用法:
 //   手牌结束后:亮牌(两张)/ 亮其中一张 / 盖牌(不点就是盖牌)。亮了不收回。起身 / 暂离后不再出现。
-//   手牌进行中(midHand):只有单挑时能亮**一张**给对面看,亮着的那张可以点「收回」,收回后可以改亮另一张。
+//   手牌进行中(midHand):只有单挑时能亮**一张**给对面看,亮着的那张可以点「收回」;收回后只能再亮同一张,另一张一直灰。
 //     不是单挑时按钮在,但是灰的;亮了一张,另一张也是灰的。
 
 import { useState } from "react"
@@ -19,7 +19,10 @@ export default function ShowCardsBar({
   shown,
   midHand = false,
   enabled = true,
+  lock = null,
 }: {
+  /** midHand 时:这手已经亮过哪一张(收回后也只能再亮它,另一张一直灰) */
+  lock?: 0 | 1 | null
   hole: [Card, Card]
   shown: [boolean, boolean]
   /** 手牌进行中(单挑)亮一张 */
@@ -37,7 +40,9 @@ export default function ShowCardsBar({
     return (
       <div
         data-testid="show-cards-midhand"
-        title={enabled ? "单挑中:可以亮一张给对面看,再点收回" : "只有单挑(只剩两个人)时才能亮牌"}
+        title={
+          enabled ? "单挑中:可以亮一张给对面看,再点收回(收回后只能再亮同一张)" : "只有单挑(只剩两个人)时才能亮牌"
+        }
         className="flex shrink-0 flex-nowrap items-center gap-1.5 rounded-xl border border-amber-400/30 bg-black/70 p-1.5"
       >
         {([0, 1] as const).map((i) =>
@@ -57,7 +62,7 @@ export default function ShowCardsBar({
               key={i}
               type="button"
               data-show-card={i}
-              disabled={!enabled || showing !== null}
+              disabled={!enabled || showing !== null || (lock !== null && lock !== i)}
               onClick={() => showCards([i])}
               className={cn(btn, "border-white/15 bg-white/5 text-slate-100 enabled:hover:border-amber-300/60")}
             >

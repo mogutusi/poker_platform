@@ -135,10 +135,6 @@ export default function LobbyPage() {
     }
   }, [router])
 
-  /** 进房走 ws 的 join_room;房不存在后端会就地建房。 */
-  const handleEnterRoom = (roomId: string) => {
-    router.push(`/game?room=${encodeURIComponent(roomId)}`)
-  }
 
   /** 点空座 = 进房并直接坐到这个座位(牌桌页读 ?seat=);点有人的座位就只是进房观战。 */
   const handleSeatClick = (seatNumber: number) => {
@@ -234,7 +230,7 @@ export default function LobbyPage() {
               ) : (
                 <>
                   <span className="font-condensed text-3xl font-semibold text-[#f3d98b]/70 sm:text-4xl">桌上还没人</span>
-                  <span className="mt-1 text-sm text-[#f3d98b]/60">点空位坐下,或点「进入牌桌」</span>
+                  <span className="mt-1 text-sm text-[#f3d98b]/60">点空位坐下</span>
                 </>
               )}
             </div>
@@ -283,18 +279,8 @@ export default function LobbyPage() {
             })}
           </div>
 
-          {/* 只开一张桌(0116):一个按钮进去;点桌上的空位直接坐下 */}
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              data-testid="enter-room"
-              onClick={() => handleEnterRoom(TABLE_ROOM)}
-              className="h-10 rounded-lg bg-primary px-6 font-condensed text-lg font-semibold text-primary-foreground transition-[filter] hover:brightness-110"
-            >
-              进入牌桌
-            </button>
-            <p className="text-xs text-muted-foreground">点桌上的空位直接坐下,点有人的座位进去观战。</p>
-          </div>
+          {/* 只开一张桌(0116);0120 起没有「进入牌桌」按钮:点空位直接坐下,点有人的座位进去观战 */}
+          <p className="text-sm text-muted-foreground">点空位直接坐下,点有人的座位进去观战。</p>
 
           {loadError && (
             <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
