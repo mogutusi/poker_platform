@@ -14,7 +14,12 @@ import {
 import { getSession, endSession } from "@/transport/session"
 import { TABLE_ROOM } from "@/transport/config"
 import { connectLobby, endLocalState } from "@/store/actions"
-import { setMe } from "@/store/room"
+import { clearRequestResult, setMe } from "@/store/room"
+import { useRoom } from "@/store/useRoom"
+import { loadChipRequests } from "@/store/actions"
+import RequestChips from "@/components/RequestChips"
+import ChipLedger from "@/components/admin/ChipLedger"
+import ChipRequests from "@/components/admin/ChipRequests"
 import Avatar from "@/components/Avatar"
 import PlayerInfoCard from "@/components/PlayerInfoCard"
 import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
@@ -48,6 +53,29 @@ export default function LobbyPage() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([])
   const [rooms, setRooms] = useState<RoomMeta[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
+  // 加筹码申请(0117):大厅也能申请;管理员在这里也能批、能看账本
+  const roomState = useRoom()
+  useEffect(() => {
+    if (!roomState.me) return
+    const load = () => void loadChipRequests(roomState.isAdmin).catch(() => undefined)
+    load()
+    const t = setInterval(load, 20_000)
+    return () => clearInterval(t)
+  }, [roomState.me, roomState.isAdmin])
+  // 申请批下来了:不在桌上的进账户,刷新积分(落库是批量的,稍等一下再拉)
+  const result = roomState.myRequestResult
+  useEffect(() => {
+    if (!result) return
+    const refresh = () =>
+      void fetchProfile()
+        .then((p) => setPoints(p.points))
+        .catch(() => undefined)
+    const t1 = setTimeout(refresh, 1500)
+    const t2 = setTimeout(refresh, 4000)
+    const t3 = setTimeout(clearRequestResult, 8000)
+    return () => [t1, t2, t3].forEach(clearTimeout)
+  }, [result])
+
   /** 只开一张桌(0116):就是 TABLE_ROOM。还没人进过时后端还没建房,画一张空桌,进去就建。 */
   const room = rooms.find((r) => r.id === TABLE_ROOM) ?? null
 
@@ -206,7 +234,7 @@ export default function LobbyPage() {
               ) : (
                 <>
                   <span className="font-condensed text-3xl font-semibold text-[#f3d98b]/70 sm:text-4xl">桌上还没人</span>
-                  <span className="mt-1 text-sm text-[#f3d98b]/60">在下面起个名字,开一桌</span>
+                  <span className="mt-1 text-sm text-[#f3d98b]/60">点空位坐下,或点「进入牌桌」</span>
                 </>
               )}
             </div>
@@ -303,6 +331,23 @@ export default function LobbyPage() {
                   {points === null ? "—" : points.toLocaleString()}
                 </p>
               </div>
+              <div className="flex flex-col items-end gap-1.5">
+                <RequestChips state={roomState} buyIn={room?.buy_in ?? 100} />
+                {roomState.isAdmin && <ChipLedger state={roomState} />}
+              </div>
+            </div>
+            {result && (
+              <p
+                data-testid="my-request-result"
+                className={cn(
+                  "mt-3 rounded-lg px-3 py-1.5 text-xs font-semibold",
+                  result.outcome === "approved" ? "bg-emerald-600/80 text-white" : "bg-red-900/80 text-red-100",
+                )}
+              >
+                你申请的 +{result.amount.toLocaleString()} {result.outcome === "approved" ? "已批准" : "被拒绝了"}
+              </p>
+            )}
+            <div className="mt-3 flex justify-end">
               <button
                 type="button"
                 onClick={handleLogout}
@@ -312,6 +357,8 @@ export default function LobbyPage() {
               </button>
             </div>
           </div>
+
+          {roomState.isAdmin && <ChipRequests state={roomState} floating={false} />}
 
           <div className="rounded-2xl bg-card/90 p-4 ring-1 ring-primary/25">
             <div className="flex items-baseline justify-between">

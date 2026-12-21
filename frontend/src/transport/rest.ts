@@ -304,3 +304,36 @@ export function changeNickname(newNickname: string): Promise<{ status: string; n
 export function logout(): Promise<{ status: string }> {
   return postSealed<{ status: string }>('/user/logout', {})
 }
+
+// ── 加筹码申请(0117):申请记在服务器库里,大厅和牌桌上都能用;推送走 ws ──
+
+export interface ChipRequestRow {
+  id: number
+  nickname: string
+  amount: number
+}
+
+/** 开一张申请(在别处付款后)。一人同时一张,已有待批的回 409。 */
+export function postChipRequest(amount: number): Promise<{ id: number; amount: number }> {
+  return postSealed('/chips/request', { amount })
+}
+
+/** 撤回自己待批的申请。 */
+export function postCancelChipRequest(): Promise<{ status: string }> {
+  return postSealed('/chips/cancel', {})
+}
+
+/** 我待批的那张申请,没有为 null。 */
+export async function fetchMyChipRequest(): Promise<{ id: number; amount: number } | null> {
+  return (await postSealed<{ pending: { id: number; amount: number } | null }>('/chips/mine', {})).pending
+}
+
+/** 管理员:全部待批申请(旧 → 新)。别人 403。 */
+export async function fetchPendingChipRequests(): Promise<ChipRequestRow[]> {
+  return (await postSealed<{ requests: ChipRequestRow[] }>('/admin/requests', {})).requests
+}
+
+/** 管理员:批准 / 拒绝。已被处理过回 409。 */
+export function postResolveChipRequest(id: number, approve: boolean): Promise<{ status: string }> {
+  return postSealed('/admin/resolve', { id, approve })
+}

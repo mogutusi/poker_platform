@@ -19,8 +19,8 @@ import type {
   ShowdownReveal,
   SevenDeuceBounty,
   ChipsAdded,
-  ChipRequestView,
 } from '@/types/wire.gen'
+import type { ChipRequestRow } from '@/transport/rest'
 import type { ConnectionState } from '@/transport/ws'
 
 export interface LastAction {
@@ -81,6 +81,8 @@ export interface RoomState {
 
   /** 是否开了 7-2 奖励(房间设置,服务器给)。 */
   sevenDeuce: boolean
+  /** 两手之间是否倒计时自动开下一手(房间设置,默认开)。 */
+  autoNext: boolean
   /** 每次行动的时限(秒),快照给;倒计时只是展示,超时由服务器裁定。 */
   actionTimeout: number
   /** 这一回合开始的本地时刻(ms)。只用于画倒计时圈;快照时无从得知已过多久,就从满格开始。 */
@@ -99,10 +101,12 @@ export interface RoomState {
   pendingTopups: Record<string, number>
   /** 我是不是管理员(/user/me 给);只决定显不显示「批准申请」,真正的权限服务器再验。 */
   isAdmin: boolean
-  /** 待批的加筹码申请(全房可见;管理员据此批 / 拒,申请人据此看到「等待批准」)。 */
-  chipRequests: ChipRequestView[]
+  /** 待批的加筹码申请(0117 起记在服务器库里)。管理员看到全部;普通玩家这里只有自己那张。 */
+  chipRequests: ChipRequestRow[]
   /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
+  /** 两手之间的倒计时(服务器管):deadline 是本地时刻(收到时 now + remaining_ms)。 */
+  nextHand: { deadline: number; votes: string[]; eligible: string[] } | null
   /**
    * 别人亮出来的底牌(两手之间主动亮的,可以只亮一张;7-2 奖励也会亮)。没亮的那张为 null。
    * 摊牌时自动亮的(赢家 / 全下)在 reveals 里。新一手清空。
@@ -141,6 +145,7 @@ const EMPTY: RoomState = {
   freeEntryVote: null,
   lastVoteResult: null,
   sevenDeuce: false,
+  autoNext: true,
   actionTimeout: 45,
   turnStartedAt: null,
   rit: null,
@@ -153,6 +158,7 @@ const EMPTY: RoomState = {
   chipRequests: [],
   myRequestResult: null,
   shownCards: {},
+  nextHand: null,
   connection: 'idle',
   lastError: null,
 }
@@ -187,6 +193,22 @@ export function setMe(nickname: string, isAdmin?: boolean): void {
 /** 收起一条加筹码通知(界面显示几秒后调用)。 */
 export function dismissChipNotice(at: number): void {
   set({ chipNotices: state.chipNotices.filter((n) => n.at !== at) })
+}
+
+/** 管理员:整份待批申请(REST 拉到的)。普通玩家自己那张走 setMyChipRequest。 */
+export function setChipRequests(rows: ChipRequestRow[]): void {
+  set({ chipRequests: rows })
+}
+
+/** 我自己那张待批申请(null = 没有)。 */
+export function setMyChipRequest(row: ChipRequestRow | null): void {
+  const me = state.me
+  const others = state.chipRequests.filter((r) => r.nickname !== me)
+  set({ chipRequests: row ? [...others, { ...row, nickname: me ?? row.nickname }] : others })
+}
+
+export function removeChipRequest(id: number): void {
+  set({ chipRequests: state.chipRequests.filter((r) => r.id !== id) })
 }
 
 /** 收起「申请已批准 / 被拒」的提示。 */
@@ -289,14 +311,15 @@ export function applyServerMessage(msg: ServerMessage): void {
         betLevel: msg.last_bet > 0 ? 1 : 0,
         lastResult: null,
         sevenDeuce: msg.seven_deuce ?? false,
+        autoNext: msg.auto_next ?? true,
         actionTimeout: msg.action_timeout ?? 45,
         turnStartedAt: msg.acting_position !== null ? Date.now() : null,
         rit: msg.rit
           ? { players: msg.rit.players, agreed: msg.rit.agreed, timeoutS: msg.rit.timeout_s, startedAt: Date.now() }
           : null,
         secondBoard: [],
-        chipRequests: msg.chip_requests ?? [],
         shownCards: {},
+        nextHand: null,
       })
       break
 
@@ -327,6 +350,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         secondBoard: [],
         bounty: null,
         shownCards: {},
+        nextHand: null,
       })
       break
 
@@ -467,7 +491,7 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'room_config_changed':
-      set({ smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false })
+      set({ smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false, autoNext: msg.auto_next ?? true })
       break
 
     case 'rit_offered':
@@ -494,6 +518,14 @@ export function applyServerMessage(msg: ServerMessage): void {
       set({ bounty: msg, shownCards: { ...state.shownCards, [msg.nickname]: [msg.hole_cards[0], msg.hole_cards[1]] } })
       break
     }
+
+    case 'next_hand_countdown':
+      set({
+        nextHand: msg.active
+          ? { deadline: Date.now() + (msg.remaining_ms ?? 0), votes: msg.votes ?? [], eligible: msg.eligible ?? [] }
+          : null,
+      })
+      break
 
     case 'cards_shown':
       set({ shownCards: { ...state.shownCards, [msg.nickname]: [msg.left ?? null, msg.right ?? null] } })

@@ -1,10 +1,26 @@
 // 界面操作 → ClientMessage。每个函数只负责发一条命令就结束:
 // 界面等服务器回事件再变,不抢先改本地状态(见 docs/architecture.md 不变量 1)。
 
-import { fetchProfile } from '@/transport/rest'
+import {
+  fetchMyChipRequest,
+  fetchPendingChipRequests,
+  fetchProfile,
+  postCancelChipRequest,
+  postChipRequest,
+  postResolveChipRequest,
+} from '@/transport/rest'
 import { decideJoinMessage } from './joinFlow'
 import { connect, disconnect, send, type AuthLostReason, type ConnectionState } from '@/transport/ws'
-import { applyServerMessage, getRoomState, resetRoom, setConnection, setMe } from './room'
+import {
+  applyServerMessage,
+  getRoomState,
+  removeChipRequest,
+  resetRoom,
+  setChipRequests,
+  setConnection,
+  setMe,
+  setMyChipRequest,
+} from './room'
 
 /**
  * 连上 ws 并进入房间。
@@ -95,6 +111,8 @@ export function connectLobby(onAuthLost: (reason: AuthLostReason) => void): void
       // 大厅凭空多出一个房间;真要回那个房间,enterRoom 里的 recover 路径会处理。
       switch (msg.type) {
         case 'error':
+        case 'chip_request_opened': // 加筹码申请的推送(0117):大厅里也要更新
+        case 'chip_request_closed':
           applyServerMessage(msg)
           break
         default:
@@ -212,19 +230,54 @@ export function setSevenDeuce(enabled: boolean): void {
   send({ type: 'set_seven_deuce', enabled })
 }
 
-/** 申请加筹码(在别处付了钱):管理员批准后才会加上。一人同时一张。 */
-export function requestChips(amount: number): void {
-  send({ type: 'request_chips', amount })
+/**
+ * 加筹码申请(0117):走 REST(大厅也能用),结果靠 ws 推送(chip_request_opened / closed)更新界面。
+ * 失败(比如已经有一张待批的)把错误交给调用方显示。
+ */
+export async function requestChips(amount: number): Promise<void> {
+  const r = await postChipRequest(amount)
+  setMyChipRequest({ id: r.id, nickname: getRoomState().me ?? '', amount: r.amount })
 }
 
-/** 撤回自己的加筹码申请。 */
-export function cancelChipRequest(): void {
-  send({ type: 'cancel_chip_request' })
+export async function cancelChipRequest(): Promise<void> {
+  await postCancelChipRequest()
+  setMyChipRequest(null)
 }
 
-/** 管理员:批准 / 拒绝一张申请(只有管理员账号发得出去,服务器会再验一次)。 */
-export function resolveChipRequest(requestId: number, approve: boolean): void {
-  send({ type: 'resolve_chip_request', request_id: requestId, approve })
+/** 管理员:批准 / 拒绝。处理完先在本地收起,推送随后到达(重复无害)。 */
+export async function resolveChipRequest(requestId: number, approve: boolean): Promise<void> {
+  try {
+    await postResolveChipRequest(requestId, approve)
+  } finally {
+    removeChipRequest(requestId) // 409 = 别处已经处理过了:一样从列表里拿掉
+  }
+}
+
+/** 进大厅 / 牌桌时拉一次申请(管理员拉全部待批,其他人拉自己那张)。 */
+export async function loadChipRequests(isAdmin: boolean): Promise<void> {
+  if (isAdmin) setChipRequests(await fetchPendingChipRequests())
+  const mine = await fetchMyChipRequest()
+  setMyChipRequest(mine ? { id: mine.id, nickname: getRoomState().me ?? '', amount: mine.amount } : null)
+}
+
+/** 开 / 关「两手之间倒计时自动开下一手」(房间设置,两手之间才能改)。 */
+export function setAutoNext(enabled: boolean): void {
+  send({ type: 'set_auto_next', enabled })
+}
+
+/** 「下一手」:所有该打的人都点了就立刻开。 */
+export function voteNextHand(): void {
+  send({ type: 'next_hand_vote' })
+}
+
+/** 「+10 秒」。 */
+export function extendNextHand(): void {
+  send({ type: 'extend_next_hand' })
+}
+
+/** 暂离:之后的手不发我牌(倒计时也不等我);回来就接着打。 */
+export function setSittingOut(out: boolean, seat: number): void {
+  send({ type: 'set_user_status', status: out ? 'sitting_out' : 'sitting_in', seat })
 }
 
 /** 两手之间亮牌:0 = 左边那张,1 = 右边那张,[0, 1] 全亮。盖牌什么都不用发。 */

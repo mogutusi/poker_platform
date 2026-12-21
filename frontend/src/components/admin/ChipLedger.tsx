@@ -25,11 +25,12 @@ export default function ChipLedger({ state }: { state: RoomState }) {
   }, [open, load])
   // 有新的加筹码就刷新一下账本(稍等一下,落库是批量的)
   const lastNotice = state.chipNotices.at(-1)?.at
+  const pendingCount = state.chipRequests.length
   useEffect(() => {
-    if (!open || !lastNotice) return
+    if (!open) return
     const t = setTimeout(load, 1500)
     return () => clearTimeout(t)
-  }, [open, lastNotice, load])
+  }, [open, lastNotice, pendingCount, load])
 
   return (
     <>

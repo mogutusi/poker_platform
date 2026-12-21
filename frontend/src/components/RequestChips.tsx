@@ -9,9 +9,19 @@ import { cancelChipRequest, requestChips } from "@/store/actions"
 import type { RoomState } from "@/store/room"
 import { formatChips } from "@/utils/poker"
 
-export default function RequestChips({ state, prominent = false }: { state: RoomState; prominent?: boolean }) {
+export default function RequestChips({
+  state,
+  prominent = false,
+  buyIn,
+}: {
+  state: RoomState
+  prominent?: boolean
+  /** 快捷额度按这个买入额的 1 / 2 / 5 倍;牌桌上取房间的,大厅里传进来 */
+  buyIn?: number
+}) {
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState("")
+  const [err, setErr] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const mine = state.chipRequests.find((r) => r.nickname === state.me)
 
@@ -27,7 +37,7 @@ export default function RequestChips({ state, prominent = false }: { state: Room
     if (mine) setOpen(false)
   }, [mine])
 
-  if (!state.me || !state.room) return null
+  if (!state.me) return null
 
   if (mine) {
     return (
@@ -37,18 +47,21 @@ export default function RequestChips({ state, prominent = false }: { state: Room
       >
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
         申请 <b className="num">+{formatChips(mine.amount)}</b> 等待批准
-        <button type="button" onClick={cancelChipRequest} className="ml-1 rounded px-1.5 text-amber-300 underline-offset-2 hover:underline">
+        <button type="button" onClick={() => void cancelChipRequest().catch(() => undefined)} className="ml-1 rounded px-1.5 text-amber-300 underline-offset-2 hover:underline">
           撤回
         </button>
       </div>
     )
   }
 
-  const presets = [state.buyIn, state.buyIn * 2, state.buyIn * 5].filter((a) => a > 0)
+  const base = buyIn ?? (state.buyIn || 100)
+  const presets = [base, base * 2, base * 5]
   const n = Math.floor(Number(custom))
   const send = (amount: number) => {
+    setErr(null)
     requestChips(amount)
-    setCustom("")
+      .then(() => setCustom(""))
+      .catch((e: { status?: number }) => setErr(e?.status === 409 ? "已经有一张待批的申请了" : "申请没发出去,再试一次"))
   }
   return (
     <div ref={box} className="relative">
@@ -71,7 +84,8 @@ export default function RequestChips({ state, prominent = false }: { state: Room
             prominent ? "bottom-12 left-0" : "right-0 top-10",
           )}
         >
-          <p className="mb-2 text-xs text-slate-300">在别处付款后申请,管理员确认收款后批准。</p>
+          <p className="mb-2 text-xs text-slate-300">在别处付款后申请,管理员确认收款后批准。坐在桌上的直接上桌,不在桌上的进账户。</p>
+          {err && <p className="mb-2 text-xs text-red-300">{err}</p>}
           <div className="grid grid-cols-3 gap-1.5">
             {presets.map((a) => (
               <button

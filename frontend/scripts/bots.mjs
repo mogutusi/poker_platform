@@ -154,6 +154,7 @@ class Bot {
         break
       case 'hand_started':
         this.handOn = true
+        this.voted = false
         this.players = m.players
         this.acting = m.acting_position
         this.pot = m.pot
@@ -212,6 +213,13 @@ class Bot {
       }
       case 'user_left':
         this.seats = this.seats.filter((x) => x.nickname !== m.nickname)
+        break
+      case 'next_hand_countdown':
+        // 两手之间的倒计时(服务器管):像真人一样过一两秒点「下一手」;全员点了就立刻开
+        if (m.active && m.eligible.includes(this.name) && !m.votes.includes(this.name) && !this.voted) {
+          this.voted = true
+          setTimeout(() => this.c.send({ type: 'next_hand_vote' }), 1500 + Math.random() * 2000)
+        }
         break
       case 'rit_offered':
         // 全下后问「发两次吗」:像真人一样想一两秒,大约六成同意
@@ -421,9 +429,7 @@ async function main() {
   console.log(`${bots.length} 个 AI 已就位。所有人准备好之后点 Start Game 开局;Ctrl+C 让它们离桌。`)
 
   // 自动开下一手:由第一个 AI 负责。全员已准备才发,发早了服务器回 NOT_READY,无害。
-  // 自动开下一手,与牌桌页同一条规则:上一手结束 5 秒后,由**座位号最小的已准备玩家**发 start_hand。
-  // 那个人是我们的 AI 就由它发;是真人的话交给他的页面(页面也会自动发),他 2.5 秒内没发(关了自动)
-  // 才由 AI 代发。第一手:桌上全是 AI 时 AI 自己开;有真人在就等真人点 Start Game。
+  // 第一手:桌上全是 AI 时 AI 自己开;有真人在就等真人点 Start Game。之后每手结束服务器倒计时自动开。
   if (AUTOSTART) {
     const host = bots[0]
     const mine = new Set(bots.map((b) => b.name))
@@ -438,10 +444,8 @@ async function main() {
         // 还没打过:只有全桌都是 AI 且都准备好了才自己开
         const allBots = host.seats.every((s) => mine.has(s.nickname))
         if (allBots && ready.length === host.seats.length) starter = bots.find((b) => b.name === ready[0].nickname)
-      } else if (now - host.endedAt >= 5000) {
-        starter = bots.find((b) => b.name === ready[0].nickname) // 最小座位号是我们的 AI
-        if (!starter && now - host.endedAt >= 7500) starter = bots.find((b) => ready.some((r) => r.nickname === b.name)) // 真人没开:代开
       }
+      // 打过一手之后由服务器的倒计时开下一手(AI 收到倒计时会点「下一手」),这里不再代开
       if (!starter) return
       lastTry = now
       starter.c.send({ type: 'start_hand', seat: starter.seat })

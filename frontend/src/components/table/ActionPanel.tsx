@@ -57,11 +57,15 @@ export default function ActionPanel(p: ActionPanelProps) {
   const threeX = clamp(p.lastBet * 3)
   const defaultTo = p.lastBet > 0 ? threeX : clamp(Math.max(p.bigBlind, potAfterCall / 2))
   const raiseTo = amount ?? defaultTo
+  // Pot-fraction sizes: 33% / 50% / 75% / 100% / 150% of the pot after calling.
+  const frac = (f: number) => clamp(p.lastBet + potAfterCall * f)
   const presets: { label: string; to: number }[] = [
     { label: "Min", to: p.minRaiseTo }, // the server's minimum legal raise
-    { label: "½ Pot", to: clamp(p.lastBet + potAfterCall / 2) },
-    { label: "¾ Pot", to: clamp(p.lastBet + (potAfterCall * 3) / 4) },
-    { label: "Pot", to: clamp(p.lastBet + potAfterCall) },
+    { label: "33%", to: frac(1 / 3) },
+    { label: "50%", to: frac(1 / 2) },
+    { label: "75%", to: frac(3 / 4) },
+    { label: "100%", to: frac(1) },
+    { label: "150%", to: frac(1.5) },
   ]
 
   const disabled = !p.myTurn

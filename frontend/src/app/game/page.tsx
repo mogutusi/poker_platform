@@ -17,6 +17,8 @@ import TableNotices from "@/components/table/TableNotices"
 import ChipRequests from "@/components/admin/ChipRequests"
 import RequestChips from "@/components/RequestChips"
 import ShowCardsBar from "@/components/table/ShowCardsBar"
+import NextHandBar from "@/components/table/NextHandBar"
+import { zhHandName } from "@/utils/handName"
 import ChipLedger from "@/components/admin/ChipLedger"
 import { ChipStack, FlyingChips } from "@/components/table/Chips"
 import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
@@ -41,7 +43,9 @@ import {
   enterRoom,
   fold,
   leaveRoom,
+  loadChipRequests,
   setReady,
+  setSittingOut,
   sitDown,
   openFreeEntryVote,
   startHand,
@@ -397,72 +401,19 @@ function GameView() {
     wasMyTurn.current = canAct
   }, [canAct])
 
-  // ── 自动下一手:一手结束后自动重新准备,5 秒后开下一手(像线上牌桌那样连着打)──
-  // 服务器在每手结束时把所有人放回「未准备」(SITTING_IN),所以要先替你点回准备。
-  // 谁来发 start_hand:座位号最小的那位已准备玩家(AI 那边用同一条规则),避免几个客户端抢着发;
-  // 他迟迟不发(比如关了自动)就 2.5 秒后谁都可以发,多发的那条被服务器拒,错误提示自动收掉。
-  // 浏览器自动化(e2e)下默认关:用例自己控制什么时候开局。
-  const [autoNext, setAutoNext] = useState(true)
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("poker.autoNext")
-      if (saved !== null) setAutoNext(saved === "1")
-      else if (navigator.webdriver) setAutoNext(false)
-    } catch {
-      /* storage blocked: keep the default */
-    }
-  }, [])
-  const toggleAutoNext = (on: boolean) => {
-    setAutoNext(on)
-    try {
-      localStorage.setItem("poker.autoNext", on ? "1" : "0")
-    } catch {
-      /* storage blocked: setting lasts for this page only */
-    }
-  }
-  const handOver = !gameStarted && state.lastResult !== null && boardDone
-  const autoSentAt = useRef(0)
-  const reReadyFor = useRef<unknown>(null)
-  useEffect(() => {
-    if (!autoNext || !handOver || !me || me.points === 0 || me.status !== "sitting_in") return
-    if (reReadyFor.current === state.lastResult) return
-    reReadyFor.current = state.lastResult
-    autoSentAt.current = Date.now()
-    setReady(true, me.seat_position)
-  }, [autoNext, handOver, me, state.lastResult])
+  // ── 两手之间(0117):服务器倒计时 15 秒自动开下一手(该打的人自动准备);全员点「下一手」就立刻开。
+  // 不想打的点「暂离」(坐出),回来再点「回来」。这里不再自己发 ready / start_hand。
+  const sittingOut = me?.status === "sitting_out"
 
-  const [countdown, setCountdown] = useState<number | null>(null)
+  // 加筹码申请:进桌拉一次(管理员拉全部待批,别人拉自己那张),之后靠推送;每 20 秒补拉一次防漏
   useEffect(() => {
-    if (!autoNext || !handOver || !mySeat(getRoomState())) {
-      setCountdown(null)
-      return
-    }
-    const startAt = Date.now() + 5000
-    let sent = false
-    const tick = setInterval(() => {
-      const now = Date.now()
-      setCountdown(Math.max(0, Math.ceil((startAt - now) / 1000)))
-      if (now < startAt || sent) return
-      const st = getRoomState()
-      const mine = mySeat(st)
-      if (st.handStatus !== null || !mine) return
-      const ready = st.seats.filter((x) => x.status === "ready_to_play").map((x) => x.seat_position).sort((a, b) => a - b)
-      if (ready.length < 2 || mine.status !== "ready_to_play") return
-      if (ready[0] === mine.seat_position || now - startAt > 2500) {
-        sent = true
-        autoSentAt.current = now
-        startHand(mine.seat_position)
-      }
-    }, 250)
-    return () => clearInterval(tick)
-  }, [autoNext, handOver, state.lastResult])
+    if (!state.me) return
+    const load = () => void loadChipRequests(state.isAdmin).catch(() => undefined)
+    load()
+    const t = setInterval(load, 20_000)
+    return () => clearInterval(t)
+  }, [state.me, state.isAdmin])
 
-  // 自动发出的准备/开局被服务器拒(别人先开了、状态已变)是预料之中的,不弹错误。
-  useEffect(() => {
-    const e = state.lastError
-    const expected = ["HAND_IN_PROGRESS", "NOT_READY", "NOT_ENOUGH_PLAYERS", "INVALID_STATUS_TRANSITION"]
-    if (e && Date.now() - autoSentAt.current < 3000 && expected.includes(e.code)) clearError()
-  }, [state.lastError])
   const ifMyTurn = (fn: () => void) => () => {
     if (canAct && mine) fn()
   }
@@ -791,10 +742,11 @@ function GameView() {
                   {seat.player.name === showdownWinner && "★ "}
                   {made.name2 ? (
                     <>
-                      <span className="opacity-70">①</span> {made.name} <span className="opacity-70">②</span> {made.name2}
+                      <span className="opacity-70">①</span> {zhHandName(made.name)} <span className="opacity-70">②</span>{" "}
+                      {zhHandName(made.name2)}
                     </>
                   ) : (
-                    made.name
+                    zhHandName(made.name)
                   )}
                 </span>
               )
@@ -951,6 +903,19 @@ function GameView() {
                 <RequestChips state={state} prominent />
               )}
 
+              {/* 单挑、手牌还在打:可以亮一张或两张给对面看 */}
+              {gameStarted && mine && mine.status !== "folded" && state.yourHoleCards &&
+                state.players.filter((p) => p.status !== "folded").length === 2 && (
+                  <ShowCardsBar
+                    midHand
+                    hole={state.yourHoleCards}
+                    shown={[
+                      (state.shownCards[state.me ?? ""]?.[0] ?? null) !== null,
+                      (state.shownCards[state.me ?? ""]?.[1] ?? null) !== null,
+                    ]}
+                  />
+                )}
+
               {/* 手牌结束:亮牌 / 只亮一张 / 盖牌(不点就是盖牌) */}
               {!gameStarted && boardDone && mine && state.yourHoleCards && (state.lastResult !== null || showingShowdown) && (
                 <ShowCardsBar
@@ -962,20 +927,26 @@ function GameView() {
                 />
               )}
 
-              {/* 自动下一手:倒计时 + 开关 */}
+              {/* 两手之间的倒计时:下一手 / +10 秒 */}
+              {!gameStarted && state.nextHand && <NextHandBar nextHand={state.nextHand} me={state.me} />}
+
+              {/* 暂离:之后的手不发我牌,倒计时也不等我 */}
               {me && (
-                <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel/80 px-2.5 py-1.5 text-xs text-muted-foreground">
-                  <input type="checkbox" checked={autoNext} onChange={(e) => toggleAutoNext(e.target.checked)} className="accent-amber-500" />
-                  自动下一手
-                </label>
-              )}
-              {handOver && autoNext && countdown !== null && (
-                <span className="rounded-lg border border-amber-500/40 bg-black/50 px-3 py-1.5 text-sm font-semibold text-amber-200">
-                  {countdown > 0 ? `下一手 ${countdown} 秒后开始` : "等待其他玩家准备…"}
-                </span>
+                <button
+                  type="button"
+                  data-testid="sit-out-toggle"
+                  onClick={() => setSittingOut(!sittingOut, me.seat_position)}
+                  title={sittingOut ? "回来接着打" : "暂离:之后的手先不发我牌"}
+                  className={cn(
+                    "h-10 rounded-lg border px-3 text-xs font-semibold",
+                    sittingOut ? "border-amber-400/60 bg-amber-500/15 text-amber-200" : "border-line bg-panel/80 text-muted-foreground hover:text-ink",
+                  )}
+                >
+                  {sittingOut ? "回来" : "暂离"}
+                </button>
               )}
 
-              {me && !gameStarted && (
+              {me && !gameStarted && !state.nextHand && !sittingOut && (
                 <>
                   {!isReady ? (
                     <button

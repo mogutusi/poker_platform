@@ -9,7 +9,7 @@
 //   - **大盲不单独设**,由 2×小盲派生——只给一个小盲输入框,并把算出来的大盲显示出来。
 
 import { useState } from 'react'
-import { setBuyIn, setSevenDeuce, setSmallBlind } from '@/store/actions'
+import { setAutoNext, setBuyIn, setSevenDeuce, setSmallBlind } from '@/store/actions'
 import { useRoom } from '@/store/useRoom'
 
 export default function RoomConfig() {
@@ -142,6 +142,26 @@ export default function RoomConfig() {
                 >
                   <span
                     className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${state.sevenDeuce ? 'left-[18px]' : 'left-0.5'}`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-start justify-between gap-3 rounded border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+                <div>
+                  <p className="font-semibold text-amber-200">自动开下一手</p>
+                  <p className="mt-0.5 text-muted-foreground">每手结束倒计时 15 秒自动开;关掉就各自 Ready 再开局</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={state.autoNext}
+                  aria-label="自动开下一手"
+                  data-testid="auto-next-toggle"
+                  onClick={() => setAutoNext(!state.autoNext)}
+                  className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${state.autoNext ? 'bg-amber-500' : 'bg-white/20'}`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${state.autoNext ? 'left-[18px]' : 'left-0.5'}`}
                   />
                 </button>
               </div>
