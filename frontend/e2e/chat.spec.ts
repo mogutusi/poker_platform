@@ -4,7 +4,7 @@
 // 账号:dave / frank,只观战不入座,不留残局。前置:后端在跑。
 
 import { expect, test } from '@playwright/test'
-import { login } from './helpers'
+import { login, openTable } from './helpers'
 
 test.describe('牌桌聊天', () => {
   test('一个人发,同桌另一个人收到;[thumbs_up] 渲染成 👍', async ({ browser }) => {
@@ -19,8 +19,7 @@ test.describe('牌桌聊天', () => {
     try {
       for (const [p, user] of [[a, 'dave'], [b, 'frank']] as const) {
         await login(p, user)
-        await p.getByLabel('房间名').fill(room)
-        await p.getByTestId('enter-room').click()
+        await openTable(p, room)
         await expect(p.locator('text=/观战中/')).toBeVisible({ timeout: 15_000 })
       }
 

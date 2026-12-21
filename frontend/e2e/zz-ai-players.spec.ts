@@ -7,7 +7,7 @@
 // 放在最后跑,AI 离桌之后不会和别的用例抢账号。账号:dave(AI 会排除掉他)。前置:后端在跑、`next dev`。
 
 import { expect, test } from '@playwright/test'
-import { checkOrCall, login, whoActs } from './helpers'
+import { checkOrCall, login, whoActs, openTable } from './helpers'
 
 test.describe('AI 对手', () => {
   test('加两个 AI → 开局 → AI 自己行动,一手打到结算 → AI 离桌', async ({ page }) => {
@@ -17,8 +17,7 @@ test.describe('AI 对手', () => {
 
     await login(page, 'dave')
     const room = `ui-ai-${Date.now().toString(36)}`
-    await page.getByLabel('房间名').fill(room)
-    await page.getByTestId('enter-room').click()
+    await openTable(page, room)
     await expect(page.locator('text=/观战中/')).toBeVisible({ timeout: 15_000 })
     await page.locator('[data-empty-seat="6"]').click()
     await expect(page.locator('text=/观战中/')).toBeHidden({ timeout: 10_000 })

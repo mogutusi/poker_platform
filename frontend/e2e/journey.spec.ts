@@ -4,6 +4,7 @@
 // 前置:后端在跑(见 docs/dev.md)。前端由 playwright.config.ts 自动起。
 
 import { expect, test } from '@playwright/test'
+import { openTable } from './helpers'
 
 const K_USER = '00112233445566778899aabbccddeeff' // dev 共享密钥,见 service/app/poker.env.example
 const PASSWORD = 'devpass123'
@@ -61,8 +62,7 @@ test.describe('用户旅程', () => {
 
     // 必须走站内跳转,不能 page.goto:session_token 只在内存,整页加载就丢了
     // (这是 docs/transport.md §六 的有意取舍,另有一条用例专门验它)。
-    await page.getByLabel('房间名').fill('ui-journey')
-    await page.getByTestId('enter-room').click()
+    await openTable(page, 'ui-journey')
     await expect(page).toHaveURL(/\/game/, { timeout: 10_000 })
 
     // 进房后是观战状态,界面应提示去入座

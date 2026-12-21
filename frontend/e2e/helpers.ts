@@ -25,12 +25,22 @@ export async function login(page: Page, user: string): Promise<void> {
   await expect(page).toHaveURL(/\/lobby/, { timeout: 15_000 })
 }
 
+/**
+ * 直接打开某一桌。只开一张桌之后(0116)大厅没有房名输入框了,用例为了互不干扰仍各开各的房:
+ * 跑浏览器测试时后端要把 ONLY_ROOM 留空(见 docs/dev.md)。
+ */
+export async function openTable(page: Page, room: string): Promise<void> {
+  // 会话只活在内存里,整页跳转(page.goto)会丢会话回到登录页;所以走 Next 的客户端路由,和大厅里点按钮一样。
+  const url = `/game?room=${encodeURIComponent(room)}`
+  await page.waitForFunction(() => Boolean((window as unknown as { next?: { router?: unknown } }).next?.router))
+  await page.evaluate((u) => (window as unknown as { next: { router: { push: (x: string) => void } } }).next.router.push(u), url)
+  await expect(page).toHaveURL(/\/game/, { timeout: 10_000 })
+}
+
 /** 登录 → 进房 → 入座 → 买入 → 准备。座位号是界面上的 1 起编号。 */
 export async function joinTable(page: Page, user: string, room: string, seat: number): Promise<void> {
   await login(page, user)
-  await page.getByLabel('房间名').fill(room)
-  await page.getByTestId('enter-room').click()
-  await expect(page).toHaveURL(/\/game/, { timeout: 10_000 })
+  await openTable(page, room)
   await page.locator(`[data-empty-seat="${seat}"]`).click()
   await expect(page.locator('text=/观战中/')).toBeHidden({ timeout: 10_000 })
   await page.getByRole('button', { name: '买入' }).click()

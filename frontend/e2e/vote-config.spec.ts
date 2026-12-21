@@ -3,7 +3,7 @@
 // 前置:后端在跑。
 
 import { expect, test, type Page } from '@playwright/test'
-import { FACE_UP_CARD, dropGameSocket, gameSockets, installWsProbe, seatPoints } from './helpers'
+import { FACE_UP_CARD, dropGameSocket, gameSockets, installWsProbe, seatPoints, openTable } from './helpers'
 
 const K_USER = '00112233445566778899aabbccddeeff'
 const PASSWORD = 'devpass123'
@@ -15,8 +15,7 @@ async function joinRoom(page: Page, user: string, room: string): Promise<void> {
   await page.getByLabel(/K_user/i).fill(K_USER)
   await page.locator('button[type="submit"]').click()
   await expect(page).toHaveURL(/\/lobby/, { timeout: 15_000 })
-  await page.getByLabel('房间名').fill(room)
-  await page.getByTestId('enter-room').click()
+  await openTable(page, room)
   await expect(page).toHaveURL(/\/game/, { timeout: 10_000 })
 }
 

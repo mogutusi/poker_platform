@@ -5,7 +5,7 @@
 // 等于两台机器。前置:后端在跑(见 docs/dev.md)。
 
 import { expect, test, type Page } from '@playwright/test'
-import { FACE_UP_CARD } from './helpers'
+import { FACE_UP_CARD, openTable } from './helpers'
 
 const K_USER = '00112233445566778899aabbccddeeff'
 const PASSWORD = 'devpass123'
@@ -21,8 +21,7 @@ async function loginAs(page: Page, user: string): Promise<void> {
 
 /** 站内进房:不能用 goto,session_token 只在内存,整页加载就丢。 */
 async function enterRoom(page: Page, room: string): Promise<void> {
-  await page.getByLabel('房间名').fill(room)
-  await page.getByTestId('enter-room').click()
+  await openTable(page, room)
   await expect(page).toHaveURL(/\/game/, { timeout: 10_000 })
   await expect(page.locator('text=/观战中/')).toBeVisible({ timeout: 15_000 })
 }
