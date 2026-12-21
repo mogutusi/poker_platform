@@ -91,7 +91,7 @@ function PlayerChip({ p, isMe, position }: { p: HandParticipant; isMe: boolean; 
       {/* 底牌:自己的,或摊牌亮过的;其余扣着(服务器根本不给) */}
       <span className="flex gap-0.5">
         {p.hole_cards ? (
-          p.hole_cards.map((c) => <MiniCard key={c} code={c} />)
+          p.hole_cards.map((c, i) => <MiniCard key={i} code={c ?? undefined} />)
         ) : p.seat_position !== null ? (
           <>
             <MiniCard hidden />

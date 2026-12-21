@@ -12,6 +12,7 @@ import {
   type RoomMeta,
 } from "@/transport/rest"
 import { getSession, endSession } from "@/transport/session"
+import { TABLE_ROOM } from "@/transport/config"
 import { connectLobby, endLocalState } from "@/store/actions"
 import { setMe } from "@/store/room"
 import Avatar from "@/components/Avatar"
@@ -46,14 +47,9 @@ export default function LobbyPage() {
   // 排行榜来自 POST /leaderboard(走加密信封,需已登录 —— 0094 收编)。它排的是结算后的全局积分,不含桌上筹码。
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([])
   const [rooms, setRooms] = useState<RoomMeta[]>([])
-  const [roomName, setRoomName] = useState("dev")
   const [loadError, setLoadError] = useState<string | null>(null)
-  /** 桌子只画一张,但不写死是哪一张:默认第一间,多间时上方的页签可以切。 */
-  const [roomIndex, setRoomIndex] = useState(0)
-
-  // 房间列表可能在切换过程中被刷新变短,所以每次读都夹一下,不靠 setState 去纠正。
-  const activeIndex = rooms.length === 0 ? 0 : Math.min(roomIndex, rooms.length - 1)
-  const room = rooms[activeIndex] ?? null
+  /** 只开一张桌(0116):就是 TABLE_ROOM。还没人进过时后端还没建房,画一张空桌,进去就建。 */
+  const room = rooms.find((r) => r.id === TABLE_ROOM) ?? null
 
   /** 桌上的座位:谁坐哪、桌上多少筹码,都取自房间列表。还没有房间时画一张 9 座的空桌。 */
   const seats = useMemo(() => {
@@ -82,7 +78,6 @@ export default function LobbyPage() {
         if (cancelled) return
         setRooms(roomList)
         setLeaderboard(board)
-        if (roomList[0]) setRoomName(roomList[0].id)
       })
       .catch(() => {
         if (!cancelled) setLoadError("读取大厅数据失败,请确认后端已启动。")
@@ -119,10 +114,9 @@ export default function LobbyPage() {
 
   /** 点空座 = 进房并直接坐到这个座位(牌桌页读 ?seat=);点有人的座位就只是进房观战。 */
   const handleSeatClick = (seatNumber: number) => {
-    if (!room) return
     setJoiningSeat(seatNumber)
-    const taken = room.seats?.some((s) => s.seat_position === seatNumber - 1)
-    router.push(`/game?room=${encodeURIComponent(room.id)}${taken ? "" : `&seat=${seatNumber}`}`)
+    const taken = room?.seats?.some((s) => s.seat_position === seatNumber - 1)
+    router.push(`/game?room=${encodeURIComponent(TABLE_ROOM)}${taken ? "" : `&seat=${seatNumber}`}`)
   }
 
   const handleLogout = () => {
@@ -134,8 +128,6 @@ export default function LobbyPage() {
     router.replace("/")
   }
 
-  const typed = roomName.trim()
-  const typedExists = rooms.some((r) => r.id === typed)
   const me = playerName
 
   return (
@@ -159,39 +151,10 @@ export default function LobbyPage() {
       <div className="relative z-10 mx-auto grid max-w-7xl gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         {/* ── 桌子 ── */}
         <section aria-label="牌桌" className="flex min-w-0 flex-col gap-3">
-          {/* 房间页签:多间时才出现,每间带着在座人数 */}
-          {rooms.length > 1 && (
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="选择房间">
-              {rooms.map((r, i) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={i === activeIndex}
-                  onClick={() => {
-                    setRoomIndex(i)
-                    setRoomName(r.id)
-                  }}
-                  className={cn(
-                    "rounded-full px-3.5 py-1 text-sm transition-colors",
-                    i === activeIndex
-                      ? "bg-primary font-semibold text-primary-foreground"
-                      : "bg-card/80 text-muted-foreground ring-1 ring-primary/25 hover:text-card-foreground",
-                  )}
-                >
-                  {r.id}
-                  <span className="num ml-1.5 opacity-70">
-                    {r.seated}/{r.max_seats}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
           {/* 桌况:一行,全部取自 RoomMeta */}
           <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
             <h1 className="font-condensed text-4xl font-semibold leading-none text-primary">
-              {room ? room.id : "还没有开桌"}
+              {room ? room.id : TABLE_ROOM}
             </h1>
             {room && (
               <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -292,36 +255,18 @@ export default function LobbyPage() {
             })}
           </div>
 
-          {/*
-            进房 / 开桌:房间是动态创建的,进一个不存在的房名后端就地建房(service/docs/core.md 房间生命周期)。
-            所以必须有这个入口,否则空大厅时点哪儿都进不去。按钮文案随「这个名字有没有房」变。
-          */}
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (typed) handleEnterRoom(typed)
-            }}
-          >
-            <input
-              aria-label="房间名"
-              value={roomName}
-              onChange={(e) => setRoomName(e.target.value)}
-              placeholder="房间名"
-              className="h-10 min-w-0 flex-1 rounded-lg border border-primary/30 bg-card/80 px-3 text-sm text-card-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none sm:max-w-xs"
-            />
+          {/* 只开一张桌(0116):一个按钮进去;点桌上的空位直接坐下 */}
+          <div className="flex flex-wrap items-center gap-3">
             <button
-              type="submit"
+              type="button"
               data-testid="enter-room"
-              disabled={!typed}
-              className="h-10 rounded-lg bg-primary px-5 font-condensed text-lg font-semibold text-primary-foreground transition-[filter] hover:brightness-110 disabled:opacity-40"
+              onClick={() => handleEnterRoom(TABLE_ROOM)}
+              className="h-10 rounded-lg bg-primary px-6 font-condensed text-lg font-semibold text-primary-foreground transition-[filter] hover:brightness-110"
             >
-              {typedExists ? "进入这桌" : "开一桌"}
+              进入牌桌
             </button>
-            <p className="text-xs text-muted-foreground">
-              {room ? "点桌上的空位直接坐下,点有人的座位进去观战。" : "起个名字就能开一桌,朋友输同一个名字就能进来。"}
-            </p>
-          </form>
+            <p className="text-xs text-muted-foreground">点桌上的空位直接坐下,点有人的座位进去观战。</p>
+          </div>
 
           {loadError && (
             <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">

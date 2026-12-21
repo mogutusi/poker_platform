@@ -14,7 +14,9 @@ import ActionPanel from "@/components/table/ActionPanel"
 import TurnClock from "@/components/table/TurnClock"
 import RunItTwice from "@/components/table/RunItTwice"
 import TableNotices from "@/components/table/TableNotices"
-import AddChipsButton from "@/components/admin/AddChipsButton"
+import ChipRequests from "@/components/admin/ChipRequests"
+import RequestChips from "@/components/RequestChips"
+import ShowCardsBar from "@/components/table/ShowCardsBar"
 import ChipLedger from "@/components/admin/ChipLedger"
 import { ChipStack, FlyingChips } from "@/components/table/Chips"
 import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
@@ -122,7 +124,9 @@ function GameView() {
    * `state_snapshot` 与 `resetRoom`(离房/失去鉴权,见 store/room.ts)——全都意味着「没有上一手可看了」。
    * 所以「非空」精确等于「这一手摊过牌且新一手还没开始」。
    */
-  const showingShowdown = !gameStarted && state.reveals.length > 0
+  /** 两手之间有人主动亮了牌(0116),或 7-2 领奖亮牌:这时也要把桌上的牌留着给人看 */
+  const anyShown = Object.keys(state.shownCards).length > 0
+  const showingShowdown = !gameStarted && (state.reveals.length > 0 || anyShown)
   /** 桌上「有一手牌可谈」没有:进行中的手牌,或结算展示期。牌面、Folded 标与变暗都跟它走。 */
   const tableCardsVisible = gameStarted || showingShowdown
 
@@ -283,10 +287,17 @@ function GameView() {
    * 按座位号索引就会把上一手某人的底牌挂到新占座的人名下。昵称全局唯一且房内不可改名。
    */
   const revealedHands = useMemo(() => {
-    const byNick = new Map<string, UiCard[]>()
-    for (const r of state.reveals) byNick.set(r.nickname, toUiCards(r.hole_cards))
+    // 值:两张牌 + 哪张还扣着(两手之间可以只亮一张,0116)。摊牌自动亮的两张都朝上。
+    const byNick = new Map<string, { cards: UiCard[]; hidden: [boolean, boolean] }>()
+    for (const [nick, pair] of Object.entries(state.shownCards)) {
+      const known = pair.find((c) => c !== null)
+      if (!known) continue
+      // 扣着的那张不会画出牌面(isHidden 画牌背),随便拿亮着的那张占位
+      byNick.set(nick, { cards: toUiCards([pair[0] ?? known, pair[1] ?? known]), hidden: [pair[0] === null, pair[1] === null] })
+    }
+    for (const r of state.reveals) byNick.set(r.nickname, { cards: toUiCards(r.hole_cards), hidden: [false, false] })
     return byNick
-  }, [state.reveals])
+  }, [state.reveals, state.shownCards])
 
   /**
    * 摊牌时每个亮牌者的「这手牌」:用到的 5 张 + 名称(服务器算的,见 service/app/core/deck.py best_hand)。
@@ -562,6 +573,7 @@ function GameView() {
           >
             {soundOn ? "🔊" : "🔇"}
           </button>
+          {state.room && <RequestChips state={state} />}
           {state.isAdmin && state.room && <ChipLedger state={state} />}
           <RoomConfig />
         </div>
@@ -601,7 +613,8 @@ function GameView() {
             <div className="absolute inset-0 bg-black/20"></div>
 
             {/* 公共牌:桌心 5 个固定槽位。翻牌占 0–2 不再挪动,转牌/河牌依次补上;按上面的节奏一街一街亮。 */}
-            {tableCardsVisible && (
+            {/* 一手没发公共牌就结束了(翻牌前弃牌),之后只是有人亮牌:不画空的五个牌槽 */}
+            {tableCardsVisible && (gameStarted || state.board.length > 0) && (
               <div
                 className={cn(
                   "absolute left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2",
@@ -668,6 +681,8 @@ function GameView() {
             )}
 
             <TableNotices state={state} />
+            {/* 管理员:待批的加筹码申请,收到钱就批准 */}
+            {state.isAdmin && <ChipRequests state={state} />}
 
             {/*
               底池:放在公共牌上方、桌子正中,筹码堆 + 数额。只渲染服务器给的数,不本地累加
@@ -694,7 +709,7 @@ function GameView() {
                 style={{ left: `${POT_SPOT.left}%`, top: `${POT_SPOT.top}%` }}
                 data-testid="showdown-recap"
               >
-                上一手摊牌
+                {state.reveals.length > 0 ? "上一手摊牌" : "上一手亮牌"}
               </div>
             )}
 
@@ -753,7 +768,8 @@ function GameView() {
               // 这个座位上的人被摊牌亮过牌没有。只用在**别人**的座位上:自己的牌本来就朝上,
               // 该不该扣着由「我弃没弃牌」决定,与摊牌无关(自己也在 reveals 里,但那不是判据)。
               // 摊牌亮出的牌也等公共牌亮完再翻
-              const revealed = boardDone ? revealedHands.get(seat.player.name) : undefined
+              const revealedEntry = boardDone ? revealedHands.get(seat.player.name) : undefined
+              const revealed = revealedEntry?.cards
               const isRevealed = revealed !== undefined
               // 自己的座位取自己的底牌,别人的座位只可能取到摊牌亮出来的那份。
               const hand = (tableCardsVisible ? (isCurrent ? myHand : revealed) : null) ?? []
@@ -865,7 +881,7 @@ function GameView() {
                         position={positions.get(seat.number - 1)}
                         className="scale-90"
                       />
-                      {tableCardsVisible && !seatFolded && hand.length === 2 && (
+                      {tableCardsVisible && (!seatFolded || isRevealed) && hand.length === 2 && (
                         // 摊牌亮出来的人才朝上。这里曾硬写 isHidden,所以亮牌事件收到了、也投影进来了,
                         // 渲染出来还是牌背 —— 而 BACKEND_GUIDE §5 的口径是「摊牌才翻」。
                         // `isHidden` 今天恒为 false(取不到牌就根本不渲染),写成条件式是因为判据在这里:
@@ -873,8 +889,8 @@ function GameView() {
                         // 摊牌亮出来的牌用小号(sm),紧贴在信息条下面,名称再贴在牌下:大号会压到桌沿和别的座位
                         <div className="-mt-1 flex flex-col items-center gap-1">
                           <div className="flex gap-0.5">
-                            <PokerCard card={hand[0]} isHidden={!isRevealed} size="sm" className={cn("rounded-md", holeClass(0))} />
-                            <PokerCard card={hand[1]} isHidden={!isRevealed} size="sm" className={cn("rounded-md", holeClass(1))} />
+                            <PokerCard card={hand[0]} isHidden={!isRevealed || !!revealedEntry?.hidden[0]} size="sm" className={cn("rounded-md", holeClass(0))} />
+                            <PokerCard card={hand[1]} isHidden={!isRevealed || !!revealedEntry?.hidden[1]} size="sm" className={cn("rounded-md", holeClass(1))} />
                           </div>
                           {madeLabel}
                         </div>
@@ -886,18 +902,6 @@ function GameView() {
                     <div className={cn("absolute left-1/2 z-30 w-[110px] -translate-x-1/2", isCurrent ? "-bottom-3" : "top-[46px]")}>
                       <TurnClock startedAt={state.turnStartedAt} total={state.actionTimeout} />
                     </div>
-                  )}
-                  {/* 管理员:直接在座位上加筹码。没筹码了的座位按钮更醒目 */}
-                  {state.isAdmin && (
-                    <AddChipsButton
-                      nickname={seat.player.name}
-                      presets={[state.buyIn, state.buyIn * 2, state.buyIn * 5].filter((a) => a > 0)}
-                      busted={(seat.player.points ?? 0) === 0 && !(gameStarted && state.players.some((p) => p.nickname === seat.player!.name))}
-                      inHand={gameStarted && state.players.some((p) => p.nickname === seat.player!.name)}
-                      pending={state.pendingTopups[seat.player.name] ?? 0}
-                      // 别人的座位:挂在名字条右侧(下面要放摊牌的牌和牌型),自己的:右下角
-                      className={isCurrent ? "-bottom-3 -right-3" : "left-[calc(50%+40px)] top-[12px]"}
-                    />
                   )}
                 </div>
               )
@@ -940,6 +944,22 @@ function GameView() {
                     买入
                   </button>
                 </div>
+              )}
+
+              {/* 没筹码了:直接在这里申请(在别处付款,管理员批准后上桌) */}
+              {me && me.points === 0 && !state.chipRequests.some((r) => r.nickname === state.me) && (
+                <RequestChips state={state} prominent />
+              )}
+
+              {/* 手牌结束:亮牌 / 只亮一张 / 盖牌(不点就是盖牌) */}
+              {!gameStarted && boardDone && mine && state.yourHoleCards && (state.lastResult !== null || showingShowdown) && (
+                <ShowCardsBar
+                  hole={state.yourHoleCards}
+                  shown={[
+                    state.reveals.some((r) => r.nickname === state.me) || (state.shownCards[state.me ?? ""]?.[0] ?? null) !== null,
+                    state.reveals.some((r) => r.nickname === state.me) || (state.shownCards[state.me ?? ""]?.[1] ?? null) !== null,
+                  ]}
+                />
               )}
 
               {/* 自动下一手:倒计时 + 开关 */}

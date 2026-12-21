@@ -50,6 +50,28 @@ describe('0115', () => {
     expect(getRoomState().chipNotices).toHaveLength(4)
   })
 
+  it('chip requests: opened, then closed with my result', () => {
+    setMe('bob')
+    applyServerMessage({ type: 'chip_request_opened', id: 1, nickname: 'bob', amount: 200 })
+    applyServerMessage({ type: 'chip_request_opened', id: 2, nickname: 'alice', amount: 50 })
+    expect(getRoomState().chipRequests.map((r) => r.nickname)).toEqual(['bob', 'alice'])
+    applyServerMessage({ type: 'chip_request_closed', id: 1, nickname: 'bob', amount: 200, outcome: 'approved', by: 'yang' })
+    expect(getRoomState().chipRequests.map((r) => r.id)).toEqual([2])
+    expect(getRoomState().myRequestResult?.outcome).toBe('approved')
+    applyServerMessage({ type: 'chip_request_closed', id: 2, nickname: 'alice', amount: 50, outcome: 'rejected', by: 'yang' })
+    expect(getRoomState().myRequestResult?.amount).toBe(200) // 别人的结果不覆盖我的
+  })
+
+  it('cards shown keeps the hidden one null and clears on a new hand', () => {
+    applyServerMessage({ type: 'cards_shown', nickname: 'alice', seat_position: 0, left: { rank: 'A', suit: 's' } as never, right: null })
+    expect(getRoomState().shownCards.alice).toEqual([{ rank: 'A', suit: 's' }, null])
+    applyServerMessage({
+      type: 'hand_started', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
+      last_bet: 2, min_raise_to: 4,
+    } as never)
+    expect(getRoomState().shownCards).toEqual({})
+  })
+
   it('admin flag is kept when another page only updates the nickname', () => {
     setMe('yang', true)
     setMe('yang')

@@ -1,11 +1,10 @@
 "use client"
 
-// 管理员的筹码账本:谁、什么时候、加了多少、加到了哪;以及每个人累计被加了多少(对账用)。
-// 也能在这里给没坐下的人(观战者)加——加进他的账户。
+// 管理员的筹码账本(只读):每一笔批准过的申请——谁、什么时候、加了多少、加到了哪;以及每个人累计(对账用)。
+// 加筹码只走「玩家申请 → 管理员批准」(0116),这里不能直接加。
 
 import { useCallback, useEffect, useState } from "react"
 import { fetchChipGrants, type ChipGrantRow, type ChipGrantTotal } from "@/transport/rest"
-import { adminAddChips } from "@/store/actions"
 import { formatChips } from "@/utils/poker"
 import type { RoomState } from "@/store/room"
 
@@ -15,10 +14,6 @@ export default function ChipLedger({ state }: { state: RoomState }) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<{ grants: ChipGrantRow[]; totals: ChipGrantTotal[] } | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [who, setWho] = useState("")
-  const [amount, setAmount] = useState("")
-  const [confirming, setConfirming] = useState(false)
-
   const load = useCallback(() => {
     setErr(null)
     fetchChipGrants(200)
@@ -35,16 +30,6 @@ export default function ChipLedger({ state }: { state: RoomState }) {
     const t = setTimeout(load, 1500)
     return () => clearTimeout(t)
   }, [open, lastNotice, load])
-
-  const people = [...state.seats.map((s) => s.nickname), ...state.watchers.filter((w) => !state.seats.some((s) => s.nickname === w))]
-  const n = Math.floor(Number(amount))
-  const submit = () => {
-    if (!who || !(n > 0)) return
-    if (!confirming) return setConfirming(true)
-    adminAddChips(who, n)
-    setConfirming(false)
-    setAmount("")
-  }
 
   return (
     <>
@@ -63,49 +48,6 @@ export default function ChipLedger({ state }: { state: RoomState }) {
             <button type="button" onClick={() => setOpen(false)} className="px-1 text-lg leading-none text-slate-400 hover:text-white" aria-label="关闭账本">
               ×
             </button>
-          </div>
-
-          <div className="mb-3 rounded-xl border border-white/10 bg-white/5 p-2.5">
-            <p className="mb-1.5 text-xs text-slate-400">给房间里任何人加(在座的上桌,观战的进账户)</p>
-            <div className="flex gap-1.5">
-              <select
-                value={who}
-                onChange={(e) => {
-                  setWho(e.target.value)
-                  setConfirming(false)
-                }}
-                aria-label="加给谁"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-black px-2 text-white"
-              >
-                <option value="">选玩家…</option>
-                {people.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                    {state.seats.some((s) => s.nickname === p) ? "" : "(观战)"}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={1}
-                value={amount}
-                onChange={(e) => {
-                  setAmount(e.target.value)
-                  setConfirming(false)
-                }}
-                placeholder="数额"
-                aria-label="数额"
-                className="num h-9 w-24 rounded-lg border border-white/15 bg-black px-2 text-white"
-              />
-              <button
-                type="button"
-                disabled={!who || !(n > 0)}
-                onClick={submit}
-                className="h-9 whitespace-nowrap rounded-lg bg-emerald-500 px-3 font-bold text-white disabled:opacity-40"
-              >
-                {confirming ? `确认 +${formatChips(n)}` : "加"}
-              </button>
-            </div>
           </div>
 
           {err && <p className="mb-2 text-xs text-red-300">{err}</p>}

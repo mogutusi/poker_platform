@@ -19,6 +19,7 @@ import type {
   ShowdownReveal,
   SevenDeuceBounty,
   ChipsAdded,
+  ChipRequestView,
 } from '@/types/wire.gen'
 import type { ConnectionState } from '@/transport/ws'
 
@@ -96,8 +97,17 @@ export interface RoomState {
   chipNotices: (ChipsAdded & { at: number })[]
   /** 已加、但要等这一手打完才上桌的筹码(管理员局中给在局玩家加的),按昵称累计。纯展示。 */
   pendingTopups: Record<string, number>
-  /** 我是不是管理员(/user/me 给);只决定显不显示「加筹码」,真正的权限服务器再验。 */
+  /** 我是不是管理员(/user/me 给);只决定显不显示「批准申请」,真正的权限服务器再验。 */
   isAdmin: boolean
+  /** 待批的加筹码申请(全房可见;管理员据此批 / 拒,申请人据此看到「等待批准」)。 */
+  chipRequests: ChipRequestView[]
+  /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
+  myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
+  /**
+   * 别人亮出来的底牌(两手之间主动亮的,可以只亮一张;7-2 奖励也会亮)。没亮的那张为 null。
+   * 摊牌时自动亮的(赢家 / 全下)在 reveals 里。新一手清空。
+   */
+  shownCards: Record<string, [Card | null, Card | null]>
 
   connection: ConnectionState
   /** 最近一次服务器拒绝;展示后由 UI 清掉。 */
@@ -140,6 +150,9 @@ const EMPTY: RoomState = {
   chipNotices: [],
   pendingTopups: {},
   isAdmin: false,
+  chipRequests: [],
+  myRequestResult: null,
+  shownCards: {},
   connection: 'idle',
   lastError: null,
 }
@@ -174,6 +187,11 @@ export function setMe(nickname: string, isAdmin?: boolean): void {
 /** 收起一条加筹码通知(界面显示几秒后调用)。 */
 export function dismissChipNotice(at: number): void {
   set({ chipNotices: state.chipNotices.filter((n) => n.at !== at) })
+}
+
+/** 收起「申请已批准 / 被拒」的提示。 */
+export function clearRequestResult(): void {
+  if (state.myRequestResult) set({ myRequestResult: null })
 }
 
 /** 收起 7-2 奖励提示。 */
@@ -277,6 +295,8 @@ export function applyServerMessage(msg: ServerMessage): void {
           ? { players: msg.rit.players, agreed: msg.rit.agreed, timeoutS: msg.rit.timeout_s, startedAt: Date.now() }
           : null,
         secondBoard: [],
+        chipRequests: msg.chip_requests ?? [],
+        shownCards: {},
       })
       break
 
@@ -306,6 +326,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         ritTwice: null,
         secondBoard: [],
         bounty: null,
+        shownCards: {},
       })
       break
 
@@ -469,8 +490,30 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'seven_deuce_bounty': {
-      // 奖励已经从各家扣、给赢家加——座位筹码以随后的 hand_ended.stacks 为准,这里只留给界面播报
-      set({ bounty: msg })
+      // 奖励已经从各家扣、给赢家加——座位筹码以随后的 hand_ended.stacks 为准,这里只留给界面播报。领奖要亮牌。
+      set({ bounty: msg, shownCards: { ...state.shownCards, [msg.nickname]: [msg.hole_cards[0], msg.hole_cards[1]] } })
+      break
+    }
+
+    case 'cards_shown':
+      set({ shownCards: { ...state.shownCards, [msg.nickname]: [msg.left ?? null, msg.right ?? null] } })
+      break
+
+    case 'chip_request_opened':
+      set({
+        chipRequests: [
+          ...state.chipRequests.filter((r) => r.id !== msg.id),
+          { id: msg.id, nickname: msg.nickname, amount: msg.amount },
+        ],
+      })
+      break
+
+    case 'chip_request_closed': {
+      const patch: Partial<RoomState> = { chipRequests: state.chipRequests.filter((r) => r.id !== msg.id) }
+      if (msg.nickname === state.me && msg.outcome !== 'cancelled') {
+        patch.myRequestResult = { outcome: msg.outcome, amount: msg.amount, at: Date.now() }
+      }
+      set(patch)
       break
     }
 

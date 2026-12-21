@@ -7,3 +7,6 @@ export function wsUrl(sessionId: string): string {
   const base = API_BASE_URL.replace(/^http/, 'ws')
   return `${base}/ws?sid=${encodeURIComponent(sessionId)}`
 }
+
+/** 只开一张桌(0116):大厅只进这一张。与后端 ONLY_ROOM 一致,默认 dev;可用 NEXT_PUBLIC_TABLE 覆盖。 */
+export const TABLE_ROOM = process.env.NEXT_PUBLIC_TABLE || 'dev'

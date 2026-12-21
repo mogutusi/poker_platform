@@ -67,7 +67,8 @@ export interface HandParticipant {
   /** 座位号(0 起);较早的手为 null。 */
   seat_position: number | null
   /** 底牌,如 ["As","Kd"]:只有自己的,或摊牌亮过的才有,其余为 null。 */
-  hole_cards: string[] | null
+  /** 只亮了一张的话,没亮的那张是 null(0116)。 */
+  hole_cards: (string | null)[] | null
   /** 摊牌时亮了牌。 */
   showed: boolean
 }

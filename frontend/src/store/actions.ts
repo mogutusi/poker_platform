@@ -212,10 +212,22 @@ export function setSevenDeuce(enabled: boolean): void {
   send({ type: 'set_seven_deuce', enabled })
 }
 
-/**
- * 管理员给某人加筹码(只有管理员账号发得出去,服务器还会再验一次)。
- * 不在这一手里 → 立刻上桌;正在打 → 这一手打完再上桌;没坐下 → 加进账户。
- */
-export function adminAddChips(nickname: string, amount: number): void {
-  send({ type: 'admin_add_chips', nickname, amount })
+/** 申请加筹码(在别处付了钱):管理员批准后才会加上。一人同时一张。 */
+export function requestChips(amount: number): void {
+  send({ type: 'request_chips', amount })
+}
+
+/** 撤回自己的加筹码申请。 */
+export function cancelChipRequest(): void {
+  send({ type: 'cancel_chip_request' })
+}
+
+/** 管理员:批准 / 拒绝一张申请(只有管理员账号发得出去,服务器会再验一次)。 */
+export function resolveChipRequest(requestId: number, approve: boolean): void {
+  send({ type: 'resolve_chip_request', request_id: requestId, approve })
+}
+
+/** 两手之间亮牌:0 = 左边那张,1 = 右边那张,[0, 1] 全亮。盖牌什么都不用发。 */
+export function showCards(cards: number[]): void {
+  send({ type: 'show_cards', cards })
 }
