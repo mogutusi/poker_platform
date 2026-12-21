@@ -239,6 +239,29 @@ export interface Profile {
   name: string
   nickname: string
   points: number
+  /** 管理员账号(服务器 ADMIN_NICKNAMES)才是 true;只用于显示「加筹码」入口。 */
+  is_admin?: boolean
+}
+
+export interface ChipGrantRow {
+  created_at: string
+  admin: string
+  nickname: string
+  amount: number
+  room: string
+  /** seat = 直接上桌 · after_hand = 这一手打完再上桌 · account = 不在座,加进账户 */
+  applied: 'seat' | 'after_hand' | 'account'
+}
+
+export interface ChipGrantTotal {
+  nickname: string
+  total: number
+  count: number
+}
+
+/** 加筹码账本(只有管理员能看,别人 403)。新 → 旧。 */
+export function fetchChipGrants(limit?: number): Promise<{ grants: ChipGrantRow[]; totals: ChipGrantTotal[] }> {
+  return postSealed('/admin/grants', defined({ limit }))
 }
 
 export function fetchProfile(): Promise<Profile> {

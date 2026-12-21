@@ -100,7 +100,7 @@ export default function LobbyPage() {
         setPlayerName(profile.nickname)
         setPoints(profile.points)
         // 牌桌要判「哪个座位是我的、哪句聊天是我说的」,都读这一个 me。
-        setMe(profile.nickname)
+        setMe(profile.nickname, profile.is_admin ?? false)
       })
       .catch(() => {
         /* 摘要缺失比整页报错好:积分卡显示占位。 */

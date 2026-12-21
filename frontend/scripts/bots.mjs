@@ -213,6 +213,13 @@ class Bot {
       case 'user_left':
         this.seats = this.seats.filter((x) => x.nickname !== m.nickname)
         break
+      case 'rit_offered':
+        // 全下后问「发两次吗」:像真人一样想一两秒,大约六成同意
+        if (m.players.includes(this.name)) {
+          const agree = Math.random() < 0.6
+          setTimeout(() => this.c.send({ type: 'rit_vote', agree }), 1000 + Math.random() * 2000)
+        }
+        break
       case 'room_config_changed':
         this.bigBlind = m.big_blind
         this.buyIn = m.buy_in

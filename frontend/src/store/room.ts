@@ -17,6 +17,8 @@ import type {
   SeatView,
   ServerMessage,
   ShowdownReveal,
+  SevenDeuceBounty,
+  ChipsAdded,
 } from '@/types/wire.gen'
 import type { ConnectionState } from '@/transport/ws'
 
@@ -76,6 +78,27 @@ export interface RoomState {
    *  此前这条事件只被用来关面板,结果直接丢掉——投没投过、谁被免了,界面上一个字都没有。 */
   lastVoteResult: { passed: boolean; waived: string[] } | null
 
+  /** 是否开了 7-2 奖励(房间设置,服务器给)。 */
+  sevenDeuce: boolean
+  /** 每次行动的时限(秒),快照给;倒计时只是展示,超时由服务器裁定。 */
+  actionTimeout: number
+  /** 这一回合开始的本地时刻(ms)。只用于画倒计时圈;快照时无从得知已过多久,就从满格开始。 */
+  turnStartedAt: number | null
+  /** 全下后的「发两次」表态窗口;null = 没在问。startedAt 是本地时刻,只用于画倒计时。 */
+  rit: { players: string[]; agreed: string[]; timeoutS: number; startedAt: number } | null
+  /** 本手「发两次」的结果:null = 没问过,true = 发两次,false = 只发一次。新一手清空。 */
+  ritTwice: boolean | null
+  /** 发两次时的第二块公共牌(摊牌时服务器给);只发一次时为空。 */
+  secondBoard: Card[]
+  /** 本手的 7-2 奖励(有人拿 7-2 赢了);新一手清空。 */
+  bounty: SevenDeuceBounty | null
+  /** 最近的加筹码通知(给全桌看);界面显示几秒后自己收起。 */
+  chipNotices: (ChipsAdded & { at: number })[]
+  /** 已加、但要等这一手打完才上桌的筹码(管理员局中给在局玩家加的),按昵称累计。纯展示。 */
+  pendingTopups: Record<string, number>
+  /** 我是不是管理员(/user/me 给);只决定显不显示「加筹码」,真正的权限服务器再验。 */
+  isAdmin: boolean
+
   connection: ConnectionState
   /** 最近一次服务器拒绝;展示后由 UI 清掉。 */
   lastError: { code: ErrorCode; detail: string | null } | null
@@ -107,6 +130,16 @@ const EMPTY: RoomState = {
   chat: [],
   freeEntryVote: null,
   lastVoteResult: null,
+  sevenDeuce: false,
+  actionTimeout: 45,
+  turnStartedAt: null,
+  rit: null,
+  ritTwice: null,
+  secondBoard: [],
+  bounty: null,
+  chipNotices: [],
+  pendingTopups: {},
+  isAdmin: false,
   connection: 'idle',
   lastError: null,
 }
@@ -133,8 +166,19 @@ export function resetRoom(): void {
   for (const l of listeners) l()
 }
 
-export function setMe(nickname: string): void {
-  set({ me: nickname })
+/** isAdmin 不传就保持原值(别的页面只更新昵称,不该把管理员标记冲掉)。 */
+export function setMe(nickname: string, isAdmin?: boolean): void {
+  set({ me: nickname, isAdmin: isAdmin ?? state.isAdmin })
+}
+
+/** 收起一条加筹码通知(界面显示几秒后调用)。 */
+export function dismissChipNotice(at: number): void {
+  set({ chipNotices: state.chipNotices.filter((n) => n.at !== at) })
+}
+
+/** 收起 7-2 奖励提示。 */
+export function clearBounty(): void {
+  if (state.bounty) set({ bounty: null })
 }
 
 export function setConnection(connection: ConnectionState): void {
@@ -226,6 +270,13 @@ export function applyServerMessage(msg: ServerMessage): void {
         // 快照里没有本街的加注历史:有注就当作第一注,只影响气泡的颜色深浅
         betLevel: msg.last_bet > 0 ? 1 : 0,
         lastResult: null,
+        sevenDeuce: msg.seven_deuce ?? false,
+        actionTimeout: msg.action_timeout ?? 45,
+        turnStartedAt: msg.acting_position !== null ? Date.now() : null,
+        rit: msg.rit
+          ? { players: msg.rit.players, agreed: msg.rit.agreed, timeoutS: msg.rit.timeout_s, startedAt: Date.now() }
+          : null,
+        secondBoard: [],
       })
       break
 
@@ -250,6 +301,11 @@ export function applyServerMessage(msg: ServerMessage): void {
         betLevel: 1,
         lastResult: null,
         lastVoteResult: null, // 新一手开始,上一次投票的结果不再相关
+        turnStartedAt: Date.now(),
+        rit: null,
+        ritTwice: null,
+        secondBoard: [],
+        bounty: null,
       })
       break
 
@@ -271,6 +327,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         lastBet: msg.last_bet,
         minRaiseTo: msg.min_raise_to,
         players: msg.players,
+        turnStartedAt: Date.now(),
       })
       break
 
@@ -302,12 +359,21 @@ export function applyServerMessage(msg: ServerMessage): void {
         lastBet: msg.last_bet,
         minRaiseTo: msg.min_raise_to,
         actingPosition: msg.acting_position,
+        turnStartedAt: msg.acting_position !== null ? Date.now() : null,
       })
       break
     }
 
     case 'hand_show_down':
-      set({ handStatus: 'showdown', board: msg.board, reveals: msg.reveals, actingPosition: null })
+      set({
+        handStatus: 'showdown',
+        board: msg.board,
+        reveals: msg.reveals,
+        secondBoard: msg.second_board ?? [],
+        actingPosition: null,
+        turnStartedAt: null,
+        rit: null,
+      })
       break
 
     case 'hand_ended': {
@@ -320,6 +386,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         handStatus: null,
         roomStatus: 'pending_start',
         actingPosition: null,
+        turnStartedAt: null,
+        rit: null,
         seats: state.seats.map((s) => (settled.has(s.nickname) ? { ...s, points: settled.get(s.nickname)! } : s)),
         lastResult: { winnings: msg.winnings, refunds: msg.refunds },
       })
@@ -378,8 +446,49 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'room_config_changed':
-      set({ smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in })
+      set({ smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false })
       break
+
+    case 'rit_offered':
+      // 全下了:服务器问在局的人要不要发两次。行动倒计时让位给表态倒计时。
+      set({
+        rit: { players: msg.players, agreed: [], timeoutS: msg.timeout_s, startedAt: Date.now() },
+        actingPosition: null,
+        turnStartedAt: null,
+      })
+      break
+
+    case 'rit_voted':
+      if (state.rit && msg.agree && !state.rit.agreed.includes(msg.nickname)) {
+        set({ rit: { ...state.rit, agreed: [...state.rit.agreed, msg.nickname] } })
+      }
+      break
+
+    case 'rit_resolved':
+      set({ rit: null, ritTwice: msg.twice })
+      break
+
+    case 'seven_deuce_bounty': {
+      // 奖励已经从各家扣、给赢家加——座位筹码以随后的 hand_ended.stacks 为准,这里只留给界面播报
+      set({ bounty: msg })
+      break
+    }
+
+    case 'chips_added': {
+      const notice = { ...msg, at: Date.now() + Math.random() }
+      const patch: Partial<RoomState> = { chipNotices: [...state.chipNotices, notice].slice(-5) }
+      if (msg.applied === 'seat' && msg.stack != null) {
+        // 直接上桌:座位筹码照服务器给的写
+        patch.seats = state.seats.map((s) => (s.nickname === msg.nickname ? { ...s, points: msg.stack! } : s))
+        const rest = { ...state.pendingTopups }
+        delete rest[msg.nickname]
+        patch.pendingTopups = rest
+      } else if (msg.applied === 'after_hand') {
+        patch.pendingTopups = { ...state.pendingTopups, [msg.nickname]: (state.pendingTopups[msg.nickname] ?? 0) + msg.amount }
+      }
+      set(patch)
+      break
+    }
 
     case 'chat_message':
       set({ chat: [...state.chat, msg].slice(-100) })

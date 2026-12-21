@@ -26,7 +26,7 @@ export async function enterRoom(
 ): Promise<void> {
   const profile = await fetchProfile()
   if (isCancelled()) return
-  setMe(profile.nickname)
+  setMe(profile.nickname, profile.is_admin ?? false)
 
   // 「先退再进」只做一次。做不成就把错误交给界面显示,不要反复重试转圈。
   let recovered = false
@@ -200,4 +200,22 @@ export function sendChat(text: string): void {
 export function fetchChatHistory(): void {
   const room = getRoomState().room
   if (room) send({ type: 'fetch_room_chat', room })
+}
+
+/** 「发两次」表态。全员同意才发两次;任何一人不同意或到时没表态,就只发一次。 */
+export function voteRunItTwice(agree: boolean): void {
+  send({ type: 'rit_vote', agree })
+}
+
+/** 开 / 关 7-2 奖励(房间设置,两手之间才能改,同盲注)。 */
+export function setSevenDeuce(enabled: boolean): void {
+  send({ type: 'set_seven_deuce', enabled })
+}
+
+/**
+ * 管理员给某人加筹码(只有管理员账号发得出去,服务器还会再验一次)。
+ * 不在这一手里 → 立刻上桌;正在打 → 这一手打完再上桌;没坐下 → 加进账户。
+ */
+export function adminAddChips(nickname: string, amount: number): void {
+  send({ type: 'admin_add_chips', nickname, amount })
 }

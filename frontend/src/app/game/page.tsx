@@ -11,6 +11,11 @@ import HandResult from "@/components/HandResult"
 import TableChat from "@/components/TableChat"
 import AiPlayers from "@/components/AiPlayers"
 import ActionPanel from "@/components/table/ActionPanel"
+import TurnClock from "@/components/table/TurnClock"
+import RunItTwice from "@/components/table/RunItTwice"
+import TableNotices from "@/components/table/TableNotices"
+import AddChipsButton from "@/components/admin/AddChipsButton"
+import ChipLedger from "@/components/admin/ChipLedger"
 import { ChipStack, FlyingChips } from "@/components/table/Chips"
 import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
 import { ALLIN_CLASS, levelClass, levelName } from "@/components/table/betLevel"
@@ -172,7 +177,29 @@ function GameView() {
     const t = setTimeout(() => setShownBoard(Math.min(next, len)), shownBoard === 0 ? 650 : 1000)
     return () => clearTimeout(t)
   }, [state.board.length, shownBoard])
-  const boardDone = shownBoard >= state.board.length
+  /**
+   * 发两次时的第二块公共牌:第一块亮完,停一下,再把第二块(共用已发的牌,只补新发的)亮出来。
+   * 结算、筹码动画都等两块都亮完。
+   */
+  const [shownSecond, setShownSecond] = useState(false)
+  const firstDone = shownBoard >= state.board.length
+  useEffect(() => {
+    if (state.secondBoard.length === 0) {
+      setShownSecond(false)
+      return
+    }
+    if (!firstDone) return
+    const t = setTimeout(() => setShownSecond(true), 1200)
+    return () => clearTimeout(t)
+  }, [state.secondBoard, firstDone])
+  const boardDone = firstDone && (state.secondBoard.length === 0 || shownSecond)
+  const secondCards = useMemo(() => toUiCards(state.secondBoard), [state.secondBoard])
+  /** 第二块里哪几张是新发的(与第一块不同的那几张),只有它们做发牌动画 */
+  const ritBase = useMemo(() => {
+    let i = 0
+    while (i < state.secondBoard.length && i < state.board.length && cardCode(state.secondBoard[i]) === cardCode(state.board[i])) i++
+    return i
+  }, [state.secondBoard, state.board])
 
   /** 这一手每个人的位置(BTN / SB / BB / UTG … CO),按实际发到牌的人数和庄位算,纯展示。 */
   const positions = useMemo(
@@ -266,9 +293,10 @@ function GameView() {
    * 公共牌上高亮的是赢家那 5 张(平分时取第一个赢家)。牌用协议里的「点数+花色」比对,如 "Th"。
    */
   const madeHands = useMemo(() => {
-    const byNick = new Map<string, { best: Set<string>; name: string }>()
+    const byNick = new Map<string, { best: Set<string>; name: string; name2: string }>()
     for (const r of state.reveals) {
-      if (r.hand_name) byNick.set(r.nickname, { best: new Set((r.best_cards ?? []).map(cardCode)), name: r.hand_name })
+      if (r.hand_name)
+        byNick.set(r.nickname, { best: new Set((r.best_cards ?? []).map(cardCode)), name: r.hand_name, name2: r.hand_name2 ?? "" })
     }
     return byNick
   }, [state.reveals])
@@ -333,7 +361,8 @@ function GameView() {
   /** 本街还要补多少才跟上。服务器给的 last_bet 是本街目标额,减掉自己已投入的。 */
   const callAmount = Math.max(0, state.lastBet - (mine?.bet_amount ?? 0))
   const currentPlayerFolded = mine?.status === "folded"
-  const showActions = gameStarted && !!mine && !currentPlayerFolded
+  // 「发两次」表态期间没人能下注:收起行动区,让位给表态面板
+  const showActions = gameStarted && !!mine && !currentPlayerFolded && !state.rit
   /** 每次轮到新的人行动就变,让加注框回到服务器给的下限。 */
   const turnKey = `${state.handStatus}-${state.actingPosition}-${state.lastBet}-${state.pot}`
 
@@ -471,6 +500,13 @@ function GameView() {
               在座 <span className="num text-ink">{currentPlayers}/{state.maxSeats}</span>
               <span className="mx-2 text-line">|</span>
               已准备 <span className="num text-ink">{readyPlayers}</span>
+              <span className="mx-2 text-line">|</span>
+              每步 <span className="num text-ink">{state.actionTimeout}s</span>
+              {state.sevenDeuce && (
+                <span data-testid="seven-deuce-on" className="ml-2 rounded bg-fuchsia-600/30 px-1.5 py-px font-semibold text-fuchsia-200">
+                  7-2 奖励
+                </span>
+              )}
             </p>
           </div>
           {gameStarted ? (
@@ -526,6 +562,7 @@ function GameView() {
           >
             {soundOn ? "🔊" : "🔇"}
           </button>
+          {state.isAdmin && state.room && <ChipLedger state={state} />}
           <RoomConfig />
         </div>
       </header>
@@ -565,11 +602,20 @@ function GameView() {
 
             {/* 公共牌:桌心 5 个固定槽位。翻牌占 0–2 不再挪动,转牌/河牌依次补上;按上面的节奏一街一街亮。 */}
             {tableCardsVisible && (
-              <div className="absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2">
+              <div
+                className={cn(
+                  "absolute left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2",
+                  state.secondBoard.length > 0 ? "top-[44%]" : "top-1/2",
+                )}
+              >
+                {state.secondBoard.length > 0 && <span className="w-5 text-center font-condensed text-sm font-bold text-amber-200">①</span>}
                 {[0, 1, 2, 3, 4].map((i) => (
                   <div
                     key={i}
-                    className="relative h-20 w-14 shrink-0 rounded-[10px] border border-white/10 bg-black/15"
+                    className={cn(
+                      "relative shrink-0 rounded-[10px] border border-white/10 bg-black/15",
+                      state.secondBoard.length > 0 ? "h-[68px] w-12" : "h-20 w-14",
+                    )}
                     style={{ zIndex: 5 - i }}
                   >
                     {communityCards[i] && i < shownBoard ? (
@@ -587,8 +633,41 @@ function GameView() {
                     ) : null}
                   </div>
                 ))}
+                {state.secondBoard.length > 0 && <span className="w-5" />}
               </div>
             )}
+
+            {/* 发两次:第二块公共牌,共用已发的牌,只有新发的那几张做发牌动画 */}
+            {tableCardsVisible && state.secondBoard.length > 0 && (
+              <div data-testid="second-board" className="absolute left-1/2 top-[57%] z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2">
+                <span className="w-5 text-center font-condensed text-sm font-bold text-amber-200">②</span>
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div key={i} className="relative h-[68px] w-12 shrink-0 rounded-[10px] border border-white/10 bg-black/15">
+                    {secondCards[i] && (i < ritBase || shownSecond) ? (
+                      <PokerCard card={secondCards[i]} size="md" className={cn("h-full w-full", i >= ritBase && "deal-in")} />
+                    ) : null}
+                  </div>
+                ))}
+                <span className="w-5" />
+              </div>
+            )}
+
+            {/* 全下后问「发两次吗」;问完了在底池位置标出结果 */}
+            {state.rit && (
+              <div className="absolute left-1/2 top-[24%] z-40 -translate-x-1/2 -translate-y-1/2">
+                <RunItTwice rit={state.rit} me={state.me} />
+              </div>
+            )}
+            {state.ritTwice === true && tableCardsVisible && (
+              <div
+                data-testid="rit-twice-badge"
+                className="absolute left-1/2 top-[31%] z-10 -translate-x-1/2 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wide text-black shadow"
+              >
+                RUN IT TWICE
+              </div>
+            )}
+
+            <TableNotices state={state} />
 
             {/*
               底池:放在公共牌上方、桌子正中,筹码堆 + 数额。只渲染服务器给的数,不本地累加
@@ -694,7 +773,13 @@ function GameView() {
                   )}
                 >
                   {seat.player.name === showdownWinner && "★ "}
-                  {made.name}
+                  {made.name2 ? (
+                    <>
+                      <span className="opacity-70">①</span> {made.name} <span className="opacity-70">②</span> {made.name2}
+                    </>
+                  ) : (
+                    made.name
+                  )}
                 </span>
               )
               const seatFolded =
@@ -795,6 +880,24 @@ function GameView() {
                         </div>
                       )}
                     </>
+                  )}
+                  {/* 行动倒计时:挂在正在行动的人下面(到点由服务器替他过牌或弃牌) */}
+                  {gameStarted && boardDone && acting?.nickname === seat.player.name && state.turnStartedAt !== null && (
+                    <div className={cn("absolute left-1/2 z-30 w-[110px] -translate-x-1/2", isCurrent ? "-bottom-3" : "top-[46px]")}>
+                      <TurnClock startedAt={state.turnStartedAt} total={state.actionTimeout} />
+                    </div>
+                  )}
+                  {/* 管理员:直接在座位上加筹码。没筹码了的座位按钮更醒目 */}
+                  {state.isAdmin && (
+                    <AddChipsButton
+                      nickname={seat.player.name}
+                      presets={[state.buyIn, state.buyIn * 2, state.buyIn * 5].filter((a) => a > 0)}
+                      busted={(seat.player.points ?? 0) === 0 && !(gameStarted && state.players.some((p) => p.nickname === seat.player!.name))}
+                      inHand={gameStarted && state.players.some((p) => p.nickname === seat.player!.name)}
+                      pending={state.pendingTopups[seat.player.name] ?? 0}
+                      // 别人的座位:挂在名字条右侧(下面要放摊牌的牌和牌型),自己的:右下角
+                      className={isCurrent ? "-bottom-3 -right-3" : "left-[calc(50%+40px)] top-[12px]"}
+                    />
                   )}
                 </div>
               )
