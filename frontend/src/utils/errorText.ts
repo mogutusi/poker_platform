@@ -36,6 +36,7 @@ const TEXT: Record<ErrorCode, string> = {
   NO_SUCH_REQUEST: '这张申请已经处理过了',
   NOTHING_TO_SHOW: '现在没有可以亮的牌',
   TABLE_CLOSED: '只开了一张桌,请从大厅进入',
+  NO_RABBIT: '现在没有剩余公共牌可看',
   NOT_A_VOTER: '你不是本次投票的投票人',
   CANNOT_OPEN_VOTE: '现在开不了投票:要么没有等入局的新人,要么没有合格的投票人',
   INVALID_MESSAGE: '消息格式不对',

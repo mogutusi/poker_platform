@@ -72,6 +72,16 @@ describe('0115', () => {
     expect(getRoomState().shownCards).toEqual({})
   })
 
+  it('rabbit hunt cards are kept until the next hand', () => {
+    applyServerMessage({ type: 'rabbit_hunted', nickname: 'bob', board: [], cards: [{ rank: '9', suit: 'h' }] as never })
+    expect(getRoomState().rabbit).toEqual({ by: 'bob', cards: [{ rank: '9', suit: 'h' }] })
+    applyServerMessage({
+      type: 'hand_started', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
+      last_bet: 2, min_raise_to: 4,
+    } as never)
+    expect(getRoomState().rabbit).toBeNull()
+  })
+
   it('admin flag is kept when another page only updates the nickname', () => {
     setMe('yang', true)
     setMe('yang')

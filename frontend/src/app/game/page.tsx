@@ -44,6 +44,7 @@ import {
   fold,
   leaveRoom,
   loadChipRequests,
+  rabbitHunt,
   setReady,
   setSittingOut,
   sitDown,
@@ -130,7 +131,11 @@ function GameView() {
    */
   /** 两手之间有人主动亮了牌(0116),或 7-2 领奖亮牌:这时也要把桌上的牌留着给人看 */
   const anyShown = Object.keys(state.shownCards).length > 0
-  const showingShowdown = !gameStarted && (state.reveals.length > 0 || anyShown)
+  const showingShowdown = !gameStarted && (state.reveals.length > 0 || anyShown || state.rabbit !== null)
+  /** 兔子牌那几张(画在没发出来的公共牌槽位上,半透明 + 虚线框,和真发的牌分开) */
+  const rabbitCards = useMemo(() => (state.rabbit ? toUiCards(state.rabbit.cards) : []), [state.rabbit])
+  /** 能看兔子牌:这手公共牌没发满就结束了(都弃了),还没人点过 */
+  const canRabbit = !gameStarted && state.players.length > 0 && state.board.length < 5 && state.rabbit === null
   /** 桌上「有一手牌可谈」没有:进行中的手牌,或结算展示期。牌面、Folded 标与变暗都跟它走。 */
   const tableCardsVisible = gameStarted || showingShowdown
 
@@ -565,7 +570,7 @@ function GameView() {
 
             {/* 公共牌:桌心 5 个固定槽位。翻牌占 0–2 不再挪动,转牌/河牌依次补上;按上面的节奏一街一街亮。 */}
             {/* 一手没发公共牌就结束了(翻牌前弃牌),之后只是有人亮牌:不画空的五个牌槽 */}
-            {tableCardsVisible && (gameStarted || state.board.length > 0) && (
+            {tableCardsVisible && (gameStarted || state.board.length > 0 || state.rabbit !== null) && (
               <div
                 className={cn(
                   "absolute left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2",
@@ -594,6 +599,10 @@ function GameView() {
                         )}
                         style={i < 3 ? ({ "--dx": `${-i * 64}px` } as React.CSSProperties) : undefined}
                       />
+                    ) : !gameStarted && i >= state.board.length && rabbitCards[i - state.board.length] ? (
+                      <div data-rabbit-card className="deal-in h-full w-full rounded-[10px] opacity-60 outline-2 outline-offset-2 outline-dashed outline-pink-300/80">
+                        <PokerCard card={rabbitCards[i - state.board.length]} size="md" className="h-full w-full" />
+                      </div>
                     ) : null}
                   </div>
                 ))}
@@ -660,7 +669,7 @@ function GameView() {
                 style={{ left: `${POT_SPOT.left}%`, top: `${POT_SPOT.top}%` }}
                 data-testid="showdown-recap"
               >
-                {state.reveals.length > 0 ? "上一手摊牌" : "上一手亮牌"}
+                {state.reveals.length > 0 ? "上一手摊牌" : state.rabbit ? `剩余公共牌 · ${state.rabbit.by} 看的` : "上一手亮牌"}
               </div>
             )}
 
@@ -925,6 +934,19 @@ function GameView() {
                     state.reveals.some((r) => r.nickname === state.me) || (state.shownCards[state.me ?? ""]?.[1] ?? null) !== null,
                   ]}
                 />
+              )}
+
+              {/* 看剩余公共牌(兔子牌):都弃了、公共牌没发完,看看本来会发什么 */}
+              {canRabbit && (
+                <button
+                  type="button"
+                  data-testid="rabbit-hunt"
+                  onClick={rabbitHunt}
+                  title="看看这手没发出来的公共牌(全桌都看得到,只看不算)"
+                  className="h-10 rounded-lg border border-pink-300/50 bg-pink-500/10 px-3 text-sm font-semibold text-pink-200 hover:bg-pink-500/20"
+                >
+                  看剩余公共牌
+                </button>
               )}
 
               {/* 两手之间的倒计时:下一手 / +10 秒 */}

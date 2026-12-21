@@ -125,6 +125,12 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await expect(winner.getByTestId('show-cards-bar')).toHaveCount(0) // 两张都亮了
   await folder.screenshot({ path: 'test-results/show-after-fold.png' })
 
+  // ── 兔子牌:翻牌前就弃了,看看本来的五张公共牌(两边都看得到) ──
+  await folder.getByTestId('rabbit-hunt').click()
+  for (const p of [a, b]) await expect(p.locator('[data-rabbit-card]')).toHaveCount(5, { timeout: 10_000 })
+  await expect(winner.getByTestId('rabbit-hunt')).toHaveCount(0) // 亮过了,按钮收起
+  await a.screenshot({ path: 'test-results/rabbit.png' })
+
   // ── 暂离:bob 坐出 → 只剩 alice 能打,倒计时收起,不会自己开下一手 ──
   await expect(a.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
   await b.getByTestId('sit-out-toggle').click()

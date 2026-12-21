@@ -105,6 +105,8 @@ export interface RoomState {
   chipRequests: ChipRequestRow[]
   /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
+  /** 兔子牌(这手没发出来的公共牌,有人点了才有):谁点的 + 本来会发的那几张。新一手清空。 */
+  rabbit: { by: string; cards: Card[] } | null
   /** 两手之间的倒计时(服务器管):deadline 是本地时刻(收到时 now + remaining_ms)。 */
   nextHand: { deadline: number; votes: string[]; eligible: string[] } | null
   /**
@@ -159,6 +161,7 @@ const EMPTY: RoomState = {
   myRequestResult: null,
   shownCards: {},
   nextHand: null,
+  rabbit: null,
   connection: 'idle',
   lastError: null,
 }
@@ -320,6 +323,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         secondBoard: [],
         shownCards: {},
         nextHand: null,
+        rabbit: null,
       })
       break
 
@@ -351,6 +355,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         bounty: null,
         shownCards: {},
         nextHand: null,
+        rabbit: null,
       })
       break
 
@@ -525,6 +530,10 @@ export function applyServerMessage(msg: ServerMessage): void {
           ? { deadline: Date.now() + (msg.remaining_ms ?? 0), votes: msg.votes ?? [], eligible: msg.eligible ?? [] }
           : null,
       })
+      break
+
+    case 'rabbit_hunted':
+      set({ rabbit: { by: msg.nickname, cards: msg.cards ?? [] } })
       break
 
     case 'cards_shown':

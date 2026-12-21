@@ -265,6 +265,11 @@ export function setAutoNext(enabled: boolean): void {
   send({ type: 'set_auto_next', enabled })
 }
 
+/** 兔子牌:看看这手没发出来的公共牌(全桌都看得到,只看不算)。 */
+export function rabbitHunt(): void {
+  send({ type: 'rabbit_hunt' })
+}
+
 /** 「下一手」:所有该打的人都点了就立刻开。 */
 export function voteNextHand(): void {
   send({ type: 'next_hand_vote' })
