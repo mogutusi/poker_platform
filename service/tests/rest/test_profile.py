@@ -64,7 +64,7 @@ async def test_happy_path_returns_sealed_profile_with_seq_echo():
     resp = await _me(store, sm, sid, _seal_req(session, 1))
     seq, data = _open_resp(session, resp)
     assert seq == 1  # 响应 seq 回显请求 seq(请求-响应绑定)
-    assert data == {"name": "alice", "nickname": "Alice", "points": 888}  # 字段对 DB 行
+    assert data == {"name": "alice", "nickname": "Alice", "points": 888, "is_admin": False}  # 字段对 DB 行
 
 
 async def test_replayed_frame_rejected_401():

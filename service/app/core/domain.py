@@ -48,6 +48,10 @@ class Hand:
     showed: set[str] = field(default_factory=set)  # 摊牌时亮了底牌的人;手牌历史里别人能看到的只有这些人的牌
     # 动作流水(0111,只为统计):(街, 昵称, fold/check/call/bet/raise, 本街目标额)。全是桌上公开的信息。
     log: list[tuple[str, str, str, int]] = field(default_factory=list)
+    # 发两次(0115):全下后、公共牌没发完时向仍在局的人征求同意。None = 没在问;否则 = 要表态的人。
+    rit_pending: set[str] | None = None
+    rit_yes: set[str] = field(default_factory=set)  # 已同意的人;等于 rit_pending 即发两次
+    rit_base: int = 0  # 征求时已发的公共牌张数:第二轮只补发其后的牌
 
 
 @dataclass
@@ -80,6 +84,10 @@ class Room:
     waive_entry_for: set[str] = field(default_factory=set)  # 快照:下一手免费入局的 new_here 集合
     leaving: set[str] = field(default_factory=set)  # 局中 LeaveRoom/Cleanup 已标记、待手尾结算后驱逐
     sitting_out_next: set[str] = field(default_factory=set)  # 局中请求 SITTING_OUT、延到手尾生效(留房、下手不发)
+    seven_deuce: bool = False  # 7-2 奖励(0115):拿 7-2 赢下底池,其余每位发到牌的人付 2 个大盲
+    pending_topups: dict[str, int] = field(default_factory=dict)  # 管理员加的筹码,人在手里时先记着,手尾并进座位(0115)
+    action_timeout: int = 45  # 行动倒计时秒数(建房时 shell 从 gameconfig 盖;客户端画时钟用)
+    rit_timeout: int = 12  # 发两次表态窗口秒数(同上)
     chat_history: "deque[ChatMessage]" = field(default_factory=deque)  # 房聊环形历史(纯展示,规则不读;随房生灭,0071)。生产房经 _join_room 建,maxlen=RoomCreate.chat_history_size;直接构造默认无界(测试用)
 
 

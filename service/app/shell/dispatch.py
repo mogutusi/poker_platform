@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable
@@ -11,7 +12,7 @@ from app.core.commands import Command, Disconnect
 from app.core.domain import World
 from app.core.errors import Err
 from app.core.events import Broadcast, ClearAction, Event, Personal, Persist, TurnChanged
-from app.core.records import HandRecordWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.persist import WriteBuffer
 from app.shell.timer import Timer
@@ -61,9 +62,13 @@ class Dispatcher:
                 # 手牌记录的 end_time 由 shell 在派发本 Persist 时盖墙钟(≈手结束时刻,非 flush 时刻;core 不读钟,见 db.md)。
                 if isinstance(p, HandRecordWrite) and p.end_time is None:
                     p = replace(p, end_time=self._now())
+                if isinstance(p, ChipGrantWrite) and not p.grant_key:
+                    # 加筹码账:盖幂等键 + 时间(0115)。落库失败整批重试时同一笔不会记两次。
+                    p = replace(p, grant_key=uuid.uuid4().hex, created_at=self._now())
                 self.persist.put(p)
-            case TurnChanged(room=r, acting_nick=n, hand_seq=hs, epoch=e):  # B 组:同步调 Timer(倒计时长 Timer 自取配置)
-                self.timer.on_turn_changed(r, n, hs, e)
+            case TurnChanged(room=r, acting_nick=n, hand_seq=hs, epoch=e, timeout_s=t):
+                # B 组:同步调 Timer。t=None → 行动倒计时(Timer 自取 ACTION_TIMEOUT);发两次表态窗口带自己的长度(0115)
+                self.timer.on_turn_changed(r, n, hs, e, t)
             case ClearAction(room=r):
                 self.timer.clear_action(r)
 

@@ -5,8 +5,9 @@
 
 from collections import deque
 
-from app.core.cards import Card
+from app.core.cards import Card, CardRank
 from app.core.commands import (
+    AdminAddChips,
     BuyIn,
     Cleanup,
     Command,
@@ -16,8 +17,10 @@ from app.core.commands import (
     LeaveRoom,
     OpenFreeEntryVote,
     PlayerAction,
+    RitVote,
     RoomChat,
     SetBuyIn,
+    SetSevenDeuce,
     SetSmallBlind,
     SetUserStatus,
     SitDown,
@@ -36,9 +39,10 @@ from app.core.enums import (
 )
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, ClearAction, Event, Personal, Persist, TurnChanged
-from app.core.records import HandRecordWrite, ParticipantWrite, PointsWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite, ParticipantWrite, PointsWrite
 from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadcast/Personal 的 msg
     ChatMessage,
+    ChipsAdded,
     FreeEntryVoteClosed,
     FreeEntryVoteUpdated,
     FreeEntryVoteView,
@@ -51,9 +55,14 @@ from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadc
     PlayerActed,
     PlayerBoughtIn,
     PlayerView,
+    RitOffered,
+    RitResolved,
+    RitView,
+    RitVoted,
     RoomConfigChanged,
     SeatStack,
     SeatView,
+    SevenDeuceBounty,
     ShowdownReveal,
     StateSnapshot,
     UserJoined,
@@ -69,6 +78,10 @@ _SELF_STATUS_TARGETS = frozenset(
 )
 
 ReduceResult = tuple[list[Event], Err | None]
+
+# 「发两次」表态窗口在 Timer 里的占位行动者名(0115):Timer 一房一表,窗口期没有真正的行动者,
+# 到点投回来的 Timeout 带着它,_timeout 据此认出是表态窗口到期。昵称不可能以 * 开头,不会撞名。
+RIT_TIMER_NICK = "*rit*"
 
 
 def reduce(work: Work, cmd: Command) -> ReduceResult:
@@ -117,6 +130,12 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _set_small_blind(work, cmd)
         case SetBuyIn():
             return _set_buy_in(work, cmd)
+        case RitVote():
+            return _rit_vote(work, cmd)
+        case SetSevenDeuce():
+            return _set_seven_deuce(work, cmd)
+        case AdminAddChips():
+            return _admin_add_chips(work, cmd)
         case _:
             # 防御性兜底:现有命令全集都有专臂,此分支不可达。仅当日后新增命令类却漏写臂时命中——
             # 归一为内部错误(工作副本被丢弃、world 不动),绝不 raise(守「helper/reduce 不抛」不变量)。
@@ -243,7 +262,7 @@ def _start_hand(work: Work, cmd: StartHand) -> ReduceResult:
     if hand.acting_position is None:
         # born-all-in:全员投盲即 all-in、无人可行动 → 不等动作,立即结算本街、跑公共牌摊牌
         # (完成 0010 §6 待办:街推进入口须接住此手,否则手卡死、无人察觉)。
-        events += _close_street(work, hand, big_blind)
+        events += _close_street(work, hand, big_blind, allow_rit=False)  # 投盲即全下,不是谁选的全下:不问发两次
     return events, None
 
 
@@ -426,7 +445,7 @@ def _advance(work: Work, hand: Hand, big_blind: int) -> list[Event]:
     ]
 
 
-def _close_street(work: Work, hand: Hand, big_blind: int) -> list[Event]:
+def _close_street(work: Work, hand: Hand, big_blind: int, *, allow_rit: bool = True) -> list[Event]:
     # 本街关闭:并入 contributed、重置本街计数,然后按 rules.md ③ 分支。
     betting.settle_street(hand, big_blind)
     live = [p for p in hand.players if p.status is not PlayerStatus.FOLDED]
@@ -434,7 +453,10 @@ def _close_street(work: Work, hand: Hand, big_blind: int) -> list[Event]:
         return _settle_and_end(work, hand, reveal=False)  # 只剩一人未弃 → 无摊牌直接结束
     can_act = [p for p in hand.players if p.status is PlayerStatus.ACTIVE]
     if len(can_act) <= 1 or hand.status is HandStatus.RIVER:
-        # 其余 all-in(无人再行动)→ 跑完公共牌摊牌;或 RIVER 正常关闭 → 摊牌
+        # 其余 all-in(无人再行动)→ 跑完公共牌摊牌;或 RIVER 正常关闭 → 摊牌。
+        # 全下且公共牌还没发完:先问要不要发两次(0115),表态完 / 到点再摊牌。
+        if allow_rit and hand.river is None and hand.rit_pending is None:
+            return _offer_rit(work, hand)
         return _settle_and_end(work, hand, reveal=True)
     # 否则进下一街,继续下注
     nxt = hand.status.next_status
@@ -465,51 +487,182 @@ def _close_street(work: Work, hand: Hand, big_blind: int) -> list[Event]:
     ]
 
 
-def _settle_and_end(work: Work, hand: Hand, *, reveal: bool) -> list[Event]:
+def _settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False) -> list[Event]:
     # 摊牌(reveal)或无摊牌(单人)结算:边池(rules.md ③)→ 分配进 Player.points → 收尾。
+    # twice(0115):全员同意发两次 → 第二块牌面只补发征求时还没发的那几张;底池按人对半拆开,
+    # 两块牌面各结一半(单数筹码那一份归第一块),两次结果相加。
     room = work.room
     assert room is not None
     live = [p for p in hand.players if p.status is not PlayerStatus.FOLDED]
     events: list[Event] = []
+    seat_of = {p.nickname: p.seat_position for p in hand.players}
     if reveal:
         _run_out_board(hand)  # 补齐未发公共牌(已满则幂等);摊牌需完整 5 张
         board = _board(hand)
+        board2: list[Card] = []
+        if twice:
+            board2 = board[: hand.rit_base] + [hand.deck.pop(0) for _ in range(BOARD_CARDS - hand.rit_base)]
         strength: dict[str, int] = {}
+        strength2: dict[str, int] = {}
         reveals: list[ShowdownReveal] = []
         for p in live:
             assert p.hole_cards is not None  # 在局者开局已发底牌
             strength[p.nickname] = evaluate(board, p.hole_cards)
+            made = best_hand(board, p.hole_cards)
+            made2: tuple[tuple[Card, ...], str] = ((), "")
+            if twice:
+                strength2[p.nickname] = evaluate(board2, p.hole_cards)
+                made2 = best_hand(board2, p.hole_cards)
             reveals.append(
                 ShowdownReveal(
                     seat_position=p.seat_position,
                     nickname=p.nickname,
                     hole_cards=p.hole_cards,
-                    best_cards=(made := best_hand(board, p.hole_cards))[0],
+                    best_cards=made[0],
                     hand_name=made[1],
+                    best_cards2=made2[0],
+                    hand_name2=made2[1],
                 )
             )
         hand.status = HandStatus.SHOWDOWN
         hand.showed = {p.nickname for p in live}
         events.append(
-            Broadcast(room=work.room_name, msg=HandShowDown(board=tuple(board), reveals=tuple(reveals)))
+            Broadcast(
+                room=work.room_name,
+                msg=HandShowDown(board=tuple(board), reveals=tuple(reveals), second_board=tuple(board2)),
+            )
         )
     else:
         strength = {live[0].nickname: 0}  # 仅一名未弃牌者,牌力无需比较
+        strength2 = {}
 
-    payout = sidepot.settle(
-        contributed=hand.contributed,
-        live={p.nickname for p in live},
-        strength=strength,
-        seat_of={p.nickname: p.seat_position for p in hand.players},
-        button_position=room.button_position,
-        seat_size=len(room.seats),
-    )
+    def settle(contributed: dict[str, int], power: dict[str, int]) -> sidepot.Payout:
+        return sidepot.settle(
+            contributed=contributed,
+            live={p.nickname for p in live},
+            strength=power,
+            seat_of=seat_of,
+            button_position=room.button_position,
+            seat_size=len(room.seats),
+        )
+
+    if reveal and twice:
+        # 每人的投入对半拆:向上取整的一半跟第一块,向下取整的一半跟第二块。取整对每个人同向,
+        # 所以两半各自的边池分层和原来一致(谁比谁投得多不会颠倒)。
+        first = settle({n: (c + 1) // 2 for n, c in hand.contributed.items()}, strength)
+        second = settle({n: c // 2 for n, c in hand.contributed.items()}, strength2)
+        payout = _merge_payouts(first, second)
+    else:
+        payout = settle(hand.contributed, strength)
     for nick, amount in payout.total.items():
         _by_nick(hand, nick).points += amount  # 赢得 + 退还进本手剩余筹码,随后由 finalize 还回座位
+
+    events += _seven_deuce_bounty(work, hand, payout)  # 在 finalize 之前:奖励也进座位筹码与手牌记录
 
     departing = {p.nickname for p in hand.players} & set(room.leaving)  # 取在 finalize 清空 leaving 之前
     events += _finalize_hand(work, hand, payout)
     return events + _settlement_copies_for_departing(events, departing)
+
+
+def _merge_payouts(a: sidepot.Payout, b: sidepot.Payout) -> sidepot.Payout:
+    # 发两次的两半结算相加(0115)。
+    def add(x: dict[str, int], y: dict[str, int]) -> dict[str, int]:
+        out = dict(x)
+        for k, v in y.items():
+            out[k] = out.get(k, 0) + v
+        return {k: v for k, v in out.items() if v}
+
+    return sidepot.Payout(
+        refunds=add(a.refunds, b.refunds),
+        pots=[*a.pots, *b.pots],
+        winnings=add(a.winnings, b.winnings),
+        total=add(a.total, b.total),
+    )
+
+
+def _seven_deuce_bounty(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event]:
+    # 7-2 奖励(0115,房间开关):拿着 7-2(同花不同花都算)赢到底池的人,从其余每位发到牌的人那里各收 2 个大盲;
+    # 谁的筹码不够就付到 0。领奖必须亮牌,所以没摊牌赢下的也会把这手 7-2 亮出来(记进 showed,历史里可见)。
+    room = work.room
+    assert room is not None
+    if not room.seven_deuce:
+        return []
+    per = 2 * blinds.BIG_BLIND_MULTIPLE * room.small_blind
+    events: list[Event] = []
+    for nick, won in sorted(payout.winnings.items()):
+        if won <= 0:
+            continue
+        winner = _by_nick(hand, nick)
+        if winner.hole_cards is None or {c.rank for c in winner.hole_cards} != {CardRank.SEVEN, CardRank.TWO}:
+            continue
+        payers: list[NickAmount] = []
+        for p in hand.players:
+            if p.nickname == nick:
+                continue
+            pay = min(per, p.points)
+            if pay > 0:
+                p.points -= pay
+                winner.points += pay
+                payers.append(NickAmount(nickname=p.nickname, amount=pay))
+        hand.showed.add(nick)
+        events.append(
+            Broadcast(
+                room=work.room_name,
+                msg=SevenDeuceBounty(
+                    nickname=nick,
+                    hole_cards=winner.hole_cards,
+                    per_player=per,
+                    payers=tuple(payers),
+                    total=sum(x.amount for x in payers),
+                ),
+            )
+        )
+    return events
+
+
+# ── 发两次(0115)──
+def _offer_rit(work: Work, hand: Hand) -> list[Event]:
+    # 全下、公共牌没发完:停下来问仍在局的人要不要发两次。窗口用 Timer 计(占位行动者 RIT_TIMER_NICK)。
+    room = work.room
+    assert room is not None and work.room_name is not None
+    live = [p.nickname for p in hand.players if p.status is not PlayerStatus.FOLDED]
+    hand.rit_pending = set(live)
+    hand.rit_yes = set()
+    hand.rit_base = len(_board(hand))
+    hand.acting_position = None
+    hand.epoch += 1
+    return [
+        Broadcast(room=work.room_name, msg=RitOffered(players=tuple(live), timeout_s=room.rit_timeout)),
+        TurnChanged(
+            room=work.room_name,
+            acting_nick=RIT_TIMER_NICK,
+            hand_seq=hand.seq,
+            epoch=hand.epoch,
+            timeout_s=float(room.rit_timeout),
+        ),
+    ]
+
+
+def _rit_vote(work: Work, cmd: RitVote) -> ReduceResult:
+    room = work.room
+    hand = room.hand if room is not None else None
+    nick = cmd.origin
+    if hand is None or hand.rit_pending is None or nick not in hand.rit_pending:
+        return [], Err(ErrorCode.NO_RIT_VOTE, f"{nick} 现在不用表态发两次")
+    events: list[Event] = [Broadcast(room=work.room_name, msg=RitVoted(nickname=nick, agree=cmd.agree))]
+    if not cmd.agree:
+        return events + _resolve_rit(work, hand, twice=False), None  # 任一人不同意 → 立刻只发一次
+    hand.rit_yes.add(nick)
+    if hand.rit_yes >= hand.rit_pending:
+        return events + _resolve_rit(work, hand, twice=True), None
+    return events, None
+
+
+def _resolve_rit(work: Work, hand: Hand, *, twice: bool) -> list[Event]:
+    hand.rit_pending = None
+    return [Broadcast(room=work.room_name, msg=RitResolved(twice=twice))] + _settle_and_end(
+        work, hand, reveal=True, twice=twice
+    )
 
 
 def _settlement_copies_for_departing(events: list[Event], departing: set[str]) -> list[Event]:
@@ -541,12 +694,19 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
     participants: list[ParticipantWrite] = []
     settled_status: list[tuple[str, int, UserStatus, bool]] = []  # 手尾状态转移(带 new_here),逐个广播(见下)
     stacks: list[SeatStack] = []  # 结算后的座位筹码,随 HandEnded 上 wire(BUG-20):与 final_points 同循环同源
+    topped: list[tuple[str, int, int, int]] = []  # 手尾并进座位的管理员加码:(昵称, 座位, 额度, 加完后的筹码)
     for p in hand.players:
         s = room.seats[p.seat_position]
         assert s is not None
         initial = s.in_game_points  # 开局锁入快照
         s.points += p.points  # p.points 已含赢得 / 退还
         s.in_game_points = 0
+        final = s.points  # 记录用的结算值:不含下面补进来的加码(加码不是这手赢的)
+        # 管理员在这手进行中给他加的筹码,手尾并进座位(0115)
+        topup = room.pending_topups.pop(p.nickname, 0)
+        if topup:
+            s.points += topup
+            topped.append((p.nickname, p.seat_position, topup, s.points))
         # 含本手离桌者(与 participants 同集合):他们的 UserLeft 在同批随后到达并释放座位,顺序无害
         stacks.append(SeatStack(seat_position=p.seat_position, nickname=p.nickname, points=s.points))
         # 手牌记录含全部参与者(离桌者也参与了本手)
@@ -554,7 +714,7 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
             ParticipantWrite(
                 uid=work.users[p.nickname].uid,
                 initial_points=initial,
-                final_points=s.points,
+                final_points=final,
                 seat_position=p.seat_position,
                 hole_cards="".join(c.to_treys() for c in p.hole_cards) if p.hole_cards else None,
                 vpip=p.nickname in hand.vpip,
@@ -603,6 +763,13 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
     room.status = RoomStatus.PENDING_START
 
     events: list[Event] = [Broadcast(room=work.room_name, msg=ended), Persist(payload=record)]
+    events.extend(
+        Broadcast(
+            room=work.room_name,
+            msg=ChipsAdded(nickname=n, amount=amt, by="", applied="seat", seat_position=seat, stack=stack),
+        )
+        for n, seat, amt, stack in topped
+    )
     # 状态广播排在 HandEnded 之后:客户端先看到「这手怎么结的」,再看到「大家回到了什么状态」。
     events.extend(
         Broadcast(
@@ -699,6 +866,11 @@ def _timeout(work: Work, cmd: Timeout) -> ReduceResult:
         return [], None
     if hand.epoch != cmd.epoch:
         return [], None  # 回合早已推进(epoch 不符)→ 过期忽略
+    if hand.rit_pending is not None:
+        # 「发两次」表态窗口到期(0115):没等到全员同意 → 只发一次。别的 Timeout 在窗口期一律过期忽略。
+        if cmd.nick != RIT_TIMER_NICK:
+            return [], None
+        return _resolve_rit(work, hand, twice=False), None
     pos = hand.acting_position
     if pos is None or hand.players[pos].nickname != cmd.nick:
         return [], None  # 行动者已变 → 过期忽略
@@ -770,6 +942,8 @@ def _join_room(work: Work, cmd: JoinRoom) -> ReduceResult:
             small_blind=cmd.create.small_blind,
             buy_in=cmd.create.buy_in,
             chat_history=deque(maxlen=cmd.create.chat_history_size),  # 房聊环形历史随房生灭(0071)
+            action_timeout=cmd.create.action_timeout,
+            rit_timeout=cmd.create.rit_timeout,
         )
         work.room = room  # 装入工作副本 → commit 插入 world.rooms(storage.md)
     # ROOM_FULL 暂不强制(v1:不限观战;座位可用性由 SitDown 的 SEAT_TAKEN 兜,见 lobby.md / changes/0022)
@@ -810,6 +984,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
             last_bet=0, min_raise_to=0,  # 无手可下注
             acting_position=None, players=(), your_hole_cards=None,
             free_entry_vote=_entry_vote_view(room),
+            seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,
         )
     players = _player_views(hand)
     own = in_hand[for_nick].hole_cards if for_nick in in_hand else None
@@ -821,6 +996,16 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
         min_raise_to=betting.min_raise_target(hand, big_blind),
         acting_position=hand.acting_position, players=players, your_hole_cards=own,
         free_entry_vote=_entry_vote_view(room),
+        seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,
+        rit=(
+            RitView(
+                players=tuple(p.nickname for p in hand.players if p.nickname in hand.rit_pending),
+                agreed=tuple(p.nickname for p in hand.players if p.nickname in hand.rit_yes),
+                timeout_s=room.rit_timeout,
+            )
+            if hand.rit_pending is not None
+            else None
+        ),
     )
 
 
@@ -1160,7 +1345,9 @@ def _room_config_guards(room: Room | None, nick: str | None) -> Err | None:
 def _room_config_changed(room: Room, room_name: str | None) -> Broadcast:
     # 完整当前配置快照广播(big_blind 派生,非存储);客户端单条即对齐,含观战者(按 users_in_room 派发)。
     big_blind = blinds.BIG_BLIND_MULTIPLE * room.small_blind
-    msg = RoomConfigChanged(small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in)
+    msg = RoomConfigChanged(
+        small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, seven_deuce=room.seven_deuce
+    )
     return Broadcast(room=room_name, msg=msg)
 
 
@@ -1188,6 +1375,70 @@ def _set_buy_in(work: Work, cmd: SetBuyIn) -> ReduceResult:
         return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须为正(amount={cmd.amount})")
     room.buy_in = cmd.amount  # 房间默认买入(客户端买入对话框默认值;core 不读,纯展示提示)
     return [_room_config_changed(room, work.room_name)], None
+
+
+def _set_seven_deuce(work: Work, cmd: SetSevenDeuce) -> ReduceResult:
+    # 7-2 奖励开关(0115):同盲注,任何在房成员可改、局中不能改,改完广播完整房配。
+    room = work.room
+    err = _room_config_guards(room, cmd.origin)
+    if err is not None:
+        return [], err
+    assert room is not None
+    room.seven_deuce = cmd.enabled
+    return [_room_config_changed(room, work.room_name)], None
+
+
+def _admin_add_chips(work: Work, cmd: AdminAddChips) -> ReduceResult:
+    # 管理员加筹码(0115)。权限在 shell 校验(ADMIN_NICKNAMES);这里只管加到哪:
+    #   坐着、不在本手里 → 直接加到桌上筹码;坐着、在本手里 → 记下,手尾并进座位(局中不能改筹码);
+    #   没坐下 → 加到账户积分(落库)。每一笔都落一条 ChipGrantWrite 记账,并广播给全房。
+    room = work.room
+    admin = cmd.origin
+    if room is None or admin is None or admin not in room.users_in_room or admin not in work.users:
+        return [], Err(ErrorCode.NOT_IN_ROOM, f"{admin} 不在房间里")
+    if cmd.amount <= 0:
+        return [], Err(ErrorCode.INVALID_AMOUNT, f"加筹码须为正数(amount={cmd.amount})")
+    target = cmd.target
+    if target not in room.users_in_room or target not in work.users:
+        return [], Err(ErrorCode.NO_SUCH_PLAYER, f"{target} 不在这个房间")
+    assert work.room_name is not None
+    events: list[Event] = []
+    seat_idx = _seat_of(room, target)
+    stack: int | None = None
+    if seat_idx is not None and _player_in_hand(room.hand, target) is not None:
+        room.pending_topups[target] = room.pending_topups.get(target, 0) + cmd.amount
+        applied = "after_hand"
+    elif seat_idx is not None:
+        seat = room.seats[seat_idx]
+        assert seat is not None
+        seat.points += cmd.amount
+        stack = seat.points
+        applied = "seat"
+    else:
+        user = work.users[target]
+        user.points += cmd.amount
+        events.append(Persist(payload=PointsWrite(uid=user.uid, points=user.points)))
+        applied = "account"
+    events.append(
+        Broadcast(
+            room=work.room_name,
+            msg=ChipsAdded(
+                nickname=target, amount=cmd.amount, by=admin, applied=applied, seat_position=seat_idx, stack=stack
+            ),
+        )
+    )
+    events.append(
+        Persist(
+            payload=ChipGrantWrite(
+                admin_uid=work.users[admin].uid,
+                target_uid=work.users[target].uid,
+                amount=cmd.amount,
+                room=work.room_name,
+                applied=applied,
+            )
+        )
+    )
+    return events, None
 
 
 def _set_user_status(work: Work, cmd: SetUserStatus) -> ReduceResult:

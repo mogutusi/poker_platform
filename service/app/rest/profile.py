@@ -51,7 +51,11 @@ def make_profile_router(
             log.error("user_me: session name has no DB row")  # 不记 name 之外的敏感字段(本就无)
             raise HTTPException(status_code=500, detail="internal")
         name, nickname, points = profile
-        return seal_response(session, seq, {"name": name, "nickname": nickname, "points": points})
+        # is_admin(0115):前端据此给管理员显示「加筹码」;真正的权限在 ws 收端与 /admin/* 再校验一次。
+        is_admin = nickname in gameconfig.config.admin_nicknames
+        return seal_response(
+            session, seq, {"name": name, "nickname": nickname, "points": points, "is_admin": is_admin}
+        )
 
     @router.post("/user/password", response_model=SecureResponse)
     async def change_password(req: SecureRequest) -> SecureResponse:

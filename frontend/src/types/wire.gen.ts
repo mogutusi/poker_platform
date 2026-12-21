@@ -19,7 +19,7 @@ export type UserStatus = "watching" | "offline" | "sitting_in" | "ready_to_play"
 
 export type RoomStatus = "pending_start" | "hand_started";
 
-export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
+export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
 
 // ── value objects ──
 
@@ -42,6 +42,8 @@ export interface ShowdownReveal {
   hole_cards: [Card, Card];
   best_cards?: Card[];
   hand_name?: string;
+  best_cards2?: Card[];
+  hand_name2?: string;
 }
 
 export interface NickAmount {
@@ -67,6 +69,12 @@ export interface FreeEntryVoteView {
   candidates: string[];
   voters: string[];
   approvals: string[];
+}
+
+export interface RitView {
+  players: string[];
+  agreed: string[];
+  timeout_s: number;
 }
 
 // ── server → client messages ──
@@ -116,6 +124,7 @@ export interface HandShowDown {
   type: "hand_show_down";
   board: Card[];
   reveals: ShowdownReveal[];
+  second_board?: Card[];
 }
 
 export interface HandEnded {
@@ -157,6 +166,7 @@ export interface RoomConfigChanged {
   small_blind: number;
   big_blind: number;
   buy_in: number;
+  seven_deuce?: boolean;
 }
 
 export interface StateSnapshot {
@@ -179,6 +189,9 @@ export interface StateSnapshot {
   players: PlayerView[];
   your_hole_cards: [Card, Card] | null;
   free_entry_vote: FreeEntryVoteView | null;
+  seven_deuce?: boolean;
+  action_timeout?: number;
+  rit?: RitView | null;
 }
 
 export interface ChatMessage {
@@ -223,6 +236,42 @@ export interface FreeEntryVoteClosed {
   type: "free_entry_vote_closed";
   passed: boolean;
   waived: string[];
+}
+
+export interface RitOffered {
+  type: "rit_offered";
+  players: string[];
+  timeout_s: number;
+}
+
+export interface RitVoted {
+  type: "rit_voted";
+  nickname: string;
+  agree: boolean;
+}
+
+export interface RitResolved {
+  type: "rit_resolved";
+  twice: boolean;
+}
+
+export interface SevenDeuceBounty {
+  type: "seven_deuce_bounty";
+  nickname: string;
+  hole_cards: [Card, Card];
+  per_player: number;
+  payers: NickAmount[];
+  total: number;
+}
+
+export interface ChipsAdded {
+  type: "chips_added";
+  nickname: string;
+  amount: number;
+  by: string;
+  applied: "seat" | "after_hand" | "account";
+  seat_position?: number | null;
+  stack?: number | null;
 }
 
 export interface ErrorMessage {
@@ -312,6 +361,22 @@ export interface DMMarkRead {
   read_through: string;
 }
 
+export interface RitVote {
+  type: "rit_vote";
+  agree: boolean;
+}
+
+export interface SetSevenDeuce {
+  type: "set_seven_deuce";
+  enabled: boolean;
+}
+
+export interface AdminAddChips {
+  type: "admin_add_chips";
+  nickname: string;
+  amount: number;
+}
+
 // ── discriminated unions ──
 
 export type ServerMessage =
@@ -334,6 +399,11 @@ export type ServerMessage =
   | DMRead
   | FreeEntryVoteUpdated
   | FreeEntryVoteClosed
+  | RitOffered
+  | RitVoted
+  | RitResolved
+  | SevenDeuceBounty
+  | ChipsAdded
   | ErrorMessage;
 
 export type ClientMessage =
@@ -351,7 +421,10 @@ export type ClientMessage =
   | JoinRoom
   | FetchRoomChat
   | DirectMessage
-  | DMMarkRead;
+  | DMMarkRead
+  | RitVote
+  | SetSevenDeuce
+  | AdminAddChips;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

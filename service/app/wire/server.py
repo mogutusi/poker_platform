@@ -44,6 +44,8 @@ class ShowdownReveal(_Frozen):
     hole_cards: tuple[Card, Card]  # 隐私揭示:仅摊牌(HandShowDown)合法公开未弃牌者底牌
     best_cards: tuple[Card, ...] = ()  # 这手牌用到的 5 张(底牌 + 公共牌里挑最强的 5 张;0114,纯展示)
     hand_name: str = ""  # 这手牌叫什么,如 "Ten high straight"、"Aces full of Jacks"(0114,纯展示)
+    best_cards2: tuple[Card, ...] = ()  # 发两次时第二块牌面上用到的 5 张(0115;只发一次为空)
+    hand_name2: str = ""  # 发两次时第二块牌面上的牌型名(0115)
 
 
 class NickAmount(_Frozen):
@@ -124,6 +126,7 @@ class HandShowDown(ServerMessage):
     type: Literal["hand_show_down"] = "hand_show_down"
     board: tuple[Card, ...]  # 完整 5 张公共牌
     reveals: tuple[ShowdownReveal, ...]  # 未弃牌者底牌(底牌唯一合法公开点,见 core.md 不变量 3)
+    second_board: tuple[Card, ...] = ()  # 发两次时的第二块完整牌面(0115;只发一次为空)
 
 
 class HandEnded(ServerMessage):
@@ -163,6 +166,52 @@ class PlayerBoughtIn(ServerMessage):
     seat_points: int  # 买入后座位的可用筹码(快照)
 
 
+class RitView(_Frozen):
+    # 进行中的「发两次」征求(0115):要表态的人、已同意的人、窗口秒数。重连靠 StateSnapshot 带上它。
+    players: tuple[str, ...]
+    agreed: tuple[str, ...]
+    timeout_s: int
+
+
+class RitOffered(ServerMessage):
+    # 全下后、公共牌还没发完:问仍在局的人要不要发两次(0115)。全员同意才发两次;任一不同意或超时 → 发一次。
+    type: Literal["rit_offered"] = "rit_offered"
+    players: tuple[str, ...]  # 要表态的人
+    timeout_s: int  # 表态窗口秒数
+
+
+class RitVoted(ServerMessage):
+    type: Literal["rit_voted"] = "rit_voted"
+    nickname: str
+    agree: bool
+
+
+class RitResolved(ServerMessage):
+    type: Literal["rit_resolved"] = "rit_resolved"
+    twice: bool  # True = 发两次;False = 只发一次(有人不同意或超时)
+
+
+class SevenDeuceBounty(ServerMessage):
+    # 7-2 奖励(0115):拿 7-2 赢下底池的人亮牌,其余每位发到牌的人付 2 个大盲(筹码不够就付到 0)。
+    type: Literal["seven_deuce_bounty"] = "seven_deuce_bounty"
+    nickname: str  # 拿奖励的人
+    hole_cards: tuple[Card, Card]  # 他的 7-2(领奖必须亮牌)
+    per_player: int  # 每人该付多少(2 个大盲)
+    payers: tuple["NickAmount", ...]  # 实际谁付了多少
+    total: int
+
+
+class ChipsAdded(ServerMessage):
+    # 管理员加了筹码(0115),全房可见,方便对账。
+    type: Literal["chips_added"] = "chips_added"
+    nickname: str  # 加给谁
+    amount: int
+    by: str  # 哪个管理员
+    applied: Literal["seat", "after_hand", "account"]  # 已加到桌上 / 本手结束后加 / 没坐下,加到账户积分
+    seat_position: int | None = None
+    stack: int | None = None  # 加完后的桌上筹码(applied=seat 时)
+
+
 class RoomConfigChanged(ServerMessage):
     # 房间参数被任何在房成员改动后广播给全房(含观战者;无房主,见 changes/0044),客户端据此更新桌面注码/买入默认值。
     # 携完整当前配置快照(不止改动项)——客户端无需累积、单条即对齐;房配不落库(storage.md),重启回 gameconfig 缺省。
@@ -170,6 +219,7 @@ class RoomConfigChanged(ServerMessage):
     small_blind: int  # 当前小盲额
     big_blind: int  # 当前大盲额(= 2×小盲,派生非存储)
     buy_in: int  # 当前房间默认买入额
+    seven_deuce: bool = False  # 7-2 奖励开着没(0115)
 
 
 class StateSnapshot(ServerMessage):
@@ -194,6 +244,9 @@ class StateSnapshot(ServerMessage):
     players: tuple[PlayerView, ...]  # 行动序在手玩家(不含底牌);无手为空
     your_hole_cards: tuple[Card, Card] | None  # 收件人自己的底牌(仅其在手时);他人底牌结构性缺位
     free_entry_vote: FreeEntryVoteView | None  # 进行中的免盲投票公开态;没有投票为 None(BUG-9:重连不重发投票事件)
+    seven_deuce: bool = False  # 7-2 奖励开着没(0115)
+    action_timeout: int = 45  # 行动倒计时秒数(客户端画时钟)
+    rit: RitView | None = None  # 进行中的「发两次」征求(0115);没在问为 None
 
 
 class ChatMessage(ServerMessage):
@@ -275,5 +328,10 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     DMRead,
     FreeEntryVoteUpdated,
     FreeEntryVoteClosed,
+    RitOffered,
+    RitVoted,
+    RitResolved,
+    SevenDeuceBounty,
+    ChipsAdded,
     ErrorMessage,
 )

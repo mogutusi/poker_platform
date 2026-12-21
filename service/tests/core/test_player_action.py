@@ -6,7 +6,7 @@
 无摊牌结束、all-in 跑公共牌、边池分配经 reduce 正确还座。SB=1、BB=2。
 """
 
-from app.core.commands import PlayerAction, StartHand
+from app.core.commands import PlayerAction, RitVote, StartHand
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, ClearAction, Persist, TurnChanged
@@ -299,10 +299,15 @@ def test_all_in_call_runs_out_board():
     )
     world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))  # B 跟成 all-in
     assert err is None
+    # 0115:先问要不要发两次(起表态窗口),不立刻跑牌
+    assert any(isinstance(e, Broadcast) and type(e.msg).__name__ == "RitOffered" for e in events)
+    assert _room(world).hand is not None
+    world, events, err = run(world, RitVote(origin="A", agree=False))  # A 不同意 → 立刻只发一次
+    assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START
     showdown = next(e.msg for e in events if isinstance(e, Broadcast) and isinstance(e.msg, HandShowDown))
-    assert showdown.board == BOARD  # turn/river 已跑齐成完整 5 张
+    assert showdown.board == BOARD and showdown.second_board == ()  # turn/river 已跑齐成完整 5 张,只一块
     assert room.seats[0].points == 120 and room.seats[1].points == 0  # A 三条 A 通吃 120
     assert sum(s.points for s in room.seats if s is not None) == 120  # 守恒(锁入 60+60)
     assert not any(isinstance(e, TurnChanged) for e in events)  # 无人可行动,不再起倒计时

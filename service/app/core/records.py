@@ -42,3 +42,15 @@ class HandRecordWrite(PersistPayload):
     button_position: int | None = None  # 本手庄位座位号
     big_blind: int | None = None  # 本手大盲额(统计 bb/100 用)
     actions: tuple[tuple[str, int, str, int], ...] = ()  # 动作流水 (街, uid, 动作, 本街目标额);0111,统计用
+
+
+@dataclass(frozen=True)
+class ChipGrantWrite(PersistPayload):
+    # 管理员加筹码的一笔账(0115):线下收了钱、线上手动加码,每一笔都要能对账。
+    admin_uid: int
+    target_uid: int
+    amount: int
+    room: str
+    applied: str  # "seat"(直接加到桌上筹码)/ "after_hand"(人在手里,手尾加)/ "account"(没坐下,加到账户积分)
+    grant_key: str = ""  # 幂等键:shell 在派发时盖(uuid4),落库重试不重记;core 留空(不造随机数)
+    created_at: datetime | None = None  # 墙钟:shell 派发时盖(core 不读钟)

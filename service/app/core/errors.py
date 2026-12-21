@@ -12,6 +12,10 @@ class ErrorCode(StrEnum):
     NOT_YOUR_SEAT = "NOT_YOUR_SEAT"  # 操作了不属于自己的座位
     INVALID_STATUS_TRANSITION = "INVALID_STATUS_TRANSITION"  # 不在 USER_STATUS_TRANSITIONS 表
     INSUFFICIENT_POINTS = "INSUFFICIENT_POINTS"  # 买入超过全局积分余额
+    NO_RIT_VOTE = "NO_RIT_VOTE"  # 现在没有在问「发两次」,或你不在要表态的人里(0115)
+    NOT_ADMIN = "NOT_ADMIN"  # 只有管理员账号能加筹码(0115)
+    INVALID_AMOUNT = "INVALID_AMOUNT"  # 加筹码额度非法(0115)
+    NO_SUCH_PLAYER = "NO_SUCH_PLAYER"  # 加筹码对象不在这个房间(0115)
     INVALID_BUY_IN = "INVALID_BUY_IN"  # 买入额非法(≤0 由 reduce 兜;SetBuyIn 上下限由 shell 按 gameconfig.MIN/MAX_BUY_IN 防护,见 config.md)
     INVALID_SMALL_BLIND = "INVALID_SMALL_BLIND"  # 小盲额非法(≤0 由 reduce 兜;上下限由 shell 按 gameconfig.MIN/MAX_SMALL_BLIND 防护,见 config.md)
     HAND_IN_PROGRESS = "HAND_IN_PROGRESS"  # 手牌进行中不可执行该操作

@@ -30,6 +30,7 @@ class TurnChanged(Event):
     acting_nick: str  # 新行动者;Timer 据它构造 Timeout
     hand_seq: int  # 当前 hand.seq(房内单调),与 room/epoch 一起构成 Timeout 的身份(见 changes/0090)
     epoch: int  # 当前 hand.epoch,供 Timeout staleness
+    timeout_s: float | None = None  # 这次倒计时多长;None = 行动倒计时(gameconfig.ACTION_TIMEOUT)。发两次表态窗口用它(0115)
 
 
 @dataclass(frozen=True, slots=True)

@@ -74,6 +74,19 @@ class HandActionLog(SQLModel, table=True):
     actions: str = Field(default="[]", sa_column=Column(Text, nullable=False))
 
 
+class ChipGrant(SQLModel, table=True):
+    # 管理员加筹码的账(0115,事件写,追加)。线下收钱、线上加码:每一笔谁加给谁、多少、什么时候、加到哪,都在这里。
+    # 单独成表:启动时 create_all 自动建出(同 0110),老库不用先跑迁移。
+    id: Optional[int] = Field(default=None, primary_key=True)
+    grant_key: str = Field(max_length=64, unique=True, index=True)  # 幂等键(shell 派发时盖)
+    admin_uid: int = Field(foreign_key="user.id")
+    target_uid: int = Field(foreign_key="user.id", index=True)
+    amount: int
+    room: str = Field(max_length=128)
+    applied: str = Field(max_length=16)  # seat / after_hand / account
+    created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
 class DMMessage(SQLModel, table=True):
     # 一条私信(事件写,追加;对齐 dm_records.DMWrite)。DB 权威(非内存权威):发即落库 = 未读,
     # 读由 0039 的游标推进;在线实时投递只是叠加其上的优化(见 messaging.md §私信)。隐私:正文不含底牌/牌堆。

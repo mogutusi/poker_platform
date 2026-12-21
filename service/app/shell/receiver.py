@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import gameconfig
 from app.auth.channel import FrameError
 from app.core.commands import (
+    AdminAddChips,
     Command,
     Connect,
     Disconnect,
@@ -153,6 +154,8 @@ async def _frame_to_command(
         return _guard_room_chat(conn, msg)  # 房聊进 reduce 前过文本防护 + 限速(见 changes/0033 / messaging.md)
     if isinstance(msg, (wire_client.SetSmallBlind, wire_client.SetBuyIn)):
         return _guard_room_config(conn, msg)  # 房配进 reduce 前按 gameconfig 上下限防护(见 changes/0043)
+    if isinstance(msg, wire_client.AdminAddChips):
+        return _guard_admin(conn, msg)  # 加筹码只给管理员账号(ADMIN_NICKNAMES),额度也在这里防(0115)
     if isinstance(msg, wire_client.FetchRoomChat):
         _serve_room_chat_history(conn, msg, world)  # 房聊历史 shell 直服务(只读 committed world,见 changes/0071)
         return None
@@ -212,6 +215,22 @@ def _guard_room_config(
     return SetBuyIn(origin=conn.nick, amount=msg.amount)
 
 
+ADMIN_MAX_GRANT = 1_000_000  # 单笔加码上限:防手滑多打几个 0(0115)
+
+
+def _guard_admin(conn: Connection, msg: wire_client.AdminAddChips) -> Command | None:
+    # 管理员加筹码(0115):core 不读配置,身份校验在这里做;不是管理员 → NOT_ADMIN,不进 reduce。
+    if conn.nick not in gameconfig.config.admin_nicknames:
+        conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.NOT_ADMIN, "只有管理员账号能加筹码")))
+        return None
+    if not (0 < msg.amount <= ADMIN_MAX_GRANT):
+        conn.outbound.put_nowait(
+            ErrorMessage.from_err(Err(ErrorCode.INVALID_AMOUNT, f"加筹码须在 1 到 {ADMIN_MAX_GRANT} 之间"))
+        )
+        return None
+    return AdminAddChips(origin=conn.nick, target=msg.nickname, amount=msg.amount)
+
+
 def _serve_room_chat_history(conn: Connection, msg: wire_client.FetchRoomChat, world: World) -> None:
     # 房聊历史拉取(changes/0071):shell 直服务、不进 GameLoop——**只读 committed world**(presence/lobby-REST
     # 同款豁免:只读、展示用、容忍滞后一拍;单线程 asyncio 下 tuple() 快照不撕裂)。历史挂 Room 随房生灭,
@@ -266,6 +285,8 @@ async def _build_join(
         buy_in=gameconfig.DEV_BUY_IN,
         seats=gameconfig.DEV_SEATS,
         chat_history_size=gameconfig.ROOM_CHAT_HISTORY_SIZE,  # 房聊环形历史上限(挂 Room,0071)
+        action_timeout=int(gameconfig.ACTION_TIMEOUT),  # 客户端画行动时钟用(0115)
+        rit_timeout=int(gameconfig.RIT_DECISION_TIMEOUT),  # 发两次表态窗口(0115)
     )
     return JoinRoom(origin=conn.nick, room=msg.room, uid=uid, loaded=loaded, create=create)
 

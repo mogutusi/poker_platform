@@ -18,6 +18,8 @@ class RoomCreate:
     buy_in: int  # 新房默认买入额(Room.buy_in)
     seats: int  # 新房座位数(Room.seats 长度)
     chat_history_size: int  # 新房房聊环形历史条数(Room.chat_history 的 maxlen;shell 从 ROOM_CHAT_HISTORY_SIZE 盖,0071)
+    action_timeout: int = 45  # 行动倒计时秒数(只给客户端画时钟;真正的计时在 shell Timer)
+    rit_timeout: int = 12  # 发两次表态窗口秒数(core 用它排 Timer)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,3 +115,20 @@ class Timeout(Command):
 @dataclass(frozen=True, slots=True)
 class Cleanup(Command):
     nick: str  # 占座到期者(OFFLINE 超过 liveness)
+
+
+@dataclass(frozen=True, slots=True)
+class RitVote(Command):
+    agree: bool  # 全下后对「发两次」的表态;全员同意才发两次,任一不同意立刻只发一次(0115)
+
+
+@dataclass(frozen=True, slots=True)
+class SetSevenDeuce(Command):
+    enabled: bool  # 开/关 7-2 奖励(任何在房成员可改,同盲注;局中不能改)
+
+
+@dataclass(frozen=True, slots=True)
+class AdminAddChips(Command):
+    # 管理员给某人加筹码(0115)。权限在 shell 校验(ADMIN_NICKNAMES),core 不读配置;这里只管怎么加。
+    target: str  # 加给谁(须在同一房间)
+    amount: int  # 加多少(正数)

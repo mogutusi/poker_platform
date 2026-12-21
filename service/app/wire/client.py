@@ -101,6 +101,22 @@ class DMMarkRead(ClientMessage):
     read_through: datetime  # 读到此刻为止(含);客户端回传(源自收到的 DMDelivered.created_at);走 shell 路由(见 changes/0039)
 
 
+class RitVote(ClientMessage):
+    type: Literal["rit_vote"] = "rit_vote"
+    agree: bool  # 全下后对「发两次」的表态(0115)
+
+
+class SetSevenDeuce(ClientMessage):
+    type: Literal["set_seven_deuce"] = "set_seven_deuce"
+    enabled: bool  # 开/关 7-2 奖励(0115;任何在房成员可改,局中不能改)
+
+
+class AdminAddChips(ClientMessage):
+    type: Literal["admin_add_chips"] = "admin_add_chips"
+    nickname: str  # 加给谁(同房)
+    amount: int  # 加多少;权限(ADMIN_NICKNAMES)与上限由 shell 防护(0115)
+
+
 # codegen 注册表 + parse 可辨识联合的成员(scripts/gen_wire_ts.py 据此生成);新增报文须登记。
 CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     SitDown,
@@ -118,11 +134,14 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     FetchRoomChat,
     DirectMessage,
     DMMarkRead,
+    RitVote,
+    SetSevenDeuce,
+    AdminAddChips,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, AdminAddChips
     ],
     Field(discriminator="type"),
 ]
@@ -176,4 +195,11 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case DMMarkRead():
             # 标记已读走 shell 路由(messaging.md §私信):put 已读游标 + 在线回执 DMRead,不进 reduce(见 changes/0039)。
             raise AssertionError("DMMarkRead 走 shell 路由,不走 to_command")
+        case RitVote():
+            return commands.RitVote(origin=origin, agree=msg.agree)
+        case SetSevenDeuce():
+            return commands.SetSevenDeuce(origin=origin, enabled=msg.enabled)
+        case AdminAddChips():
+            # 实际收发路径里 Receiver 先在 _guard_admin 校验管理员身份与额度(0115);这里只是纯映射。
+            return commands.AdminAddChips(origin=origin, target=msg.nickname, amount=msg.amount)
     raise AssertionError(f"unmapped client message: {type(msg).__name__}")  # 不可达:CLIENT_MESSAGES 穷尽

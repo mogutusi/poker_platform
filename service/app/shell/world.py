@@ -13,6 +13,7 @@ from app.core.commands import (
     Timeout,
 )
 from app.core.domain import Work, World
+from app.core.reduce import RIT_TIMER_NICK
 
 # Work 的类型定义已上移到 core/domain(reduce 的操作面,守「core 不 import shell」);
 # checkout/commit 仍是 shell 的模块级函数,负责构造/落定工作副本(见 storage.md)。
@@ -22,6 +23,9 @@ def _target_room(world: World, cmd: Command) -> str | None:
     # 按命令类型解析目标房(见 storage.md):JoinRoom 自带 room;系统命令看 nick;
     # 其余 wire 命令看 origin。nick 不在 world.users(纯大厅)→ 无房。
     if isinstance(cmd, JoinRoom):
+        return cmd.room
+    if isinstance(cmd, Timeout) and cmd.nick == RIT_TIMER_NICK:
+        # 「发两次」表态窗口的计时器(0115)不属于任何玩家:按它排队时记下的房名路由(reduce 里再校验 seq/epoch)。
         return cmd.room
     if isinstance(cmd, (Connect, Disconnect, Timeout, Cleanup)):
         nick = cmd.nick

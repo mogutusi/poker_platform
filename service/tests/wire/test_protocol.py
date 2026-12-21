@@ -162,6 +162,9 @@ def test_client_registry_covered_by_to_command():
         C.FetchRoomChat: C.FetchRoomChat(room="dev"),
         C.DirectMessage: C.DirectMessage(to_nick="bob", text="hi"),
         C.DMMarkRead: C.DMMarkRead(peer_nick="bob", read_through=_NOW),
+        C.RitVote: C.RitVote(agree=True),
+        C.SetSevenDeuce: C.SetSevenDeuce(enabled=True),
+        C.AdminAddChips: C.AdminAddChips(nickname="bob", amount=200),
     }
     assert set(samples) == set(C.CLIENT_MESSAGES)  # 防新增报文漏测
     assert C.parse('{"type":"join_room","room":"dev"}') == C.JoinRoom(room="dev")  # parse 往返

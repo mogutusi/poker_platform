@@ -13,7 +13,7 @@ from typing import Callable, Protocol
 
 from app import gameconfig
 from app.core.events import PersistPayload
-from app.core.records import HandRecordWrite, PointsWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite
 from app.db.dm_records import DMReadCursorWrite, DMWrite
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,8 @@ def _state_key(payload: PersistPayload) -> StateKey | None:
             return ("dm_cursor", str(payload.reader_uid), str(payload.peer_uid))
         case HandRecordWrite():
             return None  # 手牌记录是事件写,逐条追加(dedupe_key 幂等,内存不去重)
+        case ChipGrantWrite():
+            return None  # 加筹码账是事件写,逐条追加(grant_key 幂等,0115)
         case DMWrite():
             return None  # 私信是事件写,逐条追加(dedupe_key=msg_id 幂等;shell 私信路由直 put,见 messaging.md)
         case _:

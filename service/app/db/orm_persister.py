@@ -10,10 +10,10 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.events import PersistPayload
-from app.core.records import HandRecordWrite, PointsWrite
+from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite
 from app.db.dm_records import DMReadCursorWrite, DMWrite
 from app.db.queries import as_utc
-from app.db.models import DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, User
+from app.db.models import ChipGrant, DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, User
 
 log = logging.getLogger(__name__)
 
@@ -91,8 +91,29 @@ class OrmPersister:
                 await self._insert_hand_record(session, payload)
             case DMWrite():
                 await self._insert_dm(session, payload)
+            case ChipGrantWrite():
+                await self._insert_chip_grant(session, payload)
             case _:
                 log.warning("OrmPersister unknown event write %s, skipped", type(payload).__name__)
+
+    async def _insert_chip_grant(self, session: AsyncSession, payload: ChipGrantWrite) -> None:
+        # 加筹码账幂等 INSERT(0115):同 grant_key 已在就跳过(整批重试不重记)。
+        if not payload.grant_key or payload.created_at is None:
+            raise ValueError("ChipGrantWrite 未盖 grant_key / created_at")
+        exists = await session.scalar(select(ChipGrant.id).where(ChipGrant.grant_key == payload.grant_key))
+        if exists is not None:
+            return
+        session.add(
+            ChipGrant(
+                grant_key=payload.grant_key,
+                admin_uid=payload.admin_uid,
+                target_uid=payload.target_uid,
+                amount=payload.amount,
+                room=payload.room,
+                applied=payload.applied,
+                created_at=payload.created_at,
+            )
+        )
 
     async def _insert_dm(self, session: AsyncSession, payload: DMWrite) -> None:
         # 私信幂等 INSERT(同 _insert_hand_record):唯一写者 ⇒ 先 SELECT dedupe_key 在不在、不在才插
