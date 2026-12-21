@@ -426,6 +426,35 @@ def test_heads_up_player_can_show_one_card_mid_hand():
     assert next(p for p in record.participants if p.seat_position == 1).shown == "Kc??"
 
 
+def test_mid_hand_show_is_one_card_and_can_be_taken_back():
+    world = _river_showdown()
+    _, _, err = run(world, ShowCards(origin="B", cards=(0, 1)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW  # 单挑中途只能亮一张
+    world, _, _ = run(world, ShowCards(origin="B", cards=(0,)))
+    world, events, err = run(world, ShowCards(origin="B", cards=()))  # 收回
+    assert err is None
+    shown = msgs(events, CardsShown)[0]
+    assert (shown.left, shown.right) == (None, None)
+    world, events, _ = run(world, ShowCards(origin="B", cards=(1,)))  # 改亮另一张
+    assert (msgs(events, CardsShown)[0].left, msgs(events, CardsShown)[0].right) == (None, card("Ks"))
+    world, events, _ = run(world, PlayerAction(origin="B", action=FOLD))
+    record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
+    assert next(p for p in record.participants if p.seat_position == 1).shown == "??Ks"
+
+
+def test_cannot_show_after_sitting_out_or_standing_up():
+    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world.rooms["r1"].next_hand_delay = 0
+    w2, _, err = run(world, SetUserStatus(origin="B", status=UserStatus.SITTING_OUT, seat=1))
+    assert err is None
+    _, _, err = run(w2, ShowCards(origin="B", cards=(0,)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
+    w3, _, err = run(world, SetUserStatus(origin="B", status=UserStatus.WATCHING, seat=1))
+    assert err is None
+    _, _, err = run(w3, ShowCards(origin="B", cards=(0,)))
+    assert err.code is ErrorCode.NOTHING_TO_SHOW
+
+
 def test_no_mid_hand_show_with_three_players_left():
     world = _three_handed(False, (card("7c"), card("2d")))
     world.rooms["r1"].hand.players[2].status = PlayerStatus.ACTIVE  # 三人都还在

@@ -1563,40 +1563,54 @@ def _rabbit_hunt(work: Work, cmd: RabbitHunt) -> ReduceResult:
 
 
 def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
-    # 两手之间亮牌(0116):上一手发到牌的人(弃了牌的也行)可以亮一张或两张。新一手开始就不能亮了。
+    # 亮牌(0116 / 0117 / 0119)。两种时机:
+    #   手牌进行中:只剩两个人(单挑)时,还在局的人可以亮**一张**给对面看,也可以收回(cards=() = 收回),
+    #               收回后可以改亮另一张。结束时亮着的那张照样留在桌上、记进手牌历史。
+    #   两手之间:上一手发到牌、**还坐在桌上打**(没起身 / 没暂离)的人,可以亮一张或两张;亮了不收回。
+    #             新一手开始就不能亮了。
     room = work.room
     nick = cmd.origin
     if room is None or nick is None or nick not in room.users_in_room:
         return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
     picked = set(cmd.cards)
-    if not picked or not picked <= {0, 1}:
+    if not picked <= {0, 1}:
         return [], Err(ErrorCode.NOTHING_TO_SHOW, f"亮哪张?只能是 0(左)/ 1(右),收到 {cmd.cards}")
     hand = room.hand
     if hand is not None:
-        # 手牌进行中(0117):只剩两个人(单挑)时,还在局的人可以亮一张或两张给对面看(诈唬 / 示弱)。
-        # 亮了就算亮了:结算后照样留在桌上、记进手牌历史。
         live = [p for p in hand.players if p.status is not PlayerStatus.FOLDED]
         me = next((p for p in live if p.nickname == nick), None)
-        if me is None or len(live) != 2 or me.hole_cards is None:
+        if me is None or len(live) != 2 or me.hole_cards is None or nick in room.leaving:
             return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌进行中只有单挑时,还在局的人才能亮牌")
-        mine = hand.shown.setdefault(nick, set())
-        if picked <= mine:
-            return [], None
-        mine |= picked
+        if len(picked) > 1:
+            return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌进行中只能亮一张")
+        if hand.shown.get(nick, set()) == picked:
+            return [], None  # 没变:幂等
+        if picked:
+            hand.shown[nick] = set(picked)
+        else:
+            hand.shown.pop(nick, None)  # 收回
         return [
             Broadcast(
                 room=work.room_name,
                 msg=CardsShown(
                     nickname=nick,
                     seat_position=me.seat_position,
-                    left=me.hole_cards[0] if 0 in mine else None,
-                    right=me.hole_cards[1] if 1 in mine else None,
+                    left=me.hole_cards[0] if 0 in picked else None,
+                    right=me.hole_cards[1] if 1 in picked else None,
                 ),
             )
         ], None
+    if not picked:
+        return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌结束后亮了就不能收回")
     last = room.last_hand
-    if last is None or nick not in last.holes:
-        return [], Err(ErrorCode.NOTHING_TO_SHOW, f"{nick} 现在没有可亮的牌")
+    status = room.users_in_room.get(nick)
+    if (
+        last is None
+        or nick not in last.holes
+        or _seat_of(room, nick) is None
+        or status in (UserStatus.SITTING_OUT, UserStatus.WATCHING, UserStatus.OFFLINE)
+    ):
+        return [], Err(ErrorCode.NOTHING_TO_SHOW, f"{nick} 现在没有可亮的牌(离座 / 暂离后不能再亮)")
     already = last.shown.setdefault(nick, set())
     if picked <= already:
         return [], None  # 已经亮过了:幂等
