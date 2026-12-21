@@ -58,11 +58,10 @@ class Hand:
 
 
 @dataclass
-class ChipRequest:
-    # 玩家的加筹码申请(0116):管理员在别处收到钱后批准,才真正加上。
-    id: int
-    nickname: str
-    amount: int
+class NextHand:
+    # 两手之间的倒计时(0117)
+    token: int
+    votes: set[str] = field(default_factory=set)  # 点了「下一手」的人
 
 
 @dataclass
@@ -107,8 +106,11 @@ class Room:
     sitting_out_next: set[str] = field(default_factory=set)  # 局中请求 SITTING_OUT、延到手尾生效(留房、下手不发)
     seven_deuce: bool = False  # 7-2 奖励(0115):拿 7-2 赢下底池,其余每位发到牌的人付 2 个大盲
     pending_topups: dict[str, int] = field(default_factory=dict)  # 管理员加的筹码,人在手里时先记着,手尾并进座位(0115)
-    chip_requests: dict[int, "ChipRequest"] = field(default_factory=dict)  # 待批的加筹码申请(0116),id → 申请
-    next_chip_request: int = 1  # 下一张申请的 id(房内单调)
+    # 两手之间的倒计时(0117):None = 没在倒计时;否则 token + 已点「下一手」的人。0 秒 = 关掉(测试 / 旧行为)
+    next_hand: "NextHand | None" = None
+    next_hand_token: int = 0
+    next_hand_delay: int = 0  # 每手结束后等几秒开下一手(0 = 关);房间设置「自动开下一手」开关改它
+    next_hand_default: int = 0  # 建房时 shell 从 gameconfig 盖的秒数(线上 15):开关打开时用它
     last_hand: "LastHand | None" = None  # 上一手的底牌(0116):两手之间玩家可以选择亮牌;新一手开始清掉
     action_timeout: int = 45  # 行动倒计时秒数(建房时 shell 从 gameconfig 盖;客户端画时钟用)
     rit_timeout: int = 12  # 发两次表态窗口秒数(同上)

@@ -88,3 +88,29 @@ def test_cancel_cleanup_removes(monkeypatch):
     clock.t += 1000
     t.tick()
     assert inbox.empty()
+
+
+def test_next_hand_countdown_fires_once_and_extends(monkeypatch):
+    # 两手之间的倒计时(0117):到点投 NextHandDue(带 token);+10 秒推迟;作废后不再投
+    import asyncio
+
+    from app.core.commands import NextHandDue
+    from app.shell import timer as tm
+
+    clock = [100.0]
+    monkeypatch.setattr(tm, "now", lambda: clock[0])
+    q: asyncio.Queue = asyncio.Queue()
+    t = tm.Timer(q)
+    t.set_next_hand("r1", 3, 15)
+    t.extend_next_hand("r1", 3, 10)
+    t.extend_next_hand("r1", 2, 99)  # 旧 token:不动
+    assert t.next_hand_remaining("r1", 3) == 25
+    clock[0] = 120.0
+    t.tick()
+    assert q.empty()
+    clock[0] = 125.0
+    t.tick()
+    cmd = q.get_nowait()
+    assert isinstance(cmd, NextHandDue) and (cmd.room, cmd.token) == ("r1", 3)
+    t.tick()
+    assert q.empty()

@@ -20,6 +20,7 @@ class RoomCreate:
     chat_history_size: int  # 新房房聊环形历史条数(Room.chat_history 的 maxlen;shell 从 ROOM_CHAT_HISTORY_SIZE 盖,0071)
     action_timeout: int = 45  # 行动倒计时秒数(只给客户端画时钟;真正的计时在 shell Timer)
     rit_timeout: int = 12  # 发两次表态窗口秒数(core 用它排 Timer)
+    next_hand_delay: int = 0  # 两手之间等几秒自动开下一手(0117;0 = 不自动,旧行为)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,22 +129,40 @@ class SetSevenDeuce(Command):
 
 
 @dataclass(frozen=True, slots=True)
-class RequestChips(Command):
-    # 玩家申请加筹码(0116):在别处付了钱,开一张申请等管理员批。一人同时只能有一张。额度上下限由 shell 防护。
-    amount: int
+class SetAutoNext(Command):
+    enabled: bool  # 开/关「两手之间倒计时自动开下一手」(0117;关 = 各自 Ready + Start,同盲注任何人可改)
 
 
 @dataclass(frozen=True, slots=True)
-class CancelChipRequest(Command):
-    # 撤回自己的申请(0116)。
+class GrantChips(Command):
+    # 管理员批准了一张加筹码申请(0117):shell 的 REST 批准后投进来(系统命令,origin=None)。
+    # 申请记在库里(chiprequest 表),人可能在桌上、也可能在大厅;在桌上的按 0115 的规则加,不在的直接进账户。
+    target: str  # 加给谁(昵称)
+    target_uid: int
+    amount: int
+    admin: str  # 谁批的
+    admin_uid: int
+    request_id: int  # 申请号:记账的幂等键 req:<id>,同一张申请绝不加两次
+
+
+@dataclass(frozen=True, slots=True)
+class NextHandVote(Command):
+    # 「下一手」(0117):两手之间的倒计时里,所有该打的人都点了就立刻开下一手。
+    started_at: datetime  # shell 盖的墙钟:全员到齐时用它开局
+
+
+@dataclass(frozen=True, slots=True)
+class ExtendNextHand(Command):
+    # 「+10 秒」(0117):倒计时多等一会儿(看看亮牌、聊两句、买个筹码)。
     pass
 
 
 @dataclass(frozen=True, slots=True)
-class ResolveChipRequest(Command):
-    # 管理员批准 / 拒绝一张申请(0116)。权限在 shell 校验(ADMIN_NICKNAMES),core 不读配置。
-    request_id: int
-    approve: bool
+class NextHandDue(Command):
+    # 两手之间的倒计时到了(0117,Timer 投的系统命令,origin=None):该打的人自动准备,开下一手。
+    room: str
+    token: int  # 哪一次倒计时(过期的到点忽略)
+    started_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

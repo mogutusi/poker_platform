@@ -28,6 +28,8 @@ from app.rest.hands import make_hands_router
 from app.rest.leaderboard import make_leaderboard_router
 from app.rest.stats import make_stats_router
 from app.rest.admin import make_admin_router
+from app.rest.chips import make_chips_router
+from app.wire.server import ServerMessage
 from app.rest.lobby import make_lobby_router
 from app.rest.login import make_login_router
 from app.rest.profile import make_nickname_router, make_profile_router
@@ -240,6 +242,24 @@ def create_app() -> FastAPI:
     app.include_router(make_stats_router(lambda: shell.sessionmaker, shell.session_store))
     # 管理员加筹码账本(0115):只有 ADMIN_NICKNAMES 能读(见 app/rest/admin.py)。
     app.include_router(make_admin_router(lambda: shell.sessionmaker, shell.session_store))
+
+    def _notify(nick: str, msg: ServerMessage) -> None:
+        conn = shell.conns.get(nick)
+        if conn is not None:
+            try:
+                conn.outbound.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass  # 慢客户端:错过这条推送无妨,界面会定时拉
+
+    # 加筹码申请(0117):库里记申请,批准投 GrantChips 进 GameLoop;推送私发给申请人和在线管理员
+    app.include_router(
+        make_chips_router(
+            lambda: shell.sessionmaker,
+            shell.session_store,
+            notify=_notify,
+            submit=lambda cmd: shell.inbox.put_nowait(cmd),
+        )
+    )
     # REST 手牌历史(读 DB,游标分页,见 app/rest/hands.py)。
     app.include_router(make_hands_router(lambda: shell.sessionmaker, shell.session_store))
     # 登录端点(P5:K_user 护密码、铸会话、K_user 加密下发 session,见 app/rest/login.py)。sessionmaker/session_store 迟绑。

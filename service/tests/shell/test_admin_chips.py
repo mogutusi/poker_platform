@@ -11,14 +11,13 @@ from sqlalchemy.pool import StaticPool
 from app import gameconfig
 from app.auth.channel import derive_rest_keys, open_envelope, seal_envelope
 from app.auth.session import SessionStore
-from app.core.commands import RequestChips, ResolveChipRequest
+from app.core.commands import GrantChips
 from app.core.records import ChipGrantWrite
 from app.db.engine import create_all, make_engine, make_sessionmaker
 from app.db.models import ChipGrant, User
 from app.db.orm_persister import OrmPersister
 from app.rest.admin import make_admin_router
 from app.rest.secure import SecureRequest
-from app.shell.receiver import ADMIN_MAX_GRANT, _guard_admin, _guard_chip_request
 from app.wire import client as wire_client
 from tests.shell._fakes import drain, make_conn
 
@@ -28,33 +27,6 @@ T = datetime(2026, 12, 20, 21, 0, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def _admin_is_yang(monkeypatch):
     monkeypatch.setattr(gameconfig.config, "ADMIN_NICKNAMES", "yang")
-
-
-# ── 收端防护 ──
-def test_admin_can_resolve():
-    conn = make_conn("yang")
-    cmd = _guard_admin(conn, wire_client.ResolveChipRequest(request_id=3, approve=True))
-    assert isinstance(cmd, ResolveChipRequest) and (cmd.origin, cmd.request_id, cmd.approve) == ("yang", 3, True)
-    assert drain(conn) == []
-
-
-def test_non_admin_cannot_approve():
-    conn = make_conn("bob")
-    assert _guard_admin(conn, wire_client.ResolveChipRequest(request_id=3, approve=True)) is None
-    assert [e.code.value for e in drain(conn)] == ["NOT_ADMIN"]
-
-
-def test_anyone_can_request_within_bounds():
-    conn = make_conn("bob")
-    cmd = _guard_chip_request(conn, wire_client.RequestChips(amount=200))
-    assert isinstance(cmd, RequestChips) and (cmd.origin, cmd.amount) == ("bob", 200)
-
-
-@pytest.mark.parametrize("amount", [0, -5, ADMIN_MAX_GRANT + 1])
-def test_bad_request_amount_refused(amount):
-    conn = make_conn("bob")
-    assert _guard_chip_request(conn, wire_client.RequestChips(amount=amount)) is None
-    assert [e.code.value for e in drain(conn)] == ["INVALID_AMOUNT"]
 
 
 def test_merge_shown_cards():
@@ -91,6 +63,17 @@ async def test_grant_is_logged_once_even_if_replayed():
         assert await s.scalar(select(func.count()).select_from(ChipGrant)) == 1
         row = (await s.execute(select(ChipGrant))).scalar_one()
         assert (row.admin_uid, row.target_uid, row.amount, row.applied) == (1, 2, 200, "seat")
+
+
+async def test_credit_grant_adds_to_the_account_once():
+    # 人不在桌上(0117):落账时同一事务加积分;同一张申请重放不重复加
+    sm = await _db()
+    p = OrmPersister(sm)
+    g = ChipGrantWrite(admin_uid=1, target_uid=2, amount=300, room="", applied="account", grant_key="req:5", created_at=T, credit=True)
+    await p.flush({}, [g])
+    await p.flush({}, [g])
+    async with sm() as s:
+        assert (await s.get(User, 2)).points == 300
 
 
 async def test_unstamped_grant_is_a_bug():
@@ -143,3 +126,82 @@ async def test_only_room_refuses_other_tables(monkeypatch):
     out = await _frame_to_command(conn, '{"type":"join_room","room":"ghost"}', None, None, None, None, None, None)  # type: ignore[arg-type]
     assert out is None
     assert [e.code.value for e in drain(conn)] == ["TABLE_CLOSED"]
+
+
+# ── 加筹码申请 REST(0117)──
+from app.rest.chips import make_chips_router  # noqa: E402
+
+
+class _Hub:
+    def __init__(self) -> None:
+        self.pushed: list[tuple[str, object]] = []
+        self.submitted: list[object] = []
+
+
+def _chips(sm, hub, nick):
+    store = SessionStore(3600)
+    sid, session = store.create(nick, nick, 1_000_000.0)
+    router = make_chips_router(
+        lambda: sm, store, notify=lambda n, m: hub.pushed.append((n, m)), submit=hub.submitted.append, now=lambda: 1_000_000.0
+    )
+    eps = {r.path: r.endpoint for r in router.routes}
+
+    async def call(path, params=None, seq=[0]):
+        seq[0] += 1
+        enc, mac = derive_rest_keys(session.token)
+        frame = seal_envelope(enc, mac, seq[0], json.dumps(params or {}).encode()).hex()
+        resp = await eps[path](SecureRequest(sid=sid, frame=frame))
+        _, raw = open_envelope(enc, mac, bytes.fromhex(resp.frame), 1 << 20)
+        return json.loads(raw)
+
+    return call
+
+
+async def test_request_approve_flow_from_the_lobby():
+    sm = await _db()
+    hub = _Hub()
+    bob = _chips(sm, hub, "bob")
+    yang = _chips(sm, hub, "yang")
+    rid = (await bob("/chips/request", {"amount": 200}))["id"]
+    assert (await bob("/chips/mine"))["pending"] == {"id": rid, "amount": 200}
+    assert {n for n, _ in hub.pushed} == {"bob", "yang"}  # 申请人 + 管理员
+    with pytest.raises(HTTPException) as e:
+        await bob("/chips/request", {"amount": 50})  # 一人一张
+    assert e.value.status_code == 409
+    listed = (await yang("/admin/requests"))["requests"]
+    assert [(r["nickname"], r["amount"]) for r in listed] == [("bob", 200)]
+    assert (await yang("/admin/resolve", {"id": rid, "approve": True}))["status"] == "approved"
+    g = hub.submitted[0]
+    assert isinstance(g, GrantChips) and (g.target, g.target_uid, g.amount, g.admin, g.request_id) == ("bob", 2, 200, "yang", rid)
+    with pytest.raises(HTTPException) as e:
+        await yang("/admin/resolve", {"id": rid, "approve": True})  # 处理过了:不会加第二次
+    assert e.value.status_code == 409 and len(hub.submitted) == 1
+    assert (await bob("/chips/mine"))["pending"] is None
+
+
+async def test_reject_and_cancel_do_not_grant():
+    sm = await _db()
+    hub = _Hub()
+    bob = _chips(sm, hub, "bob")
+    yang = _chips(sm, hub, "yang")
+    rid = (await bob("/chips/request", {"amount": 200}))["id"]
+    await yang("/admin/resolve", {"id": rid, "approve": False})
+    await bob("/chips/request", {"amount": 100})
+    await bob("/chips/cancel")
+    assert hub.submitted == [] and (await yang("/admin/requests"))["requests"] == []
+    outcomes = [m.outcome for _, m in hub.pushed if hasattr(m, "outcome")]
+    assert "rejected" in outcomes and "cancelled" in outcomes
+
+
+async def test_only_admin_can_list_or_resolve_and_amount_is_checked():
+    sm = await _db()
+    hub = _Hub()
+    bob = _chips(sm, hub, "bob")
+    for path, params in (("/admin/requests", {}), ("/admin/resolve", {"id": 1, "approve": True})):
+        with pytest.raises(HTTPException) as e:
+            await bob(path, params)
+        assert e.value.status_code == 403
+    for bad in (0, -1, 1_000_001, "200", True):
+        with pytest.raises(HTTPException) as e:
+            await bob("/chips/request", {"amount": bad})
+        assert e.value.status_code == 400

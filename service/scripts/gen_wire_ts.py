@@ -35,7 +35,6 @@ from app.wire.emoji import EMOJI_CATALOG, EmojiCode, EmojiMeta
 from app.wire.server import (
     FreeEntryVoteView,
     RitView,
-    ChipRequestView,
     NickAmount,
     PlayerView,
     SeatStack,
@@ -60,7 +59,7 @@ _ENUM_ORDER: list[type[enum.Enum]] = [
     RoomStatus,
     ErrorCode,
 ]
-_VALUE_OBJECT_ORDER: list[type] = [Card, PlayerView, ShowdownReveal, NickAmount, SeatStack, SeatView, FreeEntryVoteView, RitView, ChipRequestView]
+_VALUE_OBJECT_ORDER: list[type] = [Card, PlayerView, ShowdownReveal, NickAmount, SeatStack, SeatView, FreeEntryVoteView, RitView]
 
 _HEADER = """\
 // ⚠️ GENERATED — DO NOT EDIT BY HAND.

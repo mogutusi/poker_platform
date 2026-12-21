@@ -8,15 +8,16 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable
 
+from app import gameconfig
 from app.core.commands import Command, Disconnect
 from app.core.domain import World
 from app.core.errors import Err
-from app.core.events import Broadcast, ClearAction, Event, Personal, Persist, TurnChanged
+from app.core.events import Broadcast, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
 from app.core.records import ChipGrantWrite, HandRecordWrite
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.persist import WriteBuffer
 from app.shell.timer import Timer
-from app.wire.server import ErrorMessage, ServerMessage
+from app.wire.server import ErrorMessage, NextHandCountdown, ServerMessage
 
 log = logging.getLogger(__name__)
 
@@ -62,15 +63,35 @@ class Dispatcher:
                 # 手牌记录的 end_time 由 shell 在派发本 Persist 时盖墙钟(≈手结束时刻,非 flush 时刻;core 不读钟,见 db.md)。
                 if isinstance(p, HandRecordWrite) and p.end_time is None:
                     p = replace(p, end_time=self._now())
-                if isinstance(p, ChipGrantWrite) and not p.grant_key:
-                    # 加筹码账:盖幂等键 + 时间(0115)。落库失败整批重试时同一笔不会记两次。
-                    p = replace(p, grant_key=uuid.uuid4().hex, created_at=self._now())
+                if isinstance(p, ChipGrantWrite) and (not p.grant_key or p.created_at is None):
+                    # 加筹码账:盖幂等键(批准申请带 req:<id>,其余 uuid)+ 时间(0115/0117)。重试不会记两次。
+                    p = replace(p, grant_key=p.grant_key or uuid.uuid4().hex, created_at=p.created_at or self._now())
                 self.persist.put(p)
             case TurnChanged(room=r, acting_nick=n, hand_seq=hs, epoch=e, timeout_s=t):
                 # B 组:同步调 Timer。t=None → 行动倒计时(Timer 自取 ACTION_TIMEOUT);发两次表态窗口带自己的长度(0115)
                 self.timer.on_turn_changed(r, n, hs, e, t)
             case ClearAction(room=r):
                 self.timer.clear_action(r)
+            case NextHandTimer() as nh:
+                # 两手之间的倒计时(0117):排 / 加 / 撤 Timer,再把「还剩多少」连同谁点了下一手广播给全房
+                if not nh.active:
+                    self.timer.clear_next_hand(nh.room)
+                elif nh.set_seconds is not None:
+                    self.timer.set_next_hand(nh.room, nh.token, nh.set_seconds)
+                elif nh.add_seconds:
+                    self.timer.extend_next_hand(nh.room, nh.token, float(gameconfig.config.NEXT_HAND_EXTEND))
+                remaining = self.timer.next_hand_remaining(nh.room, nh.token) if nh.active else 0.0
+                self.dispatch(
+                    Broadcast(
+                        room=nh.room,
+                        msg=NextHandCountdown(
+                            active=nh.active,
+                            remaining_ms=int(remaining * 1000),
+                            votes=nh.votes,
+                            eligible=nh.eligible,
+                        ),
+                    )
+                )
 
     def send_error(self, cmd: Command, err: Err) -> None:
         # 业务失败:Err → ErrorMessage 回发**发起连接**(cmd.origin),不广播;系统命令(origin=None)只落日志。

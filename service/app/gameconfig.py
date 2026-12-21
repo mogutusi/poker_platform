@@ -38,6 +38,9 @@ class GameConfig(BaseSettings):
     # ── 管理员(0115)──
     # 能给别人加筹码的账号昵称,逗号分隔(如 "yang")。线下收钱、线上手动加码用;每一笔都记账(chipgrant 表)。
     ADMIN_NICKNAMES: str = ""
+    # 两手之间(0117):每手结束后倒计时多少秒自动开下一手(全员点「下一手」就立刻开);「+10 秒」每次加多少
+    NEXT_HAND_DELAY: int = Field(default=15, ge=0, le=120)
+    NEXT_HAND_EXTEND: int = Field(default=10, ge=1, le=120)
     # 只开一张桌(0116):非空时只能进这个房名,别的房名一律拒(TABLE_CLOSED)。留空 = 任意房名都能开(测试隔离用)。
     ONLY_ROOM: str = ""
 

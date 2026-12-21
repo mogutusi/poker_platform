@@ -4,11 +4,11 @@
 # case _ 是防御性兜底(未知/未来命令 → Err(INTERNAL),绝不 raise),对现有命令集不可达。
 
 from collections import deque
+from datetime import datetime
 
 from app.core.cards import Card, CardRank
 from app.core.commands import (
     BuyIn,
-    CancelChipRequest,
     Cleanup,
     Command,
     Connect,
@@ -16,12 +16,15 @@ from app.core.commands import (
     JoinRoom,
     LeaveRoom,
     OpenFreeEntryVote,
+    ExtendNextHand,
+    GrantChips,
+    NextHandDue,
+    NextHandVote,
     PlayerAction,
-    RequestChips,
-    ResolveChipRequest,
     RitVote,
     RoomChat,
     SetBuyIn,
+    SetAutoNext,
     SetSevenDeuce,
     SetSmallBlind,
     SetUserStatus,
@@ -32,7 +35,7 @@ from app.core.commands import (
     VoteFreeEntry,
 )
 from app.core.deck import BOARD_CARDS, best_hand, evaluate, shuffled_deck
-from app.core.domain import ChipRequest, EntryVote, Hand, LastHand, Player, Room, Seat, UserState, Work
+from app.core.domain import EntryVote, Hand, LastHand, NextHand, Player, Room, Seat, UserState, Work
 from app.core.enums import (
     HandStatus,
     PlayerActionType,
@@ -41,14 +44,11 @@ from app.core.enums import (
     UserStatus,
 )
 from app.core.errors import Err, ErrorCode
-from app.core.events import Broadcast, ClearAction, Event, Personal, Persist, TurnChanged
+from app.core.events import Broadcast, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
 from app.core.records import ChipGrantWrite, HandRecordWrite, ParticipantWrite, PointsWrite, ShownCardsWrite
 from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadcast/Personal 的 msg
     CardsShown,
     ChatMessage,
-    ChipRequestClosed,
-    ChipRequestOpened,
-    ChipRequestView,
     ChipsAdded,
     FreeEntryVoteClosed,
     FreeEntryVoteUpdated,
@@ -86,6 +86,8 @@ _SELF_STATUS_TARGETS = frozenset(
 
 ReduceResult = tuple[list[Event], Err | None]
 
+NEXT_HAND_EXTEND_SECONDS = 10  # 「+10 秒」每次加多少(0117;秒数对客户端只是展示,真正的到期时刻在 shell Timer)
+
 # 「发两次」表态窗口在 Timer 里的占位行动者名(0115):Timer 一房一表,窗口期没有真正的行动者,
 # 到点投回来的 Timeout 带着它,_timeout 据此认出是表态窗口到期。昵称不可能以 * 开头,不会撞名。
 RIT_TIMER_NICK = "*rit*"
@@ -94,6 +96,9 @@ RIT_TIMER_NICK = "*rit*"
 def reduce(work: Work, cmd: Command) -> ReduceResult:
     # 顶层:分发到 handler,再做「空房销毁」归一(动态房)。
     events, err = _dispatch(work, cmd)
+    if err is None and isinstance(cmd, _ROSTER_COMMANDS) and work.room is not None and work.room_name is not None:
+        # 谁能打变了(买入 / 加了筹码 / 坐出回来 / 走了 / 掉线):两手之间的倒计时跟着开 / 收 / 刷新(0117)
+        events = events + _refresh_next_hand(work, work.room)
     # 空房销毁(动态房:谁都可创建 / 空则消失,见 core.md 房间生命周期):任一成功命令后,若目标房已无成员,
     # 置 work.room=None → commit 销毁该房。集中一处守「已提交的房永不为空」不变量,覆盖 LeaveRoom/Cleanup/手尾驱逐
     # 所有清空路径;在全部 mutation 之后跑、不与 _evict 内部耦合。Disconnect(标 OFFLINE 留房)/ 起身(→WATCHING 留房)不清空 → 不销毁。
@@ -141,12 +146,16 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _rit_vote(work, cmd)
         case SetSevenDeuce():
             return _set_seven_deuce(work, cmd)
-        case RequestChips():
-            return _request_chips(work, cmd)
-        case CancelChipRequest():
-            return _cancel_chip_request(work, cmd)
-        case ResolveChipRequest():
-            return _resolve_chip_request(work, cmd)
+        case SetAutoNext():
+            return _set_auto_next(work, cmd)
+        case GrantChips():
+            return _grant(work, cmd)
+        case NextHandVote():
+            return _next_hand_vote(work, cmd.origin, cmd.started_at)
+        case ExtendNextHand():
+            return _extend_next_hand(work, cmd)
+        case NextHandDue():
+            return _next_hand_due(work, cmd)
         case ShowCards():
             return _show_cards(work, cmd)
         case _:
@@ -162,6 +171,9 @@ def _start_hand(work: Work, cmd: StartHand) -> ReduceResult:
         return [], Err(ErrorCode.NOT_IN_ROOM, "StartHand:发起人不在任何房间")
     if room.status is not RoomStatus.PENDING_START or room.hand is not None:
         return [], Err(ErrorCode.HAND_IN_PROGRESS, "已有手牌进行中")
+    if room.next_hand is not None:
+        # 两手之间在倒计时(0117):点 Start 就当是点了「下一手」,别人没点还得等(或等倒计时到)
+        return _next_hand_vote(work, cmd.origin, cmd.started_at)
 
     # 发起人须在其声明的座位、且 READY_TO_PLAY
     if not (0 <= cmd.seat < len(room.seats)):
@@ -820,6 +832,7 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
         events += _evict(work, room, nick)
     room.leaving = set()
     room.sitting_out_next = set()
+    events += _open_next_hand(work, room)
     events.append(ClearAction(room=work.room_name))
     return events
 
@@ -981,6 +994,8 @@ def _join_room(work: Work, cmd: JoinRoom) -> ReduceResult:
             chat_history=deque(maxlen=cmd.create.chat_history_size),  # 房聊环形历史随房生灭(0071)
             action_timeout=cmd.create.action_timeout,
             rit_timeout=cmd.create.rit_timeout,
+            next_hand_delay=cmd.create.next_hand_delay,
+            next_hand_default=cmd.create.next_hand_delay,
         )
         work.room = room  # 装入工作副本 → commit 插入 world.rooms(storage.md)
     # ROOM_FULL 暂不强制(v1:不限观战;座位可用性由 SitDown 的 SEAT_TAKEN 兜,见 lobby.md / changes/0022)
@@ -1022,7 +1037,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
             acting_position=None, players=(), your_hole_cards=None,
             free_entry_vote=_entry_vote_view(room),
             seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,
-            chip_requests=_chip_request_views(room),
+            auto_next=room.next_hand_delay > 0,
         )
     players = _player_views(hand)
     own = in_hand[for_nick].hole_cards if for_nick in in_hand else None
@@ -1035,7 +1050,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
         acting_position=hand.acting_position, players=players, your_hole_cards=own,
         free_entry_vote=_entry_vote_view(room),
         seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,
-        chip_requests=_chip_request_views(room),
+        auto_next=room.next_hand_delay > 0,
         rit=(
             RitView(
                 players=tuple(p.nickname for p in hand.players if p.nickname in hand.rit_pending),
@@ -1152,15 +1167,6 @@ def _evict(work: Work, room: Room, nick: str) -> list[Event]:
     # 入局 BB(违反 rules.md ①.9「退房再进躲盲被堵」),改名腾出的旧 nick 还会把免盲转给别人。
     # 与「投票进行中候选离场即失对象」(_finish_entry_vote)同一口径;起身(→WATCHING)人未离房,不没收。
     room.waive_entry_for.discard(nick)
-    # 走了就撤掉他的加筹码申请(0116):钱是线下给的,他回来再申请,免得批给一个已经不在的人
-    for req in [r for r in room.chip_requests.values() if r.nickname == nick]:
-        del room.chip_requests[req.id]
-        events.append(
-            Broadcast(
-                room=work.room_name,
-                msg=ChipRequestClosed(id=req.id, nickname=nick, amount=req.amount, outcome="cancelled", by=nick),
-            )
-        )
     room.users_in_room.pop(nick, None)
     del work.users[nick]  # 彻底离场回大厅;单房间约束 ⇒ 驱逐无歧义(user.md)
     left = UserLeft(nickname=nick, seat_position=seat_idx)
@@ -1394,7 +1400,11 @@ def _room_config_changed(room: Room, room_name: str | None) -> Broadcast:
     # 完整当前配置快照广播(big_blind 派生,非存储);客户端单条即对齐,含观战者(按 users_in_room 派发)。
     big_blind = blinds.BIG_BLIND_MULTIPLE * room.small_blind
     msg = RoomConfigChanged(
-        small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, seven_deuce=room.seven_deuce
+        small_blind=room.small_blind,
+        big_blind=big_blind,
+        buy_in=room.buy_in,
+        seven_deuce=room.seven_deuce,
+        auto_next=room.next_hand_delay > 0,
     )
     return Broadcast(room=room_name, msg=msg)
 
@@ -1436,76 +1446,46 @@ def _set_seven_deuce(work: Work, cmd: SetSevenDeuce) -> ReduceResult:
     return [_room_config_changed(room, work.room_name)], None
 
 
-def _chip_request_views(room: Room) -> tuple[ChipRequestView, ...]:
-    return tuple(ChipRequestView(id=r.id, nickname=r.nickname, amount=r.amount) for r in room.chip_requests.values())
-
-
-def _request_chips(work: Work, cmd: RequestChips) -> ReduceResult:
-    # 玩家申请加筹码(0116):开一张待批申请,广播给全房(管理员据此批,本人看到「等待批准」)。一人同时一张。
+def _set_auto_next(work: Work, cmd: SetAutoNext) -> ReduceResult:
+    # 「自动开下一手」开关(0117):同盲注,任何在房成员可改、局中不能改。关掉时正在倒计时的也收起。
     room = work.room
-    nick = cmd.origin
-    if room is None or nick is None or nick not in room.users_in_room:
-        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
-    if cmd.amount <= 0:
-        return [], Err(ErrorCode.INVALID_AMOUNT, f"申请额须为正数(amount={cmd.amount})")
-    if any(r.nickname == nick for r in room.chip_requests.values()):
-        return [], Err(ErrorCode.CHIP_REQUEST_PENDING, f"{nick} 已经有一张待批的申请")
-    req = ChipRequest(id=room.next_chip_request, nickname=nick, amount=cmd.amount)
-    room.next_chip_request += 1
-    room.chip_requests[req.id] = req
-    return [Broadcast(room=work.room_name, msg=ChipRequestOpened(id=req.id, nickname=nick, amount=req.amount))], None
+    err = _room_config_guards(room, cmd.origin)
+    if err is not None:
+        return [], err
+    assert room is not None
+    room.next_hand_delay = (room.next_hand_default or 15) if cmd.enabled else 0
+    events: list[Event] = [_room_config_changed(room, work.room_name)]
+    if not cmd.enabled and room.next_hand is not None:
+        events.append(_next_hand_event(work, room, active=False))
+        room.next_hand = None
+    return events, None
 
 
-def _cancel_chip_request(work: Work, cmd: CancelChipRequest) -> ReduceResult:
+def _grant(work: Work, cmd: GrantChips) -> ReduceResult:
+    # 管理员批准了加筹码申请(0117,shell 投的系统命令)。人在桌上(world 里)→ 按 _grant_chips 加;
+    # 不在(大厅 / 离线)→ 直接给账户加(落库时 points += amount,和记账同一个事务,幂等键 req:<id>)。
+    key = f"req:{cmd.request_id}"
     room = work.room
-    nick = cmd.origin
-    if room is None or nick is None or nick not in room.users_in_room:
-        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
-    mine = [r for r in room.chip_requests.values() if r.nickname == nick]
-    if not mine:
-        return [], Err(ErrorCode.NO_SUCH_REQUEST, f"{nick} 没有待批的申请")
-    events: list[Event] = []
-    for req in mine:
-        del room.chip_requests[req.id]
-        events.append(
-            Broadcast(
-                room=work.room_name,
-                msg=ChipRequestClosed(id=req.id, nickname=nick, amount=req.amount, outcome="cancelled", by=nick),
+    if cmd.target in work.users and room is not None and cmd.target in room.users_in_room:
+        return _grant_chips(work, room, cmd.admin, cmd.admin_uid, cmd.target, cmd.amount, key), None
+    return [
+        Persist(
+            payload=ChipGrantWrite(
+                admin_uid=cmd.admin_uid,
+                target_uid=cmd.target_uid,
+                amount=cmd.amount,
+                room="",
+                applied="account",
+                grant_key=key,
+                credit=True,
             )
         )
-    return events, None
+    ], None
 
 
-def _resolve_chip_request(work: Work, cmd: ResolveChipRequest) -> ReduceResult:
-    # 管理员批 / 拒(0116;身份在 shell 校验)。批准 = 按 _grant_chips 的规则加上并记账;拒绝只关掉申请。
-    room = work.room
-    admin = cmd.origin
-    if room is None or admin is None or admin not in room.users_in_room or admin not in work.users:
-        return [], Err(ErrorCode.NOT_IN_ROOM, f"{admin} 不在房间里")
-    req = room.chip_requests.get(cmd.request_id)
-    if req is None:
-        return [], Err(ErrorCode.NO_SUCH_REQUEST, f"没有这张申请(id={cmd.request_id}),可能已经处理过了")
-    if req.nickname not in room.users_in_room or req.nickname not in work.users:
-        return [], Err(ErrorCode.NO_SUCH_PLAYER, f"{req.nickname} 不在这个房间")
-    del room.chip_requests[req.id]
-    events: list[Event] = [
-        Broadcast(
-            room=work.room_name,
-            msg=ChipRequestClosed(
-                id=req.id,
-                nickname=req.nickname,
-                amount=req.amount,
-                outcome="approved" if cmd.approve else "rejected",
-                by=admin,
-            ),
-        )
-    ]
-    if cmd.approve:
-        events += _grant_chips(work, room, admin, req.nickname, req.amount)
-    return events, None
-
-
-def _grant_chips(work: Work, room: Room, admin: str, target: str, amount: int) -> list[Event]:
+def _grant_chips(
+    work: Work, room: Room, admin: str, admin_uid: int, target: str, amount: int, grant_key: str
+) -> list[Event]:
     # 把批准的筹码加上(0115 的规则,0116 起只由批准申请触发):
     #   坐着、不在本手里 → 直接加到桌上筹码;坐着、在本手里 → 记下,手尾并进座位(局中不能改筹码);
     #   没坐下 → 加到账户积分(落库)。每一笔都落一条 ChipGrantWrite 记账,并广播给全房。
@@ -1536,11 +1516,12 @@ def _grant_chips(work: Work, room: Room, admin: str, target: str, amount: int) -
     events.append(
         Persist(
             payload=ChipGrantWrite(
-                admin_uid=work.users[admin].uid,
+                admin_uid=admin_uid,
                 target_uid=work.users[target].uid,
                 amount=amount,
                 room=work.room_name,
                 applied=applied,
+                grant_key=grant_key,
             )
         )
     )
@@ -1560,12 +1541,35 @@ def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
     nick = cmd.origin
     if room is None or nick is None or nick not in room.users_in_room:
         return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
-    last = room.last_hand
-    if room.hand is not None or last is None or nick not in last.holes:
-        return [], Err(ErrorCode.NOTHING_TO_SHOW, f"{nick} 现在没有可亮的牌")
     picked = set(cmd.cards)
     if not picked or not picked <= {0, 1}:
         return [], Err(ErrorCode.NOTHING_TO_SHOW, f"亮哪张?只能是 0(左)/ 1(右),收到 {cmd.cards}")
+    hand = room.hand
+    if hand is not None:
+        # 手牌进行中(0117):只剩两个人(单挑)时,还在局的人可以亮一张或两张给对面看(诈唬 / 示弱)。
+        # 亮了就算亮了:结算后照样留在桌上、记进手牌历史。
+        live = [p for p in hand.players if p.status is not PlayerStatus.FOLDED]
+        me = next((p for p in live if p.nickname == nick), None)
+        if me is None or len(live) != 2 or me.hole_cards is None:
+            return [], Err(ErrorCode.NOTHING_TO_SHOW, "手牌进行中只有单挑时,还在局的人才能亮牌")
+        mine = hand.shown.setdefault(nick, set())
+        if picked <= mine:
+            return [], None
+        mine |= picked
+        return [
+            Broadcast(
+                room=work.room_name,
+                msg=CardsShown(
+                    nickname=nick,
+                    seat_position=me.seat_position,
+                    left=me.hole_cards[0] if 0 in mine else None,
+                    right=me.hole_cards[1] if 1 in mine else None,
+                ),
+            )
+        ], None
+    last = room.last_hand
+    if last is None or nick not in last.holes:
+        return [], Err(ErrorCode.NOTHING_TO_SHOW, f"{nick} 现在没有可亮的牌")
     already = last.shown.setdefault(nick, set())
     if picked <= already:
         return [], None  # 已经亮过了:幂等
@@ -1583,6 +1587,131 @@ def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
         ),
         Persist(payload=ShownCardsWrite(record_key=last.record_key, uid=last.uids[nick], cards=_shown_str(hole, already))),
     ], None
+
+
+# ── 两手之间的倒计时(0117)──
+def _next_eligible(room: Room) -> list[str]:
+    # 下一手该打的人:坐着、有筹码、没坐出 / 没掉线(SITTING_IN 或已准备)。按座位号排。
+    out: list[str] = []
+    for s in room.seats:
+        if s is None or s.points <= 0:
+            continue
+        if room.users_in_room.get(s.nickname) in (UserStatus.SITTING_IN, UserStatus.READY_TO_PLAY):
+            out.append(s.nickname)
+    return out
+
+
+def _next_hand_event(work: Work, room: Room, **kw: object) -> NextHandTimer:
+    assert work.room_name is not None and room.next_hand is not None
+    return NextHandTimer(
+        room=work.room_name,
+        token=room.next_hand.token,
+        votes=tuple(n for n in _next_eligible(room) if n in room.next_hand.votes),
+        eligible=tuple(_next_eligible(room)),
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+_ROSTER_COMMANDS = (BuyIn, GrantChips, SetUserStatus, LeaveRoom, Cleanup, Disconnect, SitDown)
+
+
+def _refresh_next_hand(work: Work, room: Room) -> list[Event]:
+    # 两手之间「谁能打」变了(0117):
+    #   在倒计时、能打的不够两个了 → 收起(各自 Ready + Start);
+    #   在倒计时、名单变了 → 广播新名单(剩余时间不变);全员都点过「下一手」→ 不等了(交给下一次点或到点)
+    #   没在倒计时、打过至少一手、现在够两个人(比如筹码刚批下来)→ 开一轮倒计时
+    if room.hand is not None or room.next_hand_delay <= 0:
+        return []
+    eligible = _next_eligible(room)
+    if room.next_hand is not None:
+        if len(eligible) < 2:
+            ev = _next_hand_event(work, room, active=False)
+            room.next_hand = None
+            return [ev]
+        return [_next_hand_event(work, room)]
+    if room.hand_seq > 0 and len(eligible) >= 2:
+        return _open_next_hand(work, room)
+    return []
+
+
+def _open_next_hand(work: Work, room: Room) -> list[Event]:
+    # 一手结束:够两个人能打就开始倒计时(房间配置 next_hand_delay 秒;0 = 不自动,旧行为:各自 Ready + Start)。
+    if room.next_hand_delay <= 0 or len(_next_eligible(room)) < 2:
+        room.next_hand = None
+        return []
+    room.next_hand_token += 1
+    room.next_hand = NextHand(token=room.next_hand_token)
+    return [_next_hand_event(work, room, set_seconds=float(room.next_hand_delay))]
+
+
+def _next_hand_vote(work: Work, nick: str | None, started_at: datetime) -> ReduceResult:
+    room = work.room
+    if room is None or nick is None or nick not in room.users_in_room:
+        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
+    if room.next_hand is None or room.hand is not None:
+        return [], Err(ErrorCode.NO_HAND, "现在没有在等下一手")
+    eligible = _next_eligible(room)
+    if nick not in eligible:
+        return [], Err(ErrorCode.NOT_READY, f"{nick} 这一手不打(没坐下 / 没筹码 / 坐出了)")
+    room.next_hand.votes.add(nick)
+    if set(eligible) <= room.next_hand.votes:
+        return _auto_start(work, room, started_at), None  # 全员到齐:不等了
+    return [_next_hand_event(work, room)], None
+
+
+def _extend_next_hand(work: Work, cmd: ExtendNextHand) -> ReduceResult:
+    room = work.room
+    nick = cmd.origin
+    if room is None or nick is None or nick not in room.users_in_room:
+        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
+    if room.next_hand is None or room.hand is not None:
+        return [], Err(ErrorCode.NO_HAND, "现在没有在等下一手")
+    if _seat_of(room, nick) is None:
+        return [], Err(ErrorCode.NOT_YOUR_SEAT, f"{nick} 没坐下,不能加时")
+    return [_next_hand_event(work, room, add_seconds=float(NEXT_HAND_EXTEND_SECONDS))], None
+
+
+def _next_hand_due(work: Work, cmd: NextHandDue) -> ReduceResult:
+    room = work.room
+    if room is None or work.room_name != cmd.room or room.next_hand is None or room.next_hand.token != cmd.token:
+        return [], None  # 过期(已开局 / 又开了新一轮倒计时)→ 忽略
+    if room.hand is not None:
+        room.next_hand = None
+        return [], None
+    return _auto_start(work, room, cmd.started_at), None
+
+
+def _auto_start(work: Work, room: Room, started_at: datetime) -> list[Event]:
+    # 该打的人自动准备,开下一手。人不够了就收起倒计时,回到各自 Ready + Start。
+    eligible = _next_eligible(room)
+    token_event = _next_hand_event(work, room, active=False)
+    room.next_hand = None
+    if len(eligible) < 2:
+        return [token_event]
+    events: list[Event] = []
+    for nick in eligible:
+        if room.users_in_room.get(nick) is UserStatus.SITTING_IN:
+            room.users_in_room[nick] = UserStatus.READY_TO_PLAY
+            seat_idx = _seat_of(room, nick)
+            seat = room.seats[seat_idx] if seat_idx is not None else None
+            events.append(
+                Broadcast(
+                    room=work.room_name,
+                    msg=UserStatusChanged(
+                        nickname=nick,
+                        status=UserStatus.READY_TO_PLAY,
+                        seat_position=seat_idx,
+                        new_here=seat.new_here if seat is not None else False,
+                    ),
+                )
+            )
+    starter = eligible[0]
+    seat_idx = _seat_of(room, starter)
+    assert seat_idx is not None
+    started, err = _start_hand(work, StartHand(origin=starter, seat=seat_idx, started_at=started_at))
+    if err is not None:
+        return events + [token_event]  # 开不了(比如人数够但都在等大盲):收起倒计时,大家手动开
+    return events + started
 
 
 def _set_user_status(work: Work, cmd: SetUserStatus) -> ReduceResult:

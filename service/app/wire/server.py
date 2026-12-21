@@ -201,15 +201,8 @@ class SevenDeuceBounty(ServerMessage):
     total: int
 
 
-class ChipRequestView(_Frozen):
-    # 一张待批的加筹码申请(0116)。
-    id: int
-    nickname: str
-    amount: int
-
-
 class ChipRequestOpened(ServerMessage):
-    # 有人申请加筹码(0116)。管理员据此批 / 拒;申请人据此看到「等待批准」。
+    # 有人申请加筹码(0116;0117 起申请记在库里,大厅也能申请)。私发给在线的管理员和申请人本人。
     type: Literal["chip_request_opened"] = "chip_request_opened"
     id: int
     nickname: str
@@ -224,6 +217,16 @@ class ChipRequestClosed(ServerMessage):
     amount: int
     outcome: Literal["approved", "rejected", "cancelled"]
     by: str = ""  # 谁处理的(管理员 / 本人)
+
+
+class NextHandCountdown(ServerMessage):
+    # 两手之间的倒计时(0117)。remaining_ms 是服务器发出这条时还剩多少(客户端按本地时钟往下数,不怕两边钟不准)。
+    # active=False = 倒计时取消了(人不够)。votes 里的人点了「下一手」;eligible 全点了就立刻开。
+    type: Literal["next_hand_countdown"] = "next_hand_countdown"
+    active: bool = True
+    remaining_ms: int = 0
+    votes: tuple[str, ...] = ()
+    eligible: tuple[str, ...] = ()
 
 
 class CardsShown(ServerMessage):
@@ -254,6 +257,7 @@ class RoomConfigChanged(ServerMessage):
     big_blind: int  # 当前大盲额(= 2×小盲,派生非存储)
     buy_in: int  # 当前房间默认买入额
     seven_deuce: bool = False  # 7-2 奖励开着没(0115)
+    auto_next: bool = True  # 两手之间倒计时自动开下一手开着没(0117)
 
 
 class StateSnapshot(ServerMessage):
@@ -279,9 +283,9 @@ class StateSnapshot(ServerMessage):
     your_hole_cards: tuple[Card, Card] | None  # 收件人自己的底牌(仅其在手时);他人底牌结构性缺位
     free_entry_vote: FreeEntryVoteView | None  # 进行中的免盲投票公开态;没有投票为 None(BUG-9:重连不重发投票事件)
     seven_deuce: bool = False  # 7-2 奖励开着没(0115)
+    auto_next: bool = True  # 两手之间倒计时自动开下一手开着没(0117)
     action_timeout: int = 45  # 行动倒计时秒数(客户端画时钟)
     rit: RitView | None = None  # 进行中的「发两次」征求(0115);没在问为 None
-    chip_requests: tuple[ChipRequestView, ...] = ()  # 待批的加筹码申请(0116)
 
 
 class ChatMessage(ServerMessage):
@@ -371,5 +375,6 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     ChipRequestOpened,
     ChipRequestClosed,
     CardsShown,
+    NextHandCountdown,
     ErrorMessage,
 )

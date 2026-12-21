@@ -9,7 +9,9 @@ from app.core.commands import (
     Command,
     Connect,
     Disconnect,
+    GrantChips,
     JoinRoom,
+    NextHandDue,
     Timeout,
 )
 from app.core.domain import Work, World
@@ -24,6 +26,12 @@ def _target_room(world: World, cmd: Command) -> str | None:
     # 其余 wire 命令看 origin。nick 不在 world.users(纯大厅)→ 无房。
     if isinstance(cmd, JoinRoom):
         return cmd.room
+    if isinstance(cmd, NextHandDue):
+        return cmd.room  # 两手之间的倒计时(0117):按排队时的房名路由
+    if isinstance(cmd, GrantChips):
+        # 批准加筹码(0117):人在哪个房就进哪个房;不在任何房(大厅 / 离线)→ 无房,reduce 直接记账加账户
+        target = world.users.get(cmd.target)
+        return target.room if target is not None else None
     if isinstance(cmd, Timeout) and cmd.nick == RIT_TIMER_NICK:
         # 「发两次」表态窗口的计时器(0115)不属于任何玩家:按它排队时记下的房名路由(reduce 里再校验 seq/epoch)。
         return cmd.room

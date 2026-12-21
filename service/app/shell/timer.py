@@ -8,7 +8,9 @@ import time
 from dataclasses import dataclass
 
 from app import gameconfig
-from app.core.commands import Cleanup, Command, Timeout
+from datetime import datetime, timezone
+
+from app.core.commands import Cleanup, Command, NextHandDue, Timeout
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +32,23 @@ class Timer:
         self._inbox = inbox
         self._action: dict[str, _ActionDeadline] = {}  # room → 当前行动倒计时(每房至多一人行动)
         self._liveness: dict[str, float] = {}  # nick → **断线占座窗口**到期时刻(条目只在离线期存在,0070)
+        self._next: dict[str, tuple[int, float]] = {}  # room → (倒计时 token, 到期时刻):两手之间(0117)
+
+    # ── 两手之间的倒计时(0117)──
+    def set_next_hand(self, room: str, token: int, seconds: float) -> None:
+        self._next[room] = (token, now() + seconds)
+
+    def extend_next_hand(self, room: str, token: int, seconds: float) -> None:
+        cur = self._next.get(room)
+        if cur is not None and cur[0] == token:
+            self._next[room] = (token, cur[1] + seconds)
+
+    def clear_next_hand(self, room: str) -> None:
+        self._next.pop(room, None)
+
+    def next_hand_remaining(self, room: str, token: int) -> float:
+        cur = self._next.get(room)
+        return max(0.0, cur[1] - now()) if cur is not None and cur[0] == token else 0.0
 
     # ── 游戏层:GameLoop.dispatch 调(reduce 产 TurnChanged / ClearAction)──
     def on_turn_changed(
@@ -66,6 +85,11 @@ class Timer:
                 # 它只用来挡「人已换房」的陈旧命令(见 timer.md 过期防护 / changes/0090)。
                 self._fire(Timeout(origin=None, nick=d.nick, room=room, hand_seq=d.hand_seq, epoch=d.epoch))
                 del self._action[room]
+        for room, (token, fire_at) in list(self._next.items()):
+            if t >= fire_at:
+                # 开局时间是墙钟(记进手牌记录),只有 shell 能盖
+                self._fire(NextHandDue(origin=None, room=room, token=token, started_at=datetime.now(timezone.utc)))
+                del self._next[room]
         for nick, fire_at in list(self._liveness.items()):
             if t >= fire_at:
                 self._fire(Cleanup(origin=None, nick=nick))  # 不带 room,reduce 解析

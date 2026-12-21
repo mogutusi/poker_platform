@@ -82,6 +82,18 @@ class HandShown(SQLModel, table=True):
     cards: str = Field(max_length=4)
 
 
+class ChipRequest(SQLModel, table=True):
+    # 玩家的加筹码申请(0117):在别处付了钱就开一张,管理员确认收款后批准 / 拒绝。大厅和牌桌上都能申请。
+    # 记在库里:重启不丢。状态 pending → approved / rejected / cancelled(只从 pending 走一次)。
+    id: Optional[int] = Field(default=None, primary_key=True)
+    uid: int = Field(foreign_key="user.id", index=True)
+    amount: int
+    status: str = Field(default="pending", max_length=16, index=True)
+    created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    resolved_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
+    resolved_by: Optional[int] = Field(default=None, foreign_key="user.id")
+
+
 class ChipGrant(SQLModel, table=True):
     # 管理员加筹码的账(0115,事件写,追加)。线下收钱、线上加码:每一笔谁加给谁、多少、什么时候、加到哪,都在这里。
     # 单独成表:启动时 create_all 自动建出(同 0110),老库不用先跑迁移。

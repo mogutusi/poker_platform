@@ -77,12 +77,6 @@ export interface RitView {
   timeout_s: number;
 }
 
-export interface ChipRequestView {
-  id: number;
-  nickname: string;
-  amount: number;
-}
-
 // ── server → client messages ──
 
 export interface HandStarted {
@@ -173,6 +167,7 @@ export interface RoomConfigChanged {
   big_blind: number;
   buy_in: number;
   seven_deuce?: boolean;
+  auto_next?: boolean;
 }
 
 export interface StateSnapshot {
@@ -196,9 +191,9 @@ export interface StateSnapshot {
   your_hole_cards: [Card, Card] | null;
   free_entry_vote: FreeEntryVoteView | null;
   seven_deuce?: boolean;
+  auto_next?: boolean;
   action_timeout?: number;
   rit?: RitView | null;
-  chip_requests?: ChipRequestView[];
 }
 
 export interface ChatMessage {
@@ -305,6 +300,14 @@ export interface CardsShown {
   right?: Card | null;
 }
 
+export interface NextHandCountdown {
+  type: "next_hand_countdown";
+  active?: boolean;
+  remaining_ms?: number;
+  votes?: string[];
+  eligible?: string[];
+}
+
 export interface ErrorMessage {
   type: "error";
   code: ErrorCode;
@@ -402,19 +405,17 @@ export interface SetSevenDeuce {
   enabled: boolean;
 }
 
-export interface RequestChips {
-  type: "request_chips";
-  amount: number;
+export interface SetAutoNext {
+  type: "set_auto_next";
+  enabled: boolean;
 }
 
-export interface CancelChipRequest {
-  type: "cancel_chip_request";
+export interface NextHandVote {
+  type: "next_hand_vote";
 }
 
-export interface ResolveChipRequest {
-  type: "resolve_chip_request";
-  request_id: number;
-  approve: boolean;
+export interface ExtendNextHand {
+  type: "extend_next_hand";
 }
 
 export interface ShowCards {
@@ -452,6 +453,7 @@ export type ServerMessage =
   | ChipRequestOpened
   | ChipRequestClosed
   | CardsShown
+  | NextHandCountdown
   | ErrorMessage;
 
 export type ClientMessage =
@@ -472,9 +474,9 @@ export type ClientMessage =
   | DMMarkRead
   | RitVote
   | SetSevenDeuce
-  | RequestChips
-  | CancelChipRequest
-  | ResolveChipRequest
+  | SetAutoNext
+  | NextHandVote
+  | ExtendNextHand
   | ShowCards;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──

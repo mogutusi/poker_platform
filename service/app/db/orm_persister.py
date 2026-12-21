@@ -117,6 +117,12 @@ class OrmPersister:
         exists = await session.scalar(select(ChipGrant.id).where(ChipGrant.grant_key == payload.grant_key))
         if exists is not None:
             return
+        if payload.credit:
+            # 人不在桌上(0117):账户积分在库里,和记账同一个事务加上去;上面的幂等检查保证同一张申请只加一次
+            user = await session.get(User, payload.target_uid)
+            if user is None:
+                raise ValueError(f"ChipGrantWrite credit: no user {payload.target_uid}")
+            user.points += payload.amount
         session.add(
             ChipGrant(
                 grant_key=payload.grant_key,

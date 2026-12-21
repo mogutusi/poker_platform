@@ -34,6 +34,19 @@ class TurnChanged(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class NextHandTimer(Event):
+    # 两手之间的倒计时(0117):shell 的 Timer 据它排「到点开下一手」,dispatch 再把剩余时间连同谁点了
+    # 「下一手」广播给全房(剩余时间只有 shell 知道,core 不读钟)。
+    room: str
+    token: int
+    set_seconds: float | None = None  # 新开一轮倒计时:多少秒
+    add_seconds: float = 0  # 「+10 秒」:在原到期时刻上加
+    active: bool = True  # False = 倒计时作废(人不够了),通知客户端收起
+    votes: tuple[str, ...] = ()
+    eligible: tuple[str, ...] = ()  # 这一手该打的人(全点了就立刻开)
+
+
+@dataclass(frozen=True, slots=True)
 class ClearAction(Event):
     room: str  # 停该房行动倒计时(手结束)
 

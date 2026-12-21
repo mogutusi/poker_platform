@@ -63,3 +63,5 @@ class ChipGrantWrite(PersistPayload):
     applied: str  # "seat"(直接加到桌上筹码)/ "after_hand"(人在手里,手尾加)/ "account"(没坐下,加到账户积分)
     grant_key: str = ""  # 幂等键:shell 在派发时盖(uuid4),落库重试不重记;core 留空(不造随机数)
     created_at: datetime | None = None  # 墙钟:shell 派发时盖(core 不读钟)
+    # 人不在桌上(大厅 / 离线,0117):账户积分在库里,落这笔账的同一事务里 points += amount(幂等键防重复加)
+    credit: bool = False

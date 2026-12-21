@@ -164,9 +164,9 @@ def test_client_registry_covered_by_to_command():
         C.DMMarkRead: C.DMMarkRead(peer_nick="bob", read_through=_NOW),
         C.RitVote: C.RitVote(agree=True),
         C.SetSevenDeuce: C.SetSevenDeuce(enabled=True),
-        C.RequestChips: C.RequestChips(amount=200),
-        C.CancelChipRequest: C.CancelChipRequest(),
-        C.ResolveChipRequest: C.ResolveChipRequest(request_id=1, approve=True),
+        C.NextHandVote: C.NextHandVote(),
+        C.SetAutoNext: C.SetAutoNext(enabled=False),
+        C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),
     }
     assert set(samples) == set(C.CLIENT_MESSAGES)  # 防新增报文漏测
