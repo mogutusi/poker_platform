@@ -22,6 +22,28 @@ test('lobby has one table and a single enter button', async ({ page }) => {
   await expect(page.getByTestId('enter-room')).toHaveText('进入牌桌')
 })
 
+test('request chips from the lobby, admin approves from the lobby', async ({ browser }) => {
+  const a = await (await browser.newContext()).newPage()
+  const d = await (await browser.newContext()).newPage()
+  await login(a, 'alice') // 管理员
+  await login(d, 'frank') // 别的用例不让 frank 坐下:申请批下来一定进账户
+  const points = async () => Number((await d.locator('.num.font-condensed.text-3xl').first().innerText()).replace(/,/g, ''))
+  await expect.poll(points, { timeout: 10_000 }).toBeGreaterThan(0) // 积分卡加载完
+  const before = await points()
+  await d.getByTestId('request-chips').click()
+  await d.locator('input[aria-label="申请数额"]').fill('321')
+  await d.locator('input[aria-label="申请数额"]').press('Enter')
+  await expect(d.getByTestId('my-chip-request')).toBeVisible({ timeout: 10_000 })
+  const row = a.locator('[data-chip-request="frank"]')
+  await expect(row).toBeVisible({ timeout: 25_000 }) // 推送或 20 秒补拉
+  await a.screenshot({ path: 'test-results/lobby-admin.png' })
+  await row.getByRole('button', { name: '批准' }).click()
+  await expect(d.getByTestId('my-request-result')).toContainText('已批准', { timeout: 10_000 })
+  await expect.poll(points, { timeout: 10_000 }).toBe(before + 321) // 不在桌上:进账户
+  await a.getByTestId('chip-ledger-open').click()
+  await expect(a.locator('[data-ledger-row="frank:321"]').first()).toBeVisible({ timeout: 10_000 })
+})
+
 test('run twice, chip requests, show one card', async ({ browser }) => {
   test.setTimeout(120_000)
   const room = `rit-${Date.now().toString(36)}`
@@ -57,17 +79,59 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   for (const p of [a, b]) await expect(p.getByTestId('second-board')).toBeVisible({ timeout: 15_000 })
   await a.waitForTimeout(6000)
   await a.screenshot({ path: 'test-results/rit-two-boards.png' })
+  // 牌型是中文(A高 / 一对9 / 十高顺子 …)
+  await expect(a.locator('[data-hand-name]').first()).toHaveText(/高|一对|两对|三条|顺子|同花|葫芦|四条/)
   // 全下:两家的牌都自动翻开,没有「亮牌」可选
   for (const p of [a, b]) await expect(p.getByTestId('show-cards-bar')).toHaveCount(0)
 
-  // ── 加筹码申请:没钱的先申请,alice(管理员)批准;bob 再申请一次被拒 ──
+  // ── 没钱的先申请,alice(管理员)批准:筹码上桌,够两个人了倒计时自动开始 ──
   for (const [p, nick, seat] of [[a, 'alice', 1], [b, 'bob', 2]] as const) {
     if ((await seatPoints(p, seat)) === 0) {
       await requestAndApprove(p, a, nick, 100, true)
       await expect.poll(() => seatPoints(a, seat), { timeout: 10_000 }).toBe(100)
     }
   }
-  // 不管输赢,bob 再申请 50,批准 → 桌上 +50
+
+  // ── 两手之间:服务器倒计时;+10 秒;两人都点「下一手」立刻开 ──
+  await expect(a.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
+  const leftBefore = Number(await a.locator('[data-next-hand-left]').getAttribute('data-next-hand-left'))
+  await b.getByTestId('next-hand-extend').click()
+  await expect
+    .poll(async () => Number(await a.locator('[data-next-hand-left]').getAttribute('data-next-hand-left')), { timeout: 5_000 })
+    .toBeGreaterThan(leftBefore)
+  await a.screenshot({ path: 'test-results/next-hand.png' })
+  await a.getByTestId('next-hand-vote').click()
+  await expect(a.getByTestId('next-hand-vote')).toContainText('1/2', { timeout: 5_000 })
+  await b.getByTestId('next-hand-vote').click()
+  await expect(a.locator('text=/In game/i')).toBeVisible({ timeout: 10_000 })
+
+  // ── 第二手:单挑中途亮一张;先说话的弃牌,赢家再亮另一张 ──
+  const firstActor = await whoActs([a, b])
+  const other = firstActor === a ? b : a
+  const otherSeat = other === a ? 1 : 2
+  await other.locator('[data-testid="show-cards-midhand"] [data-show-card="1"]').click()
+  await expect(firstActor!.locator(`[data-seat="${otherSeat}"]`).locator(FACE_UP_CARD)).toHaveCount(1, { timeout: 10_000 })
+  await firstActor!.screenshot({ path: 'test-results/midhand-show.png' })
+  const folder = firstActor!
+  await folder.getByRole('button', { name: /^Fold$/ }).click()
+  const winner = other
+  const winnerSeat = otherSeat
+  await expect(winner.getByTestId('show-cards-bar')).toBeVisible({ timeout: 10_000 })
+  await expect(folder.getByTestId('show-cards-bar')).toBeVisible() // 弃了牌的也可以亮
+  await expect(winner.locator('[data-testid="show-cards-bar"] [data-show-card="1"]')).toHaveCount(0) // 右边中途亮过了
+  await winner.locator('[data-show-card="0"]').click()
+  const seatOnOther = folder.locator(`[data-seat="${winnerSeat}"]`)
+  await expect(seatOnOther.locator(FACE_UP_CARD)).toHaveCount(2, { timeout: 10_000 })
+  await expect(winner.getByTestId('show-cards-bar')).toHaveCount(0) // 两张都亮了
+  await folder.screenshot({ path: 'test-results/show-after-fold.png' })
+
+  // ── 暂离:bob 坐出 → 只剩 alice 能打,倒计时收起,不会自己开下一手 ──
+  await expect(a.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
+  await b.getByTestId('sit-out-toggle').click()
+  await expect(a.getByTestId('next-hand-bar')).toHaveCount(0, { timeout: 10_000 })
+  await expect(b.getByTestId('sit-out-toggle')).toHaveText('回来')
+
+  // ── 加筹码申请:bob 申请 50 批准 → 桌上 +50;再申请一次被拒 ──
   const bobBefore = await seatPoints(a, 2)
   await requestAndApprove(b, a, 'bob', 50, true)
   await expect.poll(() => seatPoints(a, 2), { timeout: 10_000 }).toBe(bobBefore + 50)
@@ -79,28 +143,9 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await a.locator('[data-chip-request="bob"]').getByRole('button', { name: '拒绝' }).click()
   await expect(b.getByTestId('my-request-result')).toContainText('被拒绝', { timeout: 10_000 })
   expect(await seatPoints(b, 2)).toBe(before)
-  // 非管理员看不到批准面板,也没有账本
   await expect(b.getByTestId('chip-ledger-open')).toHaveCount(0)
   await a.getByTestId('chip-ledger-open').click()
   await expect(a.locator('[data-ledger-row]').first()).toBeVisible({ timeout: 10_000 })
-  await a.getByRole('button', { name: '关闭账本' }).click()
-
-  // ── 第二手:先说话的弃牌,赢家只亮一张 ──
-  for (const p of [a, b]) await p.getByRole('button', { name: /^Ready$/ }).click()
-  await a.getByRole('button', { name: /Start Game/i }).click()
-  await expect(a.locator('text=/In game/i')).toBeVisible({ timeout: 10_000 })
-  const folder = await whoActs([a, b])
-  await folder!.getByRole('button', { name: /^Fold$/ }).click()
-  const winner = folder === a ? b : a
-  const winnerSeat = winner === a ? 1 : 2
-  await expect(winner.getByTestId('show-cards-bar')).toBeVisible({ timeout: 10_000 })
-  await expect(folder!.getByTestId('show-cards-bar')).toBeVisible() // 弃了牌的也可以亮
-  await winner.locator('[data-show-card="0"]').click()
-  const seatOnOther = folder!.locator(`[data-seat="${winnerSeat}"]`)
-  await expect(seatOnOther.locator(FACE_UP_CARD)).toHaveCount(1, { timeout: 10_000 })
-  await expect(seatOnOther.locator('img[src*="back.png"]')).toHaveCount(1)
-  await expect(winner.locator('[data-show-card="0"]')).toHaveCount(0) // 左边亮过了,只剩右边可亮
-  await folder!.screenshot({ path: 'test-results/show-one-card.png' })
 
   expect(errors).toEqual([])
 })

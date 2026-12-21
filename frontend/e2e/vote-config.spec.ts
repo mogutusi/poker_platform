@@ -111,6 +111,12 @@ test.describe('免盲投票', () => {
       await joinRoom(b, 'bob', room)
       await seatAndReady(b, 2)
 
+      // 这一条要在两手之间做很多事(开票、掉线重连、再表态),关掉「自动开下一手」的 15 秒倒计时(0117)
+      await a.getByRole('button', { name: '房间设置' }).click()
+      await a.getByTestId('auto-next-toggle').click()
+      await expect(a.getByTestId('auto-next-toggle')).toHaveAttribute('aria-checked', 'false', { timeout: 10_000 })
+      await a.getByRole('button', { name: '关闭房间设置' }).click()
+
       // 开局前:两人都是新人,座位上应挂「等入局」(值来自服务器的 new_here,不是前端猜的)
       await expect(a.locator('[data-owes-entry]')).toHaveCount(2)
 

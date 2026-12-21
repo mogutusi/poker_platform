@@ -85,7 +85,10 @@ test.describe('打到摊牌', () => {
       )
       expect(ended, '最后一轮走完后手牌应当结束').toBe(true)
       await expect(a.locator('text=/本手结算/')).toBeVisible({ timeout: 10_000 })
-      await expect(a.getByRole('button', { name: /Start Game|^Ready$/ })).toBeVisible({ timeout: 10_000 })
+      // 0117 起两手之间是服务器倒计时(下一手 / +10 秒);关了自动才是 Ready / Start
+      await expect(a.getByTestId('next-hand-bar').or(a.getByRole('button', { name: /Start Game|^Ready$/ }))).toBeVisible({
+        timeout: 10_000,
+      })
 
       // 结算那半(BUG-20):结算后的座位筹码 = 河牌时的座位筹码 + 该玩家从面板上分到的数。
       // 三个数全是服务器给的(座位值经 hand_ended.stacks / 在手投影,分得数经结算面板),
