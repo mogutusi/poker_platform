@@ -260,9 +260,10 @@ export default function LobbyPage() {
                     <button
                       type="button"
                       data-lobby-seat={seat.number}
-                      disabled={!room || joiningSeat !== null}
+                      // 桌子还没建(重启后还没人进过)也能点:进房时后端就地建桌并让你坐下
+                      disabled={joiningSeat !== null}
                       onClick={() => handleSeatClick(seat.number)}
-                      title={room ? `坐到 ${seat.number} 号位` : "先开一桌"}
+                      title={`坐到 ${seat.number} 号位`}
                       className={cn(
                         "flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 border-dashed text-[11px] font-semibold leading-tight transition-colors sm:h-14 sm:w-14 sm:text-xs",
                         "border-[#f3d98b]/45 bg-black/45 text-[#f3d98b]/80 enabled:hover:border-[#f3d98b] enabled:hover:bg-[#f3d98b]/15 enabled:hover:text-[#f3d98b]",

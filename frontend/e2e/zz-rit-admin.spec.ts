@@ -21,6 +21,13 @@ test('lobby has one table: no room box, no enter button, pick a seat to sit', as
   await expect(page.getByLabel('房间名')).toHaveCount(0)
   await expect(page.getByTestId('enter-room')).toHaveCount(0)
   await expect(page.getByText('点空位直接坐下')).toBeVisible()
+  // 桌子还没建(后端刚起、还没人进过)时空位也能点:点了就进桌、坐到那个位置
+  const seat = page.locator('[data-lobby-seat]').first()
+  await expect(seat).toBeEnabled()
+  await seat.click()
+  await expect(page).toHaveURL(/\/game\?room=dev&seat=\d/, { timeout: 10_000 })
+  await expect(page.getByRole('button', { name: '离开牌桌' })).toBeVisible({ timeout: 10_000 })
+  await page.getByRole('button', { name: '离开牌桌' }).click()
 })
 
 test('request chips from the lobby, admin approves from the lobby', async ({ browser }) => {
