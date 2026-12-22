@@ -17,6 +17,7 @@ import TableNotices from "@/components/table/TableNotices"
 import ChipRequests from "@/components/admin/ChipRequests"
 import RequestChips from "@/components/RequestChips"
 import ShowCardsBar from "@/components/table/ShowCardsBar"
+import FlyingCard from "@/components/table/FlyingCard"
 import NextHandBar from "@/components/table/NextHandBar"
 import { zhHandName } from "@/utils/handName"
 import ChipLedger from "@/components/admin/ChipLedger"
@@ -31,6 +32,7 @@ import gamingTableBg from "@/pics/game-table.jpg"
 import { cn } from "@/lib/utils"
 import { toUiCards } from "@/utils/card"
 import type { Card as UiCard } from "@/types/poker"
+import type { Card as WireCard } from "@/types/wire.gen"
 import { getSession } from "@/transport/session"
 import { useRoom } from "@/store/useRoom"
 import { actingPlayer, clearError, clearResult, getRoomState, isMyTurn, myPlayer, mySeat, type LastAction } from "@/store/room"
@@ -251,9 +253,12 @@ function GameView() {
   const hadHole = useRef(false)
   useEffect(() => {
     const has = state.yourHoleCards !== null
-    if (has && !hadHole.current) playDeal(2)
+    // 正常开局时发牌声由发牌动画逐张放(见上面的 deal);这里只管没有动画的情况(比如重连拿到快照)
+    // 这个 effect 排在发牌触发器前面:那时 wasStarted 还是 false = 这次是新开一手,会有发牌动画
+    const freshDeal = gameStarted && wasStarted.current === false
+    if (has && !hadHole.current && !freshDeal) playDeal(2)
     hadHole.current = has
-  }, [state.yourHoleCards])
+  }, [state.yourHoleCards, gameStarted])
 
   /**
    * 视角:不管坐哪个座位,自己总画在正下方那把椅子(6 号位的点位),其余座位按顺时针顺序跟着转。
@@ -268,6 +273,61 @@ function GameView() {
     },
     [state.maxSeats, mySeatNumber],
   )
+
+  // ── 发牌动画(0122,GG 那样):每手开始,牌背从桌心飞到每个人面前——从庄位左手边开始顺时针,
+  // 一人一张发两圈。每个座位上的牌在它那张飞到的那一刻才出现。纯展示,底牌早就由服务器私发到了。
+  const DEAL_FROM = { left: 50, top: 42 }
+  const DEAL_GAP = 70 // 相邻两张起飞的间隔(ms)
+  const DEAL_DUR = 320 // 一张牌飞多久(ms)
+  const [deal, setDeal] = useState<{ id: number; seats: number[]; start: number } | null>(null)
+  const [dealNow, setDealNow] = useState(0)
+  const wasStarted = useRef<boolean | null>(null)
+  useEffect(() => {
+    const prev = wasStarted.current
+    wasStarted.current = gameStarted
+    // 只在「没在打 → 开了一手」时发;进房时拿到的快照(手牌已经在打)不重播
+    if (prev !== false || !gameStarted || state.players.length === 0) return
+    const n = state.maxSeats
+    const from = (seat: number) => (seat - state.buttonPosition - 1 + n) % n
+    const seats = state.players.map((p) => p.seat_position).sort((a, b) => from(a) - from(b))
+    setDealNow(0)
+    setDeal({ id: Date.now(), seats, start: performance.now() })
+  }, [gameStarted, state.players, state.maxSeats, state.buttonPosition])
+  useEffect(() => {
+    if (!deal) return
+    const cards = deal.seats.length * 2
+    const total = (cards - 1) * DEAL_GAP + DEAL_DUR
+    let raf = 0
+    let landed = 0
+    const step = () => {
+      const t = performance.now() - deal.start
+      setDealNow(t)
+      // 每落一张响一下(发牌声跟着牌走)
+      const now = Math.min(cards, Math.max(0, Math.floor((t - DEAL_DUR) / DEAL_GAP) + 1))
+      if (now > landed) {
+        playDeal(1)
+        landed = now
+      }
+      if (t < total + 40) raf = requestAnimationFrame(step)
+      else setDeal(null)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [deal])
+  /** 这个座位的第 k 张(0 / 1)落地了没有:没在发牌就都算落地 */
+  const cardLanded = (seatPos: number, k: number) => {
+    if (!deal) return true
+    const i = deal.seats.indexOf(seatPos)
+    if (i < 0) return true
+    return dealNow >= (k * deal.seats.length + i) * DEAL_GAP + DEAL_DUR
+  }
+  /** 一张牌飞到哪:自己的牌画在自己信息条上方,别人的画在信息条下方 */
+  const dealTarget = (seatPos: number) => {
+    const spot = spotOf(seatPos + 1)
+    return { left: spot.left, top: spot.top + (me && seatPos === me.seat_position ? -9 : 7) }
+  }
+  /** 别人在这手里、没摊牌时座位上画的两张牌背(只占位,画的是牌背) */
+  const backPair = useMemo(() => toUiCards([{ rank: "A", suit: "s" } as WireCard, { rank: "A", suit: "s" } as WireCard]), [])
   /**
    * 还是盲注的那份下注标出来(SB 蓝 / BB 紫),和主动下注区分开:翻牌前、这个人还没自己行动过、
    * 位置是小盲/大盲。纯展示,金额照服务器的 bet_amount。
@@ -723,6 +783,19 @@ function GameView() {
                 ))}
 
             {/* 换街收进底池 / 结算派给赢家 */}
+            {/* 发牌:牌背一张张飞到每个人面前 */}
+            {deal &&
+              [...deal.seats, ...deal.seats].map((seatPos, k) => (
+                <FlyingCard
+                  key={`${deal.id}-${k}`}
+                  from={DEAL_FROM}
+                  to={dealTarget(seatPos)}
+                  delay={k * DEAL_GAP}
+                  duration={DEAL_DUR}
+                  card={backPair[0]}
+                />
+              ))}
+
             {flights.map((f) => (
               <FlyingChips key={f.id} from={f.from} to={f.to} amount={f.amount} label={false} delay={f.delay} duration={550} fadeOut />
             ))}
@@ -767,7 +840,12 @@ function GameView() {
               const revealed = revealedEntry?.cards
               const isRevealed = revealed !== undefined
               // 自己的座位取自己的底牌,别人的座位只可能取到摊牌亮出来的那份。
-              const hand = (tableCardsVisible ? (isCurrent ? myHand : revealed) : null) ?? []
+              // 别人:摊牌亮了就画亮出来的;否则手牌进行中、他在这手里,就画两张牌背(GG 那样)
+              const dealtIn = gameStarted && state.players.some((p) => p.nickname === seat.player!.name)
+              const hand =
+                (tableCardsVisible ? (isCurrent ? myHand : (revealed ?? (dealtIn ? backPair : null))) : null) ?? []
+              /** 发牌动画还没飞到的那张先不画 */
+              const dealHide = (k: number) => (cardLanded(seat.number - 1, k) ? "" : "invisible")
               const lastAction = state.lastActions[seat.player.name]
               const made = showMadeHands ? madeHands.get(seat.player.name) : undefined
               // 这个座位两张底牌的协议形(比对「用没用到」):自己取私发的底牌,别人取摊牌亮出的那份
@@ -852,8 +930,8 @@ function GameView() {
                           className={cn("relative z-0 flex justify-center -mb-10", currentPlayerFolded && "opacity-45 grayscale")}
                         >
                           <div className="flex items-end min-h-[32px]">
-                            <PokerCard card={hand[0]} size="lg" className={cn("origin-bottom -mr-6 -rotate-[10deg]", holeClass(0))} />
-                            <PokerCard card={hand[1]} size="lg" className={cn("origin-bottom -ml-6 rotate-[10deg]", holeClass(1))} />
+                            <PokerCard card={hand[0]} size="lg" className={cn("origin-bottom -mr-6 -rotate-[10deg]", holeClass(0), dealHide(0))} />
+                            <PokerCard card={hand[1]} size="lg" className={cn("origin-bottom -ml-6 rotate-[10deg]", holeClass(1), dealHide(1))} />
                           </div>
                         </div>
                       )}
@@ -889,8 +967,8 @@ function GameView() {
                         // 摊牌亮出来的牌用小号(sm),紧贴在信息条下面,名称再贴在牌下:大号会压到桌沿和别的座位
                         <div className="-mt-1 flex flex-col items-center gap-1">
                           <div className="flex gap-0.5">
-                            <PokerCard card={hand[0]} isHidden={!isRevealed || !!revealedEntry?.hidden[0]} size="sm" className={cn("rounded-md", holeClass(0))} />
-                            <PokerCard card={hand[1]} isHidden={!isRevealed || !!revealedEntry?.hidden[1]} size="sm" className={cn("rounded-md", holeClass(1))} />
+                            <PokerCard card={hand[0]} isHidden={!isRevealed || !!revealedEntry?.hidden[0]} size="sm" className={cn("rounded-md", holeClass(0), dealHide(0))} />
+                            <PokerCard card={hand[1]} isHidden={!isRevealed || !!revealedEntry?.hidden[1]} size="sm" className={cn("rounded-md", holeClass(1), dealHide(1))} />
                           </div>
                           {madeLabel}
                         </div>
