@@ -109,10 +109,14 @@ function postflopStrength(hole, board) {
 }
 
 // ── 一个 AI ──
+/** 这一批 AI 的昵称:判断「谁是真人」用 */
+const BOT_NAMES = new Set()
+
 class Bot {
   constructor(client) {
     this.c = client
     this.name = client.name
+    BOT_NAMES.add(this.name)
     this.seat = null
     this.room = null
     this.bigBlind = 2
@@ -215,8 +219,16 @@ class Bot {
         this.seats = this.seats.filter((x) => x.nickname !== m.nickname)
         break
       case 'next_hand_countdown':
-        // 两手之间的倒计时(服务器管):像真人一样过一两秒点「下一手」;全员点了就立刻开
-        if (m.active && m.eligible.includes(this.name) && !m.votes.includes(this.name) && !this.voted) {
+        // 两手之间的倒计时(服务器管)。AI 只跟着真人点「下一手」:下一手里的真人**都**点了,AI 才点(全员到齐立刻开)。
+        // 没有真人能打(比如真人刚输光)就不点,让 15 秒倒计时走完——不然 AI 们互相一点,上一手的牌面一闪就没了。
+        if (
+          m.active &&
+          m.eligible.includes(this.name) &&
+          !m.votes.includes(this.name) &&
+          !this.voted &&
+          m.eligible.some((n) => !BOT_NAMES.has(n)) &&
+          m.eligible.filter((n) => !BOT_NAMES.has(n)).every((n) => m.votes.includes(n))
+        ) {
           this.voted = true
           setTimeout(() => this.c.send({ type: 'next_hand_vote' }), 1500 + Math.random() * 2000)
         }
