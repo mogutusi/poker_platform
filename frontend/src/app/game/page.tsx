@@ -33,6 +33,7 @@ import {
   playFold,
   playGatherAndFlop,
   playHoleDeal,
+  playHoleReveal,
   playTurnRiver,
   playYourTurn,
   setSoundEnabled,
@@ -323,7 +324,11 @@ function GameView() {
     const cards = deal.seats.length * 2
     const total = (cards - 1) * DEAL_GAP + DEAL_DUR
     let raf = 0
-    playHoleDeal() // 发底牌的录音,整段盖住发牌动画
+    playHoleDeal(total) // 发底牌的声音和发牌动画一样长:人少就截短,满桌就循环,最后一张落地时收住
+    // 自己的两张落地、翻成正面的那一刻,再响一下翻牌声
+    const myIdx = me ? deal.seats.indexOf(me.seat_position) : -1
+    const reveal =
+      myIdx >= 0 ? setTimeout(playHoleReveal, (deal.seats.length + myIdx) * DEAL_GAP + DEAL_DUR) : undefined
     const step = () => {
       const t = performance.now() - deal.start
       setDealNow(t)
@@ -331,7 +336,11 @@ function GameView() {
       else setDeal(null)
     }
     raf = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelAnimationFrame(raf)
+      if (reveal) clearTimeout(reveal)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在新的一次发牌时启动;me 在发牌期间不变
   }, [deal])
   /** 这个座位的第 k 张(0 / 1)落地了没有:没在发牌就都算落地 */
   const cardLanded = (seatPos: number, k: number) => {

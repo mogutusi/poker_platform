@@ -208,10 +208,43 @@ export function playTurnRiver() {
   playDeal(1)
 }
 
-/** Hole cards dealt around the table at the start of a hand (once, over the deal animation). */
-export function playHoleDeal() {
-  if (playClip("deal")) return
-  playDeal(4)
+/** Length of the card flicks in deal.mp3 (the file was cut right after the last flick). */
+const DEAL_FLICKS_S = 0.78
+
+/**
+ * Hole cards dealt around the table, lasting exactly as long as the deal animation (`ms`):
+ * a short table cuts the clip short, a full table loops the evenly spaced flicks; either way it
+ * fades out as the last card lands, so the sound never runs past (or stops before) the cards.
+ */
+export function playHoleDeal(ms: number) {
+  const ac = ready()
+  const buf = clips.deal
+  if (!ac || !buf) {
+    playDeal(Math.max(2, Math.min(6, Math.round(ms / 250))))
+    return
+  }
+  const dur = Math.max(0.15, ms / 1000)
+  const src = ac.createBufferSource()
+  src.buffer = buf
+  if (dur > DEAL_FLICKS_S) {
+    src.loop = true
+    src.loopStart = 0
+    src.loopEnd = Math.min(DEAL_FLICKS_S, buf.duration)
+  }
+  const g = ac.createGain()
+  const t0 = ac.currentTime + 0.005
+  const end = t0 + dur
+  g.gain.setValueAtTime(CLIP_GAIN.deal, t0)
+  g.gain.setValueAtTime(CLIP_GAIN.deal, Math.max(t0, end - 0.06))
+  g.gain.linearRampToValueAtTime(0, end) // short fade, no click
+  src.connect(g).connect(ac.destination)
+  src.start(t0)
+  src.stop(end + 0.01)
+}
+
+/** Your own hole cards turning face up once they've landed. */
+export function playHoleReveal() {
+  playTurnRiver()
 }
 
 /** Gentle two-note chime: it's your turn. */
