@@ -8,6 +8,7 @@ from app.core.commands import (
     Cleanup,
     Command,
     Connect,
+    BustExpired,
     Disconnect,
     GrantChips,
     JoinRoom,
@@ -26,6 +27,8 @@ def _target_room(world: World, cmd: Command) -> str | None:
     # 其余 wire 命令看 origin。nick 不在 world.users(纯大厅)→ 无房。
     if isinstance(cmd, JoinRoom):
         return cmd.room
+    if isinstance(cmd, BustExpired):
+        return cmd.room  # 输光后的决定计时(0125):按排队时的房名路由
     if isinstance(cmd, NextHandDue):
         return cmd.room  # 两手之间的倒计时(0117):按排队时的房名路由
     if isinstance(cmd, GrantChips):

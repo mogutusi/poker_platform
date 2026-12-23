@@ -310,6 +310,11 @@ export interface NextHandCountdown {
   eligible?: string[];
 }
 
+export interface BustedPrompt {
+  type: "busted_prompt";
+  seconds: number;
+}
+
 export interface RabbitHunted {
   type: "rabbit_hunted";
   nickname: string;
@@ -436,6 +441,11 @@ export interface RabbitHunt {
   type: "rabbit_hunt";
 }
 
+export interface BustChoice {
+  type: "bust_choice";
+  choice: "add" | "watch";
+}
+
 // ── discriminated unions ──
 
 export type ServerMessage =
@@ -467,6 +477,7 @@ export type ServerMessage =
   | ChipRequestClosed
   | CardsShown
   | NextHandCountdown
+  | BustedPrompt
   | RabbitHunted
   | ErrorMessage;
 
@@ -492,7 +503,8 @@ export type ClientMessage =
   | NextHandVote
   | ExtendNextHand
   | ShowCards
-  | RabbitHunt;
+  | RabbitHunt
+  | BustChoice;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

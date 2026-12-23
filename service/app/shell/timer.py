@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from app import gameconfig
 from datetime import datetime, timezone
 
-from app.core.commands import Cleanup, Command, NextHandDue, Timeout
+from app.core.commands import BustExpired, Cleanup, Command, NextHandDue, Timeout
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,10 @@ class Timer:
         self._action: dict[str, _ActionDeadline] = {}  # room → 当前行动倒计时(每房至多一人行动)
         self._liveness: dict[str, float] = {}  # nick → **断线占座窗口**到期时刻(条目只在离线期存在,0070)
         self._next: dict[str, tuple[int, float]] = {}  # room → (倒计时 token, 到期时刻):两手之间(0117)
+        self._bust: dict[tuple[str, str], tuple[int, float]] = {}  # (room, nick) → (token, 到期):输光后的决定(0125)
+
+    def set_bust(self, room: str, nick: str, token: int, seconds: float) -> None:
+        self._bust[(room, nick)] = (token, now() + seconds)
 
     # ── 两手之间的倒计时(0117)──
     def set_next_hand(self, room: str, token: int, seconds: float) -> None:
@@ -85,6 +89,10 @@ class Timer:
                 # 它只用来挡「人已换房」的陈旧命令(见 timer.md 过期防护 / changes/0090)。
                 self._fire(Timeout(origin=None, nick=d.nick, room=room, hand_seq=d.hand_seq, epoch=d.epoch))
                 del self._action[room]
+        for (room, nick), (token, fire_at) in list(self._bust.items()):
+            if t >= fire_at:
+                self._fire(BustExpired(origin=None, room=room, nick=nick, token=token))
+                del self._bust[(room, nick)]
         for room, (token, fire_at) in list(self._next.items()):
             if t >= fire_at:
                 # 开局时间是墙钟(记进手牌记录),只有 shell 能盖

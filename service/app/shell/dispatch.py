@@ -12,7 +12,7 @@ from app import gameconfig
 from app.core.commands import Command, Disconnect
 from app.core.domain import World
 from app.core.errors import Err
-from app.core.events import Broadcast, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
+from app.core.events import Broadcast, BustTimer, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
 from app.core.records import ChipGrantWrite, HandRecordWrite
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.persist import WriteBuffer
@@ -72,6 +72,8 @@ class Dispatcher:
                 self.timer.on_turn_changed(r, n, hs, e, t)
             case ClearAction(room=r):
                 self.timer.clear_action(r)
+            case BustTimer() as bt:
+                self.timer.set_bust(bt.room, bt.nick, bt.token, bt.seconds)  # 输光后的决定计时(0125)
             case NextHandTimer() as nh:
                 # 两手之间的倒计时(0117):排 / 加 / 撤 Timer,再把「还剩多少」连同谁点了下一手广播给全房
                 if not nh.active:

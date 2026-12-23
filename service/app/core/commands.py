@@ -158,6 +158,21 @@ class ExtendNextHand(Command):
 
 
 @dataclass(frozen=True, slots=True)
+class BustChoice(Command):
+    # 输光了的人怎么选(0125):add = 要补筹码(决定时间延到 3 分钟,等买入 / 管理员批);watch = 现在就起身观战。
+    # 离开牌桌不走这里(LeaveRoom)。
+    choice: str
+
+
+@dataclass(frozen=True, slots=True)
+class BustExpired(Command):
+    # 输光后的决定时间到了(Timer 投的系统命令,origin=None):还是 0 筹码、不在手里 → 起身观战。
+    room: str
+    nick: str
+    token: int
+
+
+@dataclass(frozen=True, slots=True)
 class NextHandDue(Command):
     # 两手之间的倒计时到了(0117,Timer 投的系统命令,origin=None):该打的人自动准备,开下一手。
     room: str

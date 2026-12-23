@@ -166,6 +166,7 @@ def test_client_registry_covered_by_to_command():
         C.SetSevenDeuce: C.SetSevenDeuce(enabled=True),
         C.NextHandVote: C.NextHandVote(),
         C.RabbitHunt: C.RabbitHunt(),
+        C.BustChoice: C.BustChoice(choice="add"),
         C.SetAutoNext: C.SetAutoNext(enabled=False),
         C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),

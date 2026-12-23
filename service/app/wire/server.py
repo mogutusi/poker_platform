@@ -223,6 +223,12 @@ class ChipRequestClosed(ServerMessage):
     by: str = ""  # 谁处理的(管理员 / 本人)
 
 
+class BustedPrompt(ServerMessage):
+    # 你输光了(0125,只发给本人):补筹码 / 观战 / 离开,seconds 秒内不选就自动起身观战。
+    type: Literal["busted_prompt"] = "busted_prompt"
+    seconds: int
+
+
 class NextHandCountdown(ServerMessage):
     # 两手之间的倒计时(0117)。remaining_ms 是服务器发出这条时还剩多少(客户端按本地时钟往下数,不怕两边钟不准)。
     # active=False = 倒计时取消了(人不够)。votes 里的人点了「下一手」;eligible 全点了就立刻开。
@@ -388,6 +394,7 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     ChipRequestClosed,
     CardsShown,
     NextHandCountdown,
+    BustedPrompt,
     RabbitHunted,
     ErrorMessage,
 )

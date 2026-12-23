@@ -3,6 +3,8 @@
 from datetime import datetime, timezone
 
 from app.core.commands import (
+    BustChoice,
+    BustExpired,
     ExtendNextHand,
     RabbitHunt,
     GrantChips,
@@ -16,7 +18,7 @@ from app.core.commands import (
     StartHand,
     Timeout,
 )
-from app.core.events import NextHandTimer
+from app.core.events import BustTimer, NextHandTimer, Personal as PersonalEv
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, Persist, TurnChanged
@@ -516,3 +518,56 @@ def test_no_rabbit_when_the_board_ran_out():
     world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
     _, _, err = run(world, RabbitHunt(origin="A"))
     assert err.code is ErrorCode.NO_RABBIT
+
+
+# ── 输光了(0125)──
+def _b_busts():
+    # A 全下 50 赢 → B 跟光 0 筹码
+    world = hand_world(
+        [
+            player("A", 0, seat=0, status=PlayerStatus.ALLIN, bet_amount=50, has_acted=True, hole=TRIP_ACES),
+            player("B", 50, seat=1, bet_amount=0, has_acted=False, hole=TRIP_KINGS),
+        ],
+        button=0, status=HandStatus.RIVER, last_bet=50, acting_position=1,
+        contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
+    )
+    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))
+    assert err is None and world.rooms["r1"].seats[1].points == 0
+    return world, events
+
+
+def test_busted_player_is_asked_and_timer_starts():
+    world, events = _b_busts()
+    prompt = [e for e in events if isinstance(e, PersonalEv) and e.msg.type == "busted_prompt"]
+    assert [(p.nick, p.msg.seconds) for p in prompt] == [("B", 60)]
+    t = [e for e in events if isinstance(e, BustTimer)][0]
+    assert (t.nick, t.seconds) == ("B", 60) and world.rooms["r1"].busted == {"B": t.token}
+
+
+def test_no_choice_means_spectating():
+    world, events = _b_busts()
+    token = world.rooms["r1"].busted["B"]
+    world, events, err = run(world, BustExpired(origin=None, room="r1", nick="B", token=token))
+    assert err is None
+    assert world.rooms["r1"].seats[1] is None and world.rooms["r1"].users_in_room["B"] is UserStatus.WATCHING
+    assert world.rooms["r1"].busted == {}
+
+
+def test_getting_chips_cancels_the_timer():
+    world, _ = _b_busts()
+    token = world.rooms["r1"].busted["B"]
+    world, _, err = run(world, _grant("B", 100))
+    assert err is None and world.rooms["r1"].busted == {}
+    world, events, err = run(world, BustExpired(origin=None, room="r1", nick="B", token=token))
+    assert err is None and events == [] and world.rooms["r1"].seats[1].points == 100
+
+
+def test_choosing_add_gives_three_minutes_and_watch_stands_up_now():
+    world, _ = _b_busts()
+    old = world.rooms["r1"].busted["B"]
+    world, events, err = run(world, BustChoice(origin="B", choice="add"))
+    assert err is None and [e.seconds for e in events if isinstance(e, BustTimer)] == [180]
+    world, events, _ = run(world, BustExpired(origin=None, room="r1", nick="B", token=old))  # 旧计时不算
+    assert events == [] and world.rooms["r1"].seats[1] is not None
+    world, events, err = run(world, BustChoice(origin="B", choice="watch"))
+    assert err is None and world.rooms["r1"].seats[1] is None

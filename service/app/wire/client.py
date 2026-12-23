@@ -126,6 +126,12 @@ class ExtendNextHand(ClientMessage):
     type: Literal["extend_next_hand"] = "extend_next_hand"
 
 
+class BustChoice(ClientMessage):
+    # 输光后的选择(0125):add = 要补筹码(多等一会儿),watch = 起身观战。离开牌桌用 leave_room。
+    type: Literal["bust_choice"] = "bust_choice"
+    choice: Literal["add", "watch"]
+
+
 class RabbitHunt(ClientMessage):
     # 兔子牌(0118):看看这手没发出来的公共牌。
     type: Literal["rabbit_hunt"] = "rabbit_hunt"
@@ -161,11 +167,12 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     ExtendNextHand,
     ShowCards,
     RabbitHunt,
+    BustChoice,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice
     ],
     Field(discriminator="type"),
 ]
@@ -229,6 +236,8 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.NextHandVote(origin=origin, started_at=now)
         case ExtendNextHand():
             return commands.ExtendNextHand(origin=origin)
+        case BustChoice():
+            return commands.BustChoice(origin=origin, choice=msg.choice)
         case RabbitHunt():
             return commands.RabbitHunt(origin=origin)
         case ShowCards():

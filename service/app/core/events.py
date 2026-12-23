@@ -47,6 +47,15 @@ class NextHandTimer(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class BustTimer(Event):
+    # 输光后的决定计时(0125):shell Timer 到点投 BustExpired(room, nick, token)。
+    room: str
+    nick: str
+    token: int
+    seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class ClearAction(Event):
     room: str  # 停该房行动倒计时(手结束)
 

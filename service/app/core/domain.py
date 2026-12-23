@@ -116,6 +116,9 @@ class Room:
     next_hand: "NextHand | None" = None
     next_hand_token: int = 0
     next_hand_delay: int = 0  # 每手结束后等几秒开下一手(0 = 关);房间设置「自动开下一手」开关改它
+    # 输光了的人(0125):昵称 → 决定计时的 token(过期的到点不认)。补上筹码 / 起身 / 离开就删掉
+    busted: dict[str, int] = field(default_factory=dict)
+    bust_token: int = 0
     next_hand_default: int = 0  # 建房时 shell 从 gameconfig 盖的秒数(线上 15):开关打开时用它
     last_hand: "LastHand | None" = None  # 上一手的底牌(0116):两手之间玩家可以选择亮牌;新一手开始清掉
     action_timeout: int = 45  # 行动倒计时秒数(建房时 shell 从 gameconfig 盖;客户端画时钟用)

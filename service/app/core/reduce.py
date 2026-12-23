@@ -8,6 +8,8 @@ from datetime import datetime
 
 from app.core.cards import Card, CardRank
 from app.core.commands import (
+    BustChoice,
+    BustExpired,
     BuyIn,
     Cleanup,
     Command,
@@ -45,9 +47,10 @@ from app.core.enums import (
     UserStatus,
 )
 from app.core.errors import Err, ErrorCode
-from app.core.events import Broadcast, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
+from app.core.events import Broadcast, BustTimer, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
 from app.core.records import ChipGrantWrite, HandRecordWrite, ParticipantWrite, PointsWrite, ShownCardsWrite
 from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadcast/Personal 的 msg
+    BustedPrompt,
     CardsShown,
     ChatMessage,
     ChipsAdded,
@@ -98,6 +101,13 @@ RIT_TIMER_NICK = "*rit*"
 def reduce(work: Work, cmd: Command) -> ReduceResult:
     # 顶层:分发到 handler,再做「空房销毁」归一(动态房)。
     events, err = _dispatch(work, cmd)
+    if err is None and work.room is not None and work.room.busted:
+        # 输光的人补上了筹码 / 起身 / 走了:不用再等他决定(0125)
+        for nick in list(work.room.busted):
+            i = _seat_of(work.room, nick)
+            seat_now = work.room.seats[i] if i is not None else None
+            if seat_now is None or seat_now.points > 0:
+                work.room.busted.pop(nick, None)
     if err is None and isinstance(cmd, _ROSTER_COMMANDS) and work.room is not None and work.room_name is not None:
         # 谁能打变了(买入 / 加了筹码 / 坐出回来 / 走了 / 掉线):两手之间的倒计时跟着开 / 收 / 刷新(0117)
         events = events + _refresh_next_hand(work, work.room)
@@ -162,6 +172,10 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _show_cards(work, cmd)
         case RabbitHunt():
             return _rabbit_hunt(work, cmd)
+        case BustChoice():
+            return _bust_choice(work, cmd)
+        case BustExpired():
+            return _bust_expired(work, cmd)
         case _:
             # 防御性兜底:现有命令全集都有专臂,此分支不可达。仅当日后新增命令类却漏写臂时命中——
             # 归一为内部错误(工作副本被丢弃、world 不动),绝不 raise(守「helper/reduce 不抛」不变量)。
@@ -851,6 +865,7 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event
     room.leaving = set()
     room.sitting_out_next = set()
     events += _open_next_hand(work, room)
+    events += _prompt_busted(work, room)
     events.append(ClearAction(room=work.room_name))
     return events
 
@@ -1644,6 +1659,67 @@ def _show_cards(work: Work, cmd: ShowCards) -> ReduceResult:
         ),
         Persist(payload=ShownCardsWrite(record_key=last.record_key, uid=last.uids[nick], cards=_shown_str(hole, already))),
     ], None
+
+
+# ── 输光了怎么办(0125)──
+BUST_DECIDE_SECONDS = 60  # 不选就自动起身观战
+BUST_ADD_SECONDS = 180  # 选了「补筹码」:等买入 / 管理员批,多给一些时间
+
+
+def _prompt_busted(work: Work, room: Room) -> list[Event]:
+    # 手尾:坐着、筹码 0 的人(这手输光的)→ 私发「补筹码 / 观战 / 离开」,开 60 秒计时
+    events: list[Event] = []
+    assert work.room_name is not None
+    for seat in room.seats:
+        if seat is None or seat.points > 0 or seat.nickname in room.busted:
+            continue
+        if room.users_in_room.get(seat.nickname) in (None, UserStatus.WATCHING):
+            continue
+        room.bust_token += 1
+        room.busted[seat.nickname] = room.bust_token
+        events.append(Personal(nick=seat.nickname, msg=BustedPrompt(seconds=BUST_DECIDE_SECONDS)))
+        events.append(
+            BustTimer(room=work.room_name, nick=seat.nickname, token=room.bust_token, seconds=BUST_DECIDE_SECONDS)
+        )
+    return events
+
+
+def _stand_up_busted(work: Work, room: Room, nick: str) -> list[Event]:
+    room.busted.pop(nick, None)
+    idx = _seat_of(room, nick)
+    if idx is None:
+        return []
+    events, err = _set_user_status(work, SetUserStatus(origin=nick, status=UserStatus.WATCHING, seat=idx))
+    return events if err is None else []
+
+
+def _bust_choice(work: Work, cmd: BustChoice) -> ReduceResult:
+    room = work.room
+    nick = cmd.origin
+    if room is None or nick is None or nick not in room.busted:
+        return [], None  # 早就补上了 / 起身了:无事
+    if cmd.choice == "watch":
+        return _stand_up_busted(work, room, nick), None
+    # add:多给点时间等筹码(买入是立刻的;申请要等管理员)
+    assert work.room_name is not None
+    room.bust_token += 1
+    room.busted[nick] = room.bust_token
+    return [
+        Personal(nick=nick, msg=BustedPrompt(seconds=BUST_ADD_SECONDS)),
+        BustTimer(room=work.room_name, nick=nick, token=room.bust_token, seconds=BUST_ADD_SECONDS),
+    ], None
+
+
+def _bust_expired(work: Work, cmd: BustExpired) -> ReduceResult:
+    room = work.room
+    if room is None or work.room_name != cmd.room or room.busted.get(cmd.nick) != cmd.token:
+        return [], None  # 过期 / 已经处理
+    idx = _seat_of(room, cmd.nick)
+    seat = room.seats[idx] if idx is not None else None
+    if seat is None or seat.points > 0 or _player_in_hand(room.hand, cmd.nick) is not None:
+        room.busted.pop(cmd.nick, None)  # 筹码补上了 / 已经不在座
+        return [], None
+    return _stand_up_busted(work, room, cmd.nick), None
 
 
 # ── 两手之间的倒计时(0117)──
