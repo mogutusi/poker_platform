@@ -111,12 +111,15 @@ function postflopStrength(hole, board) {
 // ── 一个 AI ──
 /** 这一批 AI 的昵称:判断「谁是真人」用 */
 const BOT_NAMES = new Set()
+/** 这一批 AI(输光离桌后看还剩几个) */
+const ALL_BOTS = []
 
 class Bot {
   constructor(client) {
     this.c = client
     this.name = client.name
     BOT_NAMES.add(this.name)
+    ALL_BOTS.push(this)
     this.seat = null
     this.room = null
     this.bigBlind = 2
@@ -333,10 +336,15 @@ class Bot {
     if (this.leaving) return
     const mine = this.seats.find((s) => s.nickname === this.name)
     if (mine && mine.points === 0) {
-      log(this.name, '筹码打光了,重新买入')
-      this.c.send({ type: 'buy_in', seat: this.seat, amount: this.buyIn })
-      await sleep(400)
-      this.ready()
+      // 输光了就离桌(0125),不自动补筹码。这一批 AI 全走光了,进程也退出。
+      log(this.name, '筹码打光了,离桌')
+      await this.leave()
+      const left = ALL_BOTS.filter((b) => !b.leaving).length
+      console.log(`AI 离桌:${this.name},剩 ${left} 个 AI 在桌`) // /api/bots 据这行更新 AI 人数
+      if (left === 0) {
+        console.log('AI 都输光离桌了。')
+        process.exit(0)
+      }
     } else {
       this.ready()
     }

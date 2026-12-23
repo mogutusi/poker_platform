@@ -113,6 +113,12 @@ export async function POST(req: Request) {
   proc.on("exit", () => {
     if (running.get(room)?.proc === proc) running.delete(room)
   })
+  // 输光的 AI 会离桌(bots.mjs 打印「剩 N 个 AI 在桌」):跟着更新人数
+  proc.stdout?.on("data", (c: Buffer) => {
+    const m = [...c.toString().matchAll(/剩 (\d+) 个 AI 在桌/g)].at(-1)
+    const cur = running.get(room)
+    if (m && cur?.proc === proc) running.set(room, { ...cur, count: Number(m[1]) })
+  })
   if (!outcome.ok) {
     running.delete(room)
     const lines = tail
