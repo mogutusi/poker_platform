@@ -5,16 +5,33 @@
 //
 // Browsers only let a page make sound after the user has interacted with it, so the context is
 // created lazily and resumed on the first click/key. Everything here fails silently: no sound is
-// never an error. The on/off switch is remembered per browser ("poker.sound").
+// never an error. Volume (0–1) and mute are remembered per browser ("poker.volume", "poker.sound").
+// Every sound goes through one master gain node, so the volume slider scales all of them.
 
 let ctx: AudioContext | null = null
 let noise: AudioBuffer | null = null
+let master: GainNode | null = null
 let enabled = true
+let volume = 0.8
 
 try {
-  enabled = typeof localStorage === "undefined" || localStorage.getItem("poker.sound") !== "0"
+  if (typeof localStorage !== "undefined") {
+    enabled = localStorage.getItem("poker.sound") !== "0"
+    const v = Number(localStorage.getItem("poker.volume"))
+    if (localStorage.getItem("poker.volume") !== null && Number.isFinite(v)) volume = Math.min(1, Math.max(0, v))
+  }
 } catch {
-  /* storage blocked: default on */
+  /* storage blocked: defaults */
+}
+
+/** Where every sound connects: the master volume node (created with the context). */
+function out(ac: AudioContext): AudioNode {
+  if (!master) {
+    master = ac.createGain()
+    master.gain.value = volume
+    master.connect(ac.destination)
+  }
+  return master
 }
 
 function audio(): AudioContext | null {
@@ -79,13 +96,28 @@ function playClip(name: Clip, gain = 1): boolean {
   src.buffer = buf
   const g = ac.createGain()
   g.gain.value = CLIP_GAIN[name] * gain
-  src.connect(g).connect(ac.destination)
+  src.connect(g).connect(out(ac))
   src.start(ac.currentTime + 0.005)
   return true
 }
 
 export function soundEnabled(): boolean {
   return enabled
+}
+
+/** Master volume, 0–1 (independent of mute). */
+export function soundVolume(): number {
+  return volume
+}
+
+export function setSoundVolume(v: number): void {
+  volume = Math.min(1, Math.max(0, v))
+  if (master && ctx) master.gain.setTargetAtTime(volume, ctx.currentTime, 0.02)
+  try {
+    localStorage.setItem("poker.volume", String(volume))
+  } catch {
+    /* storage blocked: lasts for this page only */
+  }
 }
 
 export function setSoundEnabled(on: boolean): void {
@@ -112,7 +144,7 @@ function burst(at: number, freq: number, q: number, dur: number, gain: number, s
   g.gain.setValueAtTime(0.0001, at)
   g.gain.exponentialRampToValueAtTime(gain, at + Math.min(0.006, dur / 4))
   g.gain.exponentialRampToValueAtTime(0.0001, at + dur)
-  src.connect(bp).connect(g).connect(ac.destination)
+  src.connect(bp).connect(g).connect(out(ac))
   src.start(at, Math.random() * 0.3, dur + 0.02)
 }
 
@@ -126,13 +158,13 @@ function tone(at: number, freq: number, dur: number, gain: number, type: Oscilla
   g.gain.setValueAtTime(0.0001, at)
   g.gain.exponentialRampToValueAtTime(gain, at + 0.008)
   g.gain.exponentialRampToValueAtTime(0.0001, at + dur)
-  o.connect(g).connect(ac.destination)
+  o.connect(g).connect(out(ac))
   o.start(at)
   o.stop(at + dur + 0.02)
 }
 
 function ready(): AudioContext | null {
-  if (!enabled) return null
+  if (!enabled || volume <= 0) return null
   const ac = audio()
   return ac && ac.state === "running" ? ac : null
 }
@@ -237,7 +269,7 @@ export function playHoleDeal(ms: number) {
   g.gain.setValueAtTime(CLIP_GAIN.deal, t0)
   g.gain.setValueAtTime(CLIP_GAIN.deal, Math.max(t0, end - 0.06))
   g.gain.linearRampToValueAtTime(0, end) // short fade, no click
-  src.connect(g).connect(ac.destination)
+  src.connect(g).connect(out(ac))
   src.start(t0)
   src.stop(end + 0.01)
 }
