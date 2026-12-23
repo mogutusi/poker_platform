@@ -17,6 +17,7 @@ import TableNotices from "@/components/table/TableNotices"
 import ChipRequests from "@/components/admin/ChipRequests"
 import RequestChips from "@/components/RequestChips"
 import ShowCardsBar from "@/components/table/ShowCardsBar"
+import BustedPrompt from "@/components/table/BustedPrompt"
 import FlyingCard from "@/components/table/FlyingCard"
 import NextHandBar from "@/components/table/NextHandBar"
 import { zhHandName } from "@/utils/handName"
@@ -36,9 +37,8 @@ import {
   playHoleReveal,
   playTurnRiver,
   playYourTurn,
-  setSoundEnabled,
-  soundEnabled,
 } from "@/utils/sound"
+import SoundControl from "@/components/table/SoundControl"
 import { formatChips } from "@/utils/poker"
 import Image from "next/image"
 import gamingTableBg from "@/pics/game-table.jpg"
@@ -48,7 +48,7 @@ import type { Card as UiCard } from "@/types/poker"
 import type { Card as WireCard } from "@/types/wire.gen"
 import { getSession } from "@/transport/session"
 import { useRoom } from "@/store/useRoom"
-import { actingPlayer, clearError, clearResult, getRoomState, isMyTurn, myPlayer, mySeat, type LastAction } from "@/store/room"
+import { actingPlayer, clearBustPrompt, clearError, clearResult, getRoomState, isMyTurn, myPlayer, mySeat, type LastAction } from "@/store/room"
 import { errorText } from "@/utils/errorText"
 import {
   bet,
@@ -244,8 +244,6 @@ function GameView() {
   )
 
   // ── 音效:下注/跟注的筹码声、过牌敲桌、弃牌、发牌、轮到自己的提示音 ──
-  const [soundOn, setSoundOn] = useState(true)
-  useEffect(() => setSoundOn(soundEnabled()), [])
   const prevActions = useRef(state.lastActions)
   useEffect(() => {
     const prev = prevActions.current
@@ -538,6 +536,11 @@ function GameView() {
     if (canAct && mine) fn()
   }
 
+  // 输光的选择:筹码补上了、或者已经起身(不在座)就收起,免得以后重新坐下时又弹出来
+  useEffect(() => {
+    if (state.bustPrompt && (!me || me.points > 0)) clearBustPrompt()
+  }, [state.bustPrompt, me])
+
   const handleLeave = () => {
     leaveRoom()
     closeRoom()
@@ -632,18 +635,7 @@ function GameView() {
           {process.env.NODE_ENV === "development" && state.room && (
             <AiPlayers room={state.room} me={state.me} freeSeats={state.maxSeats - currentPlayers} />
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setSoundEnabled(!soundOn)
-              setSoundOn(!soundOn)
-            }}
-            aria-label={soundOn ? "关闭音效" : "打开音效"}
-            title={soundOn ? "音效:开" : "音效:关"}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-panel text-base hover:border-muted-ink"
-          >
-            {soundOn ? "🔊" : "🔇"}
-          </button>
+          <SoundControl />
           {state.room && <RequestChips state={state} />}
           {state.isAdmin && state.room && <ChipLedger state={state} />}
           <RoomConfig />
@@ -764,6 +756,10 @@ function GameView() {
             )}
 
             <TableNotices state={state} />
+            {/* 输光了:补筹码 / 观战 / 离开(不选就自动观战) */}
+            {me && me.points === 0 && state.bustPrompt && (
+              <BustedPrompt state={state} seat={me.seat_position} onLeave={handleLeave} />
+            )}
             {/* 管理员:待批的加筹码申请,收到钱就批准 */}
             {state.isAdmin && <ChipRequests state={state} />}
 

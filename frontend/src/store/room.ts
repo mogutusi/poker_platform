@@ -110,6 +110,8 @@ export interface RoomState {
   chipRequests: ChipRequestRow[]
   /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
+  /** 我输光了(服务器私发):在 deadline(本地时刻)前选补筹码 / 观战 / 离开,不选就自动起身观战。 */
+  bustPrompt: { deadline: number } | null
   /** 兔子牌(这手没发出来的公共牌,有人点了才有):谁点的 + 本来会发的那几张。新一手清空。 */
   rabbit: { by: string; cards: Card[] } | null
   /** 两手之间的倒计时(服务器管):deadline 是本地时刻(收到时 now + remaining_ms)。 */
@@ -170,6 +172,7 @@ const EMPTY: RoomState = {
   shownCards: {},
   nextHand: null,
   rabbit: null,
+  bustPrompt: null,
   connection: 'idle',
   lastError: null,
 }
@@ -225,6 +228,11 @@ export function removeChipRequest(id: number): void {
 /** 收起「申请已批准 / 被拒」的提示。 */
 export function clearRequestResult(): void {
   if (state.myRequestResult) set({ myRequestResult: null })
+}
+
+/** 收起「输光了」的选择(筹码补上了 / 起身了)。 */
+export function clearBustPrompt(): void {
+  if (state.bustPrompt) set({ bustPrompt: null })
 }
 
 /** 收起 7-2 奖励提示。 */
@@ -543,6 +551,10 @@ export function applyServerMessage(msg: ServerMessage): void {
           ? { deadline: Date.now() + (msg.remaining_ms ?? 0), votes: msg.votes ?? [], eligible: msg.eligible ?? [] }
           : null,
       })
+      break
+
+    case 'busted_prompt':
+      set({ bustPrompt: { deadline: Date.now() + msg.seconds * 1000 } })
       break
 
     case 'rabbit_hunted':

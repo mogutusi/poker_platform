@@ -265,6 +265,11 @@ export function setAutoNext(enabled: boolean): void {
   send({ type: 'set_auto_next', enabled })
 }
 
+/** 输光后的选择:add = 要补筹码(服务器多等 3 分钟),watch = 现在起身观战。离开牌桌用 leaveRoom。 */
+export function bustChoice(choice: 'add' | 'watch'): void {
+  send({ type: 'bust_choice', choice })
+}
+
 /** 兔子牌:看看这手没发出来的公共牌(全桌都看得到,只看不算)。 */
 export function rabbitHunt(): void {
   send({ type: 'rabbit_hunt' })
