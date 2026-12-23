@@ -25,7 +25,19 @@ import { ChipStack, FlyingChips } from "@/components/table/Chips"
 import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
 import { ALLIN_CLASS, levelClass, levelName } from "@/components/table/betLevel"
 import { positionNames } from "@/utils/positions"
-import { playCheck, playChips, playChipSweep, playDeal, playFold, playYourTurn, setSoundEnabled, soundEnabled } from "@/utils/sound"
+import {
+  playCheck,
+  playChips,
+  playChipSweep,
+  playDeal,
+  playFold,
+  playGatherAndFlop,
+  playHoleDeal,
+  playTurnRiver,
+  playYourTurn,
+  setSoundEnabled,
+  soundEnabled,
+} from "@/utils/sound"
 import { formatChips } from "@/utils/poker"
 import Image from "next/image"
 import gamingTableBg from "@/pics/game-table.jpg"
@@ -245,17 +257,29 @@ function GameView() {
       else playChips(a.amount, state.bigBlind)
     }
   }, [state.lastActions, state.bigBlind])
+  // 公共牌的声音:翻牌那一下在街变的时候就放了(收筹码 + 发翻牌是一段录音,见下面收筹码的 effect),
+  // 这里只管转牌 / 河牌;全下后一次跑完的牌面(没有正常的街变)翻牌也在这里补上。
   const prevShown = useRef(shownBoard)
+  const flopSoundAt = useRef(0)
   useEffect(() => {
-    if (shownBoard > prevShown.current) playDeal(shownBoard - prevShown.current)
+    const prev = prevShown.current
     prevShown.current = shownBoard
+    if (shownBoard <= prev) return
+    if (prev < 3 && shownBoard >= 3 && Date.now() - flopSoundAt.current > 2500) playGatherAndFlop()
+    if (shownBoard > 3 && shownBoard > Math.max(prev, 3)) playTurnRiver()
   }, [shownBoard])
+  // 发两次:第二块的牌亮出来时也响一下
+  useEffect(() => {
+    if (shownSecond) playTurnRiver()
+  }, [shownSecond])
   const hadHole = useRef(false)
+  const lastDealAt = useRef(-1e9)
   useEffect(() => {
     const has = state.yourHoleCards !== null
     // 正常开局时发牌声由发牌动画逐张放(见上面的 deal);这里只管没有动画的情况(比如重连拿到快照)
-    // 这个 effect 排在发牌触发器前面:那时 wasStarted 还是 false = 这次是新开一手,会有发牌动画
-    const freshDeal = gameStarted && wasStarted.current === false
+    // 新开一手有发牌动画(自带发底牌的录音):底牌常常比 hand_started 晚一条消息到,
+    // 所以「刚开始发牌(3 秒内)」或「这一下就是开局」都不再另外放声音;只有重连拿快照这种没动画的才放
+    const freshDeal = (gameStarted && wasStarted.current === false) || performance.now() - lastDealAt.current < 3000
     if (has && !hadHole.current && !freshDeal) playDeal(2)
     hadHole.current = has
   }, [state.yourHoleCards, gameStarted])
@@ -291,6 +315,7 @@ function GameView() {
     const from = (seat: number) => (seat - state.buttonPosition - 1 + n) % n
     const seats = state.players.map((p) => p.seat_position).sort((a, b) => from(a) - from(b))
     setDealNow(0)
+    lastDealAt.current = performance.now()
     setDeal({ id: Date.now(), seats, start: performance.now() })
   }, [gameStarted, state.players, state.maxSeats, state.buttonPosition])
   useEffect(() => {
@@ -298,16 +323,10 @@ function GameView() {
     const cards = deal.seats.length * 2
     const total = (cards - 1) * DEAL_GAP + DEAL_DUR
     let raf = 0
-    let landed = 0
+    playHoleDeal() // 发底牌的录音,整段盖住发牌动画
     const step = () => {
       const t = performance.now() - deal.start
       setDealNow(t)
-      // 每落一张响一下(发牌声跟着牌走)
-      const now = Math.min(cards, Math.max(0, Math.floor((t - DEAL_DUR) / DEAL_GAP) + 1))
-      if (now > landed) {
-        playDeal(1)
-        landed = now
-      }
       if (t < total + 40) raf = requestAnimationFrame(step)
       else setDeal(null)
     }
@@ -435,7 +454,13 @@ function GameView() {
   useEffect(() => {
     const prev = prevBets.current
     if (prev.status !== null && prev.status !== state.handStatus && prev.bets.length > 0) {
-      playChipSweep(prev.bets.reduce((n, b) => n + b.amount, 0), state.bigBlind)
+      if (state.handStatus === "flop") {
+        // 去翻牌:一段录音,先收筹码进池、再滑出翻牌(翻牌 650ms 后亮出,和录音里发牌那段对上)
+        playGatherAndFlop()
+        flopSoundAt.current = Date.now()
+      } else {
+        playChipSweep(prev.bets.reduce((n, b) => n + b.amount, 0), state.bigBlind)
+      }
       launch(prev.bets.map((b, i) => ({ from: betSpotOf(b.seat), to: POT_SPOT, amount: b.amount, delay: i * 40 })))
     }
     prevBets.current = {

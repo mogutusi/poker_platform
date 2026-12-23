@@ -1,4 +1,7 @@
-// Table sound effects, synthesized with Web Audio (no audio files to ship or license).
+// Table sound effects. Recorded clips live in public/sounds (check, bet, fold, flop, turn/river card,
+// hole-card deal; trimmed so each starts on its first sample). They're decoded once into Web Audio
+// buffers; until a clip has loaded, or if it fails to, the synthesized version below plays instead.
+// All-in, winning a pot and "your turn" are still synthesized.
 //
 // Browsers only let a page make sound after the user has interacted with it, so the context is
 // created lazily and resumed on the first click/key. Everything here fails silently: no sound is
@@ -27,6 +30,7 @@ function audio(): AudioContext | null {
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1
     }
     if (ctx.state === "suspended") void ctx.resume().catch(() => {})
+    loadClips(ctx)
     return ctx
   } catch {
     return null
@@ -41,6 +45,43 @@ if (typeof window !== "undefined") {
   }
   window.addEventListener("pointerdown", unlock)
   window.addEventListener("keydown", unlock)
+}
+
+// ── Recorded clips ──
+type Clip = "check" | "bet" | "fold" | "flop" | "card" | "deal"
+/** Relative loudness after the files were peak-normalized: cards and checks sit under chips. */
+const CLIP_GAIN: Record<Clip, number> = { check: 0.55, bet: 0.6, fold: 0.5, flop: 0.6, card: 0.55, deal: 0.5 }
+const clips: Partial<Record<Clip, AudioBuffer>> = {}
+let clipsRequested = false
+
+function loadClips(ac: AudioContext) {
+  if (clipsRequested) return
+  clipsRequested = true
+  for (const name of Object.keys(CLIP_GAIN) as Clip[]) {
+    fetch(`/sounds/${name}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+      .then((data) => ac.decodeAudioData(data))
+      .then((buf) => {
+        clips[name] = buf
+      })
+      .catch(() => {
+        /* missing or undecodable: the synthesized fallback keeps playing */
+      })
+  }
+}
+
+/** Play a recorded clip; returns false if it isn't loaded (caller falls back to synthesis). */
+function playClip(name: Clip, gain = 1): boolean {
+  const ac = ready()
+  const buf = clips[name]
+  if (!ac || !buf) return false
+  const src = ac.createBufferSource()
+  src.buffer = buf
+  const g = ac.createGain()
+  g.gain.value = CLIP_GAIN[name] * gain
+  src.connect(g).connect(ac.destination)
+  src.start(ac.currentTime + 0.005)
+  return true
 }
 
 export function soundEnabled(): boolean {
@@ -98,6 +139,8 @@ function ready(): AudioContext | null {
 
 /** Chips hitting the felt / each other. More chips for bigger amounts (relative to the big blind). */
 export function playChips(amount = 1, bigBlind = 2) {
+  // Bet / call / raise: the recorded chip clip, a bit louder for bigger bets
+  if (playClip("bet", Math.min(1.4, 0.85 + Math.log2(1 + amount / Math.max(1, bigBlind)) * 0.08))) return
   const ac = ready()
   if (!ac) return
   const bbs = amount / Math.max(1, bigBlind)
@@ -134,6 +177,7 @@ export function playDeal(count = 1) {
 
 /** Two knuckle taps on the table. */
 export function playCheck() {
+  if (playClip("check")) return
   const ac = ready()
   if (!ac) return
   const t0 = ac.currentTime + 0.01
@@ -145,9 +189,29 @@ export function playCheck() {
 
 /** Cards tossed into the muck. */
 export function playFold() {
+  if (playClip("fold")) return
   const ac = ready()
   if (!ac) return
   burst(ac.currentTime + 0.01, 1500, 0.9, 0.2, 0.18, 500)
+}
+
+/** Going to the flop: chips gathered into the pot, then the three flop cards slide out. */
+export function playGatherAndFlop() {
+  if (playClip("flop")) return
+  playChipSweep()
+  setTimeout(() => playDeal(3), 250)
+}
+
+/** The turn or the river: one card. */
+export function playTurnRiver() {
+  if (playClip("card")) return
+  playDeal(1)
+}
+
+/** Hole cards dealt around the table at the start of a hand (once, over the deal animation). */
+export function playHoleDeal() {
+  if (playClip("deal")) return
+  playDeal(4)
 }
 
 /** Gentle two-note chime: it's your turn. */
