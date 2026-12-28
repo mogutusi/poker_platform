@@ -42,7 +42,7 @@ import SoundControl from "@/components/table/SoundControl"
 import MemePicker from "@/components/table/MemePicker"
 import SeatMeme from "@/components/table/SeatMeme"
 import { formatChips } from "@/utils/poker"
-import TablePhoto from "@/components/table/TablePhoto"
+import TableScene from "@/components/table/TableScene"
 import { cn } from "@/lib/utils"
 import { toUiCards } from "@/utils/card"
 import type { Card as UiCard } from "@/types/poker"
@@ -70,6 +70,8 @@ import {
 
 /** 底池画在桌心、公共牌正上方(% of the table box)。 */
 const POT_SPOT = { left: 50, top: 36 }
+/** 牌桌盒子宽度:高度用满页头 + 操作区之外剩下的(≈ 220px),不超过这一栏(背景层的影子盒子用同一个式子) */
+const TABLE_BOX_WIDTH = `min(100%, calc((100vh - 220px) * ${TABLE_ASPECT.toFixed(4)}))`
 
 /**
  * 座位旁的动作气泡:文案 + 颜色。加注按本街第几注越来越红:Bet → Raise → 3-Bet → 4-Bet → All-in。
@@ -656,18 +658,19 @@ function GameView() {
           <TableChat className="h-80 md:h-auto md:flex-1" />
         </aside>
 
-        <div className="order-1 flex min-w-0 flex-1 flex-col items-center gap-3 md:order-2">
+        <div className="relative isolate order-1 flex min-w-0 flex-1 flex-col items-center gap-3 md:order-2">
+          {/* 背景:延伸过的整间屋子,铺满这一栏;牌桌盒子正好落在原照片那一段上 */}
+          <TableScene boxWidth={TABLE_BOX_WIDTH} />
           <div
             data-testid="table-box"
             className="relative isolate w-full mx-auto"
             style={{
               // 盒子就是(裁过的)照片,比例 TABLE_ASPECT;高度用满页头 + 操作区之外剩下的(≈ 220px),
               // 宽度不再封顶,大屏上桌子跟着变大(0127)
-              width: `min(100%, calc((100vh - 220px) * ${TABLE_ASPECT.toFixed(4)}))`,
+              width: TABLE_BOX_WIDTH,
               aspectRatio: TABLE_ASPECT.toFixed(4),
             }}
           >
-            <TablePhoto />
 
             {/* 公共牌:桌心 5 个固定槽位。翻牌占 0–2 不再挪动,转牌/河牌依次补上;按上面的节奏一街一街亮。 */}
             {/* 一手没发公共牌就结束了(翻牌前弃牌),之后只是有人亮牌:不画空的五个牌槽 */}
