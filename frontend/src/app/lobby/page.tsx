@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import Image from "next/image"
 import {
   fetchLeaderboard,
   fetchProfile,
@@ -22,11 +21,11 @@ import ChipLedger from "@/components/admin/ChipLedger"
 import ChipRequests from "@/components/admin/ChipRequests"
 import Avatar from "@/components/Avatar"
 import PlayerInfoCard from "@/components/PlayerInfoCard"
-import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
+import { TABLE_ASPECT, TABLE_SEAT_SPOTS } from "@/components/tableSeats"
 import ConnectionBanner from "@/components/ConnectionBanner"
 import AppNav from "@/components/AppNav"
 import { cn } from "@/lib/utils"
-import gamingTableBg from "@/pics/game-table.jpg"
+import TablePhoto from "@/components/table/TablePhoto"
 
 /** 大厅只给摘要,详情在「排行榜」页签,所以只取前几名。 */
 const LEADERBOARD_PREVIEW = 5
@@ -201,16 +200,9 @@ export default function LobbyPage() {
           </div>
 
           {/* 桌子本体:牌桌页同一张照片,同一套座位点位 */}
-          <div className="relative w-full" style={{ aspectRatio: "16/9", containerType: "inline-size" }}>
-            {/* 照片是 3:2,放进 16:9 两侧会留空;不加框,让留空直接融进页面背景 */}
-            <Image
-              src={gamingTableBg}
-              alt=""
-              fill
-              priority
-              className="rounded-2xl object-contain brightness-[0.78]"
-              sizes="(min-width: 1024px) 900px, 100vw"
-            />
+          <div className="relative isolate w-full" style={{ aspectRatio: TABLE_ASPECT.toFixed(4), containerType: "inline-size" }}>
+            {/* 和牌桌页同一张裁过的照片 + 渐隐边(0127),座位点位才对得上 */}
+            <TablePhoto dim={0.22} sizes="(min-width: 1024px) 900px, 100vw" />
 
             {/* 房名印在台呢中间,像牌室的桌标 */}
             <div className="pointer-events-none absolute left-1/2 top-[47%] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center text-center">

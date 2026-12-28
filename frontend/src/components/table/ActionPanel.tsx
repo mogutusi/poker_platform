@@ -84,14 +84,14 @@ export default function ActionPanel(p: ActionPanelProps) {
 
   return (
     // One row under the table: sizing on the left, the three decisions on the right.
-    <div className="flex w-[780px] max-w-full flex-col gap-1.5">
+    <div className="flex w-[780px] max-w-full flex-col gap-1">
       {/* Who's on the clock. When it isn't you the buttons are dim, so say who we're waiting for. */}
-      <p className={cn("text-center text-sm", p.myTurn ? "font-semibold text-gold" : "text-muted-ink")}>
+      <p className={cn("text-center text-xs leading-4", p.myTurn ? "font-semibold text-gold" : "text-muted-ink")}>
         {p.myTurn ? "轮到你行动" : `等待 ${p.actingName ?? "…"} 行动`}
       </p>
 
       <div className="flex items-stretch gap-2">
-      <div className="panel flex min-w-0 flex-1 flex-col gap-2 p-2.5">
+      <div className="panel flex min-w-0 flex-1 flex-col gap-1.5 p-2">
         <div className="flex items-center gap-1.5">
           {presets.map((pr) => (
             <button
@@ -100,7 +100,7 @@ export default function ActionPanel(p: ActionPanelProps) {
               disabled={disabled || !canRaise}
               onClick={() => setAmount(pr.to)}
               className={cn(
-                "h-8 flex-1 rounded-md border font-condensed text-sm font-semibold transition-colors disabled:opacity-35",
+                "h-7 flex-1 rounded-md border font-condensed text-sm font-semibold transition-colors disabled:opacity-35",
                 raiseTo === pr.to && canRaise
                   ? "border-raise/70 bg-raise/15 text-raise"
                   : "border-line bg-panel-raised text-ink enabled:hover:border-raise/50",
@@ -116,27 +116,27 @@ export default function ActionPanel(p: ActionPanelProps) {
             value={raiseTo}
             disabled={disabled || !canRaise}
             onChange={(e) => setAmount(Number(e.target.value) || raiseTo)}
-            className="num h-8 w-20 rounded-md border border-line bg-room px-2 text-right text-base font-semibold text-ink focus:border-raise focus:outline-none disabled:opacity-35"
+            className="num h-7 w-20 rounded-md border border-line bg-room px-2 text-right text-base font-semibold text-ink focus:border-raise focus:outline-none disabled:opacity-35"
           />
         </div>
-        <input
-          type="range"
-          aria-label="加注滑杆"
-          min={floor}
-          max={Math.max(floor, maxTo)}
-          step={Math.max(1, p.bigBlind / 2)}
-          value={Math.min(Math.max(raiseTo, floor), maxTo)}
-          disabled={disabled || !canRaise || maxTo <= floor}
-          onChange={(e) => setAmount(Number(e.target.value))}
-          className="h-2 w-full cursor-pointer accent-[#f09a2e] disabled:opacity-35"
-        />
-        <div className="flex gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="range"
+            aria-label="加注滑杆"
+            min={floor}
+            max={Math.max(floor, maxTo)}
+            step={Math.max(1, p.bigBlind / 2)}
+            value={Math.min(Math.max(raiseTo, floor), maxTo)}
+            disabled={disabled || !canRaise || maxTo <= floor}
+            onChange={(e) => setAmount(Number(e.target.value))}
+            className="h-2 min-w-0 flex-1 cursor-pointer accent-[#f09a2e] disabled:opacity-35"
+          />
           <button
             type="button"
             aria-label="Raise"
             disabled={disabled || !canRaise}
             onClick={() => p.onRaise(raiseTo)}
-            className={cn(bigBtn, "h-10 text-base", levelClass(p.lastBet === 0 ? 1 : p.raiseLevel), off(canRaise))}
+            className={cn(bigBtn, "h-9 flex-none basis-[170px] text-base", levelClass(p.lastBet === 0 ? 1 : p.raiseLevel), off(canRaise))}
           >
             {p.lastBet === 0 ? "Bet" : `${levelName(p.raiseLevel)} to`} <span className="num">{raiseTo.toLocaleString()}</span>
           </button>
@@ -144,7 +144,7 @@ export default function ActionPanel(p: ActionPanelProps) {
             type="button"
             disabled={disabled || !canShove}
             onClick={p.onAllIn}
-            className={cn(bigBtn, "h-10 flex-none px-4 text-base", ALLIN_CLASS, off(canShove))}
+            className={cn(bigBtn, "h-9 flex-none px-4 text-base", ALLIN_CLASS, off(canShove))}
           >
             All-in
           </button>

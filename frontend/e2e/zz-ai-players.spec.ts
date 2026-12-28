@@ -43,24 +43,29 @@ test.describe('AI 对手', () => {
     }
     await expect(result).toBeVisible({ timeout: 30_000 })
 
-    // 两手之间(0121):AI 只跟着真人点「下一手」。真人没点,AI 不会互相一点就开下一手(上一手牌面一闪就没的老毛病)。
-    await expect(page.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
-    await page.waitForTimeout(6000) // 以前 AI 1.5–3.5 秒就把下一手点开了
-    await expect(page.locator('text=/In game/')).toBeHidden()
-    if (await page.getByTestId('next-hand-vote').isVisible()) {
-      await expect(page.getByTestId('next-hand-vote')).toContainText(/0\/\d/) // 没人点过
-      // 真人点了,AI 跟上,立刻开
-      await page.getByTestId('next-hand-vote').click()
-      await expect(page.locator('text=/In game/')).toBeVisible({ timeout: 10_000 })
-    } else {
-      // 真人输光了(不在下一手里):AI 不点,倒计时照常走完,上一手的牌一直留在桌上
-      await expect(page.getByTestId('showdown-recap')).toBeVisible()
-      await expect(page.locator('text=/In game/')).toBeVisible({ timeout: 25_000 })
-    }
-    // 这一手也打完,再让 AI 离桌
-    for (let i = 0; i < 120 && !(await page.getByTestId('next-hand-bar').isVisible()); i++) {
-      if ((await whoActs([page])) === page) await checkOrCall(page)
-      else await page.waitForTimeout(500)
+    // 真人第一手就全下输光了(0125):弹「筹码输光了」,桌上可能只剩一个有筹码的人,没有下一手可等,直接让 AI 离桌
+    await page.waitForTimeout(1500)
+    const bustedNow = await page.getByTestId('busted-add').isVisible()
+    if (!bustedNow) {
+      // 两手之间(0121):AI 只跟着真人点「下一手」。真人没点,AI 不会互相一点就开下一手(上一手牌面一闪就没的老毛病)。
+      await expect(page.getByTestId('next-hand-bar')).toBeVisible({ timeout: 10_000 })
+      await page.waitForTimeout(6000) // 以前 AI 1.5–3.5 秒就把下一手点开了
+      await expect(page.locator('text=/In game/')).toBeHidden()
+      if (await page.getByTestId('next-hand-vote').isVisible()) {
+        await expect(page.getByTestId('next-hand-vote')).toContainText(/0\/\d/) // 没人点过
+        // 真人点了,AI 跟上,立刻开
+        await page.getByTestId('next-hand-vote').click()
+        await expect(page.locator('text=/In game/')).toBeVisible({ timeout: 10_000 })
+      } else {
+        // 真人输光了(不在下一手里):AI 不点,倒计时照常走完,上一手的牌一直留在桌上
+        await expect(page.getByTestId('showdown-recap')).toBeVisible()
+        await expect(page.locator('text=/In game/')).toBeVisible({ timeout: 25_000 })
+      }
+      // 这一手也打完,再让 AI 离桌
+      for (let i = 0; i < 120 && !(await page.getByTestId('next-hand-bar').isVisible()); i++) {
+        if ((await whoActs([page])) === page) await checkOrCall(page)
+        else await page.waitForTimeout(500)
+      }
     }
 
     // 让 AI 离桌:面板回到「加入」状态

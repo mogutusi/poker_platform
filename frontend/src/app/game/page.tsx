@@ -23,7 +23,7 @@ import NextHandBar from "@/components/table/NextHandBar"
 import { zhHandName } from "@/utils/handName"
 import ChipLedger from "@/components/admin/ChipLedger"
 import { ChipStack, FlyingChips } from "@/components/table/Chips"
-import { TABLE_SEAT_SPOTS } from "@/components/tableSeats"
+import { TABLE_ASPECT, TABLE_SEAT_SPOTS, cardsAbove } from "@/components/tableSeats"
 import { ALLIN_CLASS, levelClass, levelName } from "@/components/table/betLevel"
 import { positionNames } from "@/utils/positions"
 import {
@@ -42,8 +42,7 @@ import SoundControl from "@/components/table/SoundControl"
 import MemePicker from "@/components/table/MemePicker"
 import SeatMeme from "@/components/table/SeatMeme"
 import { formatChips } from "@/utils/poker"
-import Image from "next/image"
-import gamingTableBg from "@/pics/game-table.jpg"
+import TablePhoto from "@/components/table/TablePhoto"
 import { cn } from "@/lib/utils"
 import { toUiCards } from "@/utils/card"
 import type { Card as UiCard } from "@/types/poker"
@@ -353,7 +352,8 @@ function GameView() {
   /** 一张牌飞到哪:自己的牌画在自己信息条上方,别人的画在信息条下方 */
   const dealTarget = (seatPos: number) => {
     const spot = spotOf(seatPos + 1)
-    return { left: spot.left, top: spot.top + (me && seatPos === me.seat_position ? -9 : 7) }
+    const up = (me && seatPos === me.seat_position) || cardsAbove(spot)
+    return { left: spot.left, top: spot.top + (up ? -9 : 7) }
   }
   /** 别人在这手里、没摊牌时座位上画的两张牌背(只占位,画的是牌背) */
   const backPair = useMemo(() => toUiCards([{ rank: "A", suit: "s" } as WireCard, { rank: "A", suit: "s" } as WireCard]), [])
@@ -374,7 +374,7 @@ function GameView() {
     (seatNumber: number) => {
       const s = spotOf(seatNumber)
       const k = s.top > 80 && Math.abs(s.left - 50) < 5 ? 0.5 : 0.42
-      return { left: s.left + (50 - s.left) * k, top: s.top + (47 - s.top) * k }
+      return { left: s.left + (50 - s.left) * k, top: s.top + (50 - s.top) * k }
     },
     [spotOf],
   )
@@ -657,26 +657,17 @@ function GameView() {
         </aside>
 
         <div className="order-1 flex min-w-0 flex-1 flex-col items-center gap-3 md:order-2">
-          <div 
-            className="relative w-full mx-auto"
+          <div
+            data-testid="table-box"
+            className="relative isolate w-full mx-auto"
             style={{
-              // Fit the viewport: the action dock sits under the table instead of on top of it,
-              // so the box is sized from the height left over (header + dock ≈ 250px).
-              maxWidth: "1300px",
-              width: "min(100%, calc((100vh - 250px) * 16 / 9))",
-              aspectRatio: "16/9",  // ADJUST: Change ratio (e.g., "4/3", "21/9", "16/10")
+              // 盒子就是(裁过的)照片,比例 TABLE_ASPECT;高度用满页头 + 操作区之外剩下的(≈ 220px),
+              // 宽度不再封顶,大屏上桌子跟着变大(0127)
+              width: `min(100%, calc((100vh - 220px) * ${TABLE_ASPECT.toFixed(4)}))`,
+              aspectRatio: TABLE_ASPECT.toFixed(4),
             }}
           >
-            <Image
-              src={gamingTableBg}
-              alt="Gaming table"
-              fill
-              className="object-contain" // Changed to object-contain to see full image
-              priority
-              quality={90}
-            />
-            {/* Dark overlay for better contrast */}
-            <div className="absolute inset-0 bg-black/20"></div>
+            <TablePhoto />
 
             {/* 公共牌:桌心 5 个固定槽位。翻牌占 0–2 不再挪动,转牌/河牌依次补上;按上面的节奏一街一街亮。 */}
             {/* 一手没发公共牌就结束了(翻牌前弃牌),之后只是有人亮牌:不画空的五个牌槽 */}
@@ -1002,7 +993,8 @@ function GameView() {
                         // `isHidden` 今天恒为 false(取不到牌就根本不渲染),写成条件式是因为判据在这里:
                         // 朝上与否取决于**服务器发没发这张牌**。局中给对手画牌背还没做,见 TODO 0105·A。
                         // 摊牌亮出来的牌用小号(sm),紧贴在信息条下面,名称再贴在牌下:大号会压到桌沿和别的座位
-                        <div className="-mt-1 flex flex-col items-center gap-1">
+                        // 底下一排(0127):牌画在名牌上面(朝桌心),不往下伸进操作区
+                        <div className={cn("flex items-center gap-1", cardsAbove(position) ? "order-first -mb-1 flex-col-reverse" : "-mt-1 flex-col")}>
                           <div className="flex gap-0.5">
                             <PokerCard card={hand[0]} isHidden={!isRevealed || !!revealedEntry?.hidden[0]} size="sm" className={cn("rounded-md", holeClass(0), dealHide(0))} />
                             <PokerCard card={hand[1]} isHidden={!isRevealed || !!revealedEntry?.hidden[1]} size="sm" className={cn("rounded-md", holeClass(1), dealHide(1))} />
@@ -1014,7 +1006,7 @@ function GameView() {
                   )}
                   {/* 行动倒计时:挂在正在行动的人下面(到点由服务器替他过牌或弃牌) */}
                   {gameStarted && boardDone && acting?.nickname === seat.player.name && state.turnStartedAt !== null && (
-                    <div className={cn("absolute left-1/2 z-30 w-[110px] -translate-x-1/2", isCurrent ? "-bottom-3" : "top-[46px]")}>
+                    <div className={cn("absolute left-1/2 z-30 w-[110px] -translate-x-1/2", isCurrent || cardsAbove(position) ? "-bottom-3" : "top-[46px]")}>
                       <TurnClock startedAt={state.turnStartedAt} total={state.actionTimeout} />
                     </div>
                   )}
