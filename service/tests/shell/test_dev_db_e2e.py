@@ -5,7 +5,6 @@
 aiosqlite 内存库(StaticPool 共享单连接 + make_engine 装 PRAGMA foreign_keys=ON)。
 """
 
-import json
 import asyncio
 
 from sqlalchemy import func, select
@@ -103,7 +102,7 @@ async def test_e2e_connect_join_buy_through_dev_shell():
     )
     try:
         await asyncio.sleep(0)  # 登记 + 投 Connect(大厅 no-op,alice 尚不在 world)
-        conn.ws.feed(json.dumps({"type": "join_room", "room": gameconfig.DEV_ROOM}))  # Receiver 读 DB 富化 → JoinRoom(桌名取配置,0128 起叫「群u桌」)
+        conn.ws.feed('{"type":"join_room","room":"dev"}')  # Receiver 读 DB 富化 → JoinRoom
         await _settle(lambda: "alice" in shell.world.users)
         assert shell.world.users["alice"].points == gameconfig.DEV_START_POINTS  # 从 DB 载入
         conn.ws.feed('{"type":"sit_down","seat":0}')

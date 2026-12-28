@@ -41,7 +41,7 @@ import SoundControl from "@/components/table/SoundControl"
 import MemePicker from "@/components/table/MemePicker"
 import SeatMeme from "@/components/table/SeatMeme"
 import { formatChips } from "@/utils/poker"
-import { TABLE_ROOM } from "@/transport/config"
+import { TABLE_ROOM, roomLabel } from "@/transport/config"
 import TableScene from "@/components/table/TableScene"
 import { cn } from "@/lib/utils"
 import { toUiCards } from "@/utils/card"
@@ -601,7 +601,7 @@ function GameView() {
             <span aria-hidden>‹</span> 离开牌桌
           </button>
           <div className="min-w-0">
-            <p className="truncate font-condensed text-xl font-semibold leading-none text-ink">{state.room ?? roomId}</p>
+            <p className="truncate font-condensed text-xl font-semibold leading-none text-ink">{roomLabel(state.room ?? roomId)}</p>
             <p className="mt-1 text-xs text-muted-ink">
               盲注 <span className="num text-ink">{state.smallBlind}/{state.bigBlind}</span>
               <span className="mx-2 text-line">|</span>

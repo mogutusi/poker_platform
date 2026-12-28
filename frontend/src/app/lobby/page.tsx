@@ -11,7 +11,7 @@ import {
   type RoomMeta,
 } from "@/transport/rest"
 import { getSession, endSession } from "@/transport/session"
-import { TABLE_ROOM } from "@/transport/config"
+import { TABLE_ROOM, roomLabel } from "@/transport/config"
 import { connectLobby, endLocalState } from "@/store/actions"
 import { clearRequestResult, setMe } from "@/store/room"
 import { useRoom } from "@/store/useRoom"
@@ -177,7 +177,7 @@ export default function LobbyPage() {
           {/* 桌况:一行,全部取自 RoomMeta */}
           <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
             <h1 className="font-condensed text-4xl font-semibold leading-none text-primary">
-              {room ? room.id : TABLE_ROOM}
+              {roomLabel(room ? room.id : TABLE_ROOM)}
             </h1>
             {room && (
               <dl className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
@@ -211,9 +211,9 @@ export default function LobbyPage() {
                   {/* 字号跟着桌子宽度和房名长短走,长名字也保持一行、不出台呢 */}
                   <span
                     className="whitespace-nowrap font-condensed font-bold leading-none tracking-wide text-[#f3d98b]/25"
-                    style={{ fontSize: `min(5rem, ${Math.min(11, 70 / Math.max(1, room.id.length))}cqw)` }}
+                    style={{ fontSize: `min(5rem, ${Math.min(11, 70 / Math.max(1, roomLabel(room.id).length))}cqw)` }}
                   >
-                    {room.id}
+                    {roomLabel(room.id)}
                   </span>
                   <span className="mt-1.5 whitespace-nowrap text-[min(0.875rem,1.6cqw)] tracking-[0.3em] text-[#f3d98b]/35">
                     无限注德州扑克

@@ -8,5 +8,14 @@ export function wsUrl(sessionId: string): string {
   return `${base}/ws?sid=${encodeURIComponent(sessionId)}`
 }
 
-/** 只开一张桌(0116):大厅只进这一张。与后端 ONLY_ROOM 一致,默认「群u桌」(0128 前叫 dev);可用 NEXT_PUBLIC_TABLE 覆盖。 */
-export const TABLE_ROOM = process.env.NEXT_PUBLIC_TABLE || '群u桌'
+/** 只开一张桌(0116):大厅只进这一张。与后端 ONLY_ROOM 一致,默认 dev;可用 NEXT_PUBLIC_TABLE 覆盖。 */
+export const TABLE_ROOM = process.env.NEXT_PUBLIC_TABLE || 'dev'
+
+/** 桌子在界面上显示的名字(0128):内部名还是 dev(服务器、历史记录都用它),只是显示成「群u桌」。 */
+export const TABLE_LABEL = process.env.NEXT_PUBLIC_TABLE_LABEL || '群u桌'
+
+/** 房间内部名 → 界面上显示的名字:那张桌显示 TABLE_LABEL,别的(测试开的房)原样。 */
+export function roomLabel(room: string | null | undefined): string {
+  if (!room) return ''
+  return room === TABLE_ROOM ? TABLE_LABEL : room
+}
