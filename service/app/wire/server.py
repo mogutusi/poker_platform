@@ -223,6 +223,13 @@ class ChipRequestClosed(ServerMessage):
     by: str = ""  # 谁处理的(管理员 / 本人)
 
 
+class EmoteShown(ServerMessage):
+    # 有人发了表情(0126):全房广播,前端在他座位上放几秒。
+    type: Literal["emote_shown"] = "emote_shown"
+    nickname: str
+    emote: str
+
+
 class BustedPrompt(ServerMessage):
     # 你输光了(0125,只发给本人):补筹码 / 观战 / 离开,seconds 秒内不选就自动起身观战。
     type: Literal["busted_prompt"] = "busted_prompt"
@@ -395,6 +402,7 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     CardsShown,
     NextHandCountdown,
     BustedPrompt,
+    EmoteShown,
     RabbitHunted,
     ErrorMessage,
 )

@@ -64,6 +64,10 @@ class GameConfig(BaseSettings):
     DM_RATE_BURST: float = Field(ge=1, le=100)  # 私信令牌桶容量(突发上限):静默后最多连发几条
     DM_RATE_PER_SEC: float = Field(gt=0, le=100)  # 私信令牌桶稳态补充速率(每秒可发条数)
 
+    # ── 表情(meme,0126):每连接令牌桶,防刷屏 ──
+    EMOTE_RATE_BURST: float = Field(default=3, ge=1, le=100)  # 连发上限
+    EMOTE_RATE_PER_SEC: float = Field(default=0.5, gt=0, le=100)  # 稳态:每 2 秒一个
+
     # ── 日志(见 log.md)──
     LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]  # root 级别:DEBUG=全量审计 / INFO=业务里程碑 / WARNING+=异常路径
     LOG_FORMAT: Literal["json", "console"]  # "json"=结构化一行一条(生产,jq 过滤)/ "console"=人类友好单行(本地)

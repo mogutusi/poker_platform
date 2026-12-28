@@ -571,3 +571,21 @@ def test_choosing_add_gives_three_minutes_and_watch_stands_up_now():
     assert events == [] and world.rooms["r1"].seats[1] is not None
     world, events, err = run(world, BustChoice(origin="B", choice="watch"))
     assert err is None and world.rooms["r1"].seats[1] is None
+
+
+# ── 表情(0126)──
+def test_seated_player_emote_is_broadcast():
+    from app.core.commands import SendEmote
+    from app.wire.server import EmoteShown
+
+    world, events, err = run(_table_with_watcher(), SendEmote(origin="yang", emote="angry"))
+    assert err is None
+    shown = msgs(events, EmoteShown)
+    assert [(m.nickname, m.emote) for m in shown] == [("yang", "angry")]
+
+
+def test_watcher_cannot_emote():
+    from app.core.commands import SendEmote
+
+    _, events, err = run(_table_with_watcher(), SendEmote(origin="carol", emote="angry"))
+    assert err is not None and err.code == ErrorCode.NOT_YOUR_SEAT and events == []

@@ -34,6 +34,7 @@ class Connection:
     sender_task: asyncio.Task | None = None  # 本连接 Sender 协程句柄;起 Sender 前为 None,退出/顶替时 cancel
     receiver_task: asyncio.Task | None = None  # 本连接 Receiver(= ws endpoint)协程句柄;run_receiver 进门自填,慢客户端被丢弃时 cancel(见 dispatch._drop_connection,0083)
     chat_bucket: TokenBucket | None = None  # 房聊发件人维度令牌桶(每连接,见 messaging.md / ratelimit);create 时建满桶
+    emote_bucket: TokenBucket | None = None  # 表情令牌桶(0126)
     dm_bucket: TokenBucket | None = None  # 私信发件人维度令牌桶(每连接,见 messaging.md §私信);与房聊各一桶
     # 注:用户在哪个房间是 world.users[nick].room,不是连接字段(连接绑 nick、不绑房)。
 
@@ -58,6 +59,7 @@ class Connection:
                 gameconfig.ROOM_CHAT_RATE_BURST, gameconfig.ROOM_CHAT_RATE_PER_SEC, now
             ),
             dm_bucket=TokenBucket.create(gameconfig.DM_RATE_BURST, gameconfig.DM_RATE_PER_SEC, now),
+            emote_bucket=TokenBucket.create(gameconfig.EMOTE_RATE_BURST, gameconfig.EMOTE_RATE_PER_SEC, now),
         )
 
 

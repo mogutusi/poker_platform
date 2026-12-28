@@ -9,6 +9,7 @@ from datetime import datetime
 from app.core.cards import Card, CardRank
 from app.core.commands import (
     BustChoice,
+    SendEmote,
     BustExpired,
     BuyIn,
     Cleanup,
@@ -51,6 +52,7 @@ from app.core.events import Broadcast, BustTimer, ClearAction, Event, NextHandTi
 from app.core.records import ChipGrantWrite, HandRecordWrite, ParticipantWrite, PointsWrite, ShownCardsWrite
 from app.wire.server import (  # core 投影直接产 wire DTO(models.md);Broadcast/Personal 的 msg
     BustedPrompt,
+    EmoteShown,
     CardsShown,
     ChatMessage,
     ChipsAdded,
@@ -172,6 +174,8 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _show_cards(work, cmd)
         case RabbitHunt():
             return _rabbit_hunt(work, cmd)
+        case SendEmote():
+            return _send_emote(work, cmd)
         case BustChoice():
             return _bust_choice(work, cmd)
         case BustExpired():
@@ -1413,6 +1417,17 @@ def _room_chat(work: Work, cmd: RoomChat) -> ReduceResult:
     msg = ChatMessage(from_nick=nick, text=cmd.text)
     room.chat_history.append(msg)
     return [Broadcast(room=work.room_name, msg=msg)], None
+
+
+# ── 表情(SendEmote,0126)── 只读:坐着的人才能发(表情挂在座位上),全房广播
+def _send_emote(work: Work, cmd: SendEmote) -> ReduceResult:
+    room = work.room
+    nick = cmd.origin
+    if room is None or nick is None or nick not in room.users_in_room:
+        return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在任何房间,无法发表情")
+    if _seat_of(room, nick) is None:
+        return [], Err(ErrorCode.NOT_YOUR_SEAT, "坐下才能发表情")
+    return [Broadcast(room=work.room_name, msg=EmoteShown(nickname=nick, emote=cmd.emote))], None
 
 
 # ── 房间参数配置(SetSmallBlind / SetBuyIn)── core.md 命令表 / changes/0043(0044 放开授权:去房主)

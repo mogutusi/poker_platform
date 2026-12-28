@@ -158,6 +158,12 @@ class ExtendNextHand(Command):
 
 
 @dataclass(frozen=True, slots=True)
+class SendEmote(Command):
+    # 发表情(0126):只读命令,只有坐着的人能发,产 Broadcast(EmoteShown)。
+    emote: str
+
+
+@dataclass(frozen=True, slots=True)
 class BustChoice(Command):
     # 输光了的人怎么选(0125):add = 要补筹码(决定时间延到 3 分钟,等买入 / 管理员批);watch = 现在就起身观战。
     # 离开牌桌不走这里(LeaveRoom)。

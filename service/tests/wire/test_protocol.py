@@ -167,6 +167,7 @@ def test_client_registry_covered_by_to_command():
         C.NextHandVote: C.NextHandVote(),
         C.RabbitHunt: C.RabbitHunt(),
         C.BustChoice: C.BustChoice(choice="add"),
+        C.SendEmote: C.SendEmote(emote="angry"),
         C.SetAutoNext: C.SetAutoNext(enabled=False),
         C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),
@@ -181,3 +182,12 @@ def test_client_registry_covered_by_to_command():
         cmd = C.to_command(msg, origin="A", now=_NOW)
         assert isinstance(cmd, commands.Command)
         assert cmd.origin == "A"
+
+
+def test_emote_id_must_be_a_short_slug():
+    import pydantic
+    import pytest
+
+    for bad in ["", "Angry", "a b", "x" * 33, "<img>"]:
+        with pytest.raises(pydantic.ValidationError):
+            C.SendEmote(emote=bad)

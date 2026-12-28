@@ -157,6 +157,12 @@ async def _frame_to_command(
         return await _build_join(conn, msg, sessionmaker, inbox, persistwriter)
     if isinstance(msg, wire_client.RoomChat):
         return _guard_room_chat(conn, msg)  # 房聊进 reduce 前过文本防护 + 限速(见 changes/0033 / messaging.md)
+    if isinstance(msg, wire_client.SendEmote):
+        # 表情限速(0126):过了才进 reduce
+        if conn.emote_bucket is None or not conn.emote_bucket.try_consume(time.monotonic()):
+            conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.RATE_LIMITED, "表情发得太快,歇一下")))
+            return None
+        return wire_client.to_command(msg, origin=conn.nick, now=datetime.now(timezone.utc))
     if isinstance(msg, (wire_client.SetSmallBlind, wire_client.SetBuyIn)):
         return _guard_room_config(conn, msg)  # 房配进 reduce 前按 gameconfig 上下限防护(见 changes/0043)
     if isinstance(msg, wire_client.FetchRoomChat):

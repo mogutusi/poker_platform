@@ -315,6 +315,12 @@ export interface BustedPrompt {
   seconds: number;
 }
 
+export interface EmoteShown {
+  type: "emote_shown";
+  nickname: string;
+  emote: string;
+}
+
 export interface RabbitHunted {
   type: "rabbit_hunted";
   nickname: string;
@@ -446,6 +452,11 @@ export interface BustChoice {
   choice: "add" | "watch";
 }
 
+export interface SendEmote {
+  type: "send_emote";
+  emote: string;
+}
+
 // ── discriminated unions ──
 
 export type ServerMessage =
@@ -478,6 +489,7 @@ export type ServerMessage =
   | CardsShown
   | NextHandCountdown
   | BustedPrompt
+  | EmoteShown
   | RabbitHunted
   | ErrorMessage;
 
@@ -504,7 +516,8 @@ export type ClientMessage =
   | ExtendNextHand
   | ShowCards
   | RabbitHunt
-  | BustChoice;
+  | BustChoice
+  | SendEmote;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

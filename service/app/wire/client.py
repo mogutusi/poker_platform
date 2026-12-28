@@ -132,6 +132,12 @@ class BustChoice(ClientMessage):
     choice: Literal["add", "watch"]
 
 
+class SendEmote(ClientMessage):
+    # 发表情(0126):emote 是表情 id(前端 memes 表里的键;以后加自定义 meme 只加前端资源,服务器不用改)。
+    type: Literal["send_emote"] = "send_emote"
+    emote: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
+
+
 class RabbitHunt(ClientMessage):
     # 兔子牌(0118):看看这手没发出来的公共牌。
     type: Literal["rabbit_hunt"] = "rabbit_hunt"
@@ -168,11 +174,12 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     ShowCards,
     RabbitHunt,
     BustChoice,
+    SendEmote,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote
     ],
     Field(discriminator="type"),
 ]
@@ -238,6 +245,9 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.ExtendNextHand(origin=origin)
         case BustChoice():
             return commands.BustChoice(origin=origin, choice=msg.choice)
+        case SendEmote():
+            # 真实路径先过 Receiver 的 _guard_emote 限速;这里是通用映射
+            return commands.SendEmote(origin=origin, emote=msg.emote)
         case RabbitHunt():
             return commands.RabbitHunt(origin=origin)
         case ShowCards():
