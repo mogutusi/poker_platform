@@ -25,7 +25,7 @@ test('lobby has one table: no room box, no enter button, pick a seat to sit', as
   const seat = page.locator('[data-lobby-seat]').first()
   await expect(seat).toBeEnabled()
   await seat.click()
-  await expect(page).toHaveURL(/\/game\?room=dev&seat=\d/, { timeout: 10_000 })
+  await expect(page).toHaveURL(/\/game\?room=[^&]+&seat=\d/, { timeout: 10_000 }) // 桌名「群u桌」(URL 里是编码过的)
   await expect(page.getByRole('button', { name: '离开牌桌' })).toBeVisible({ timeout: 10_000 })
   await page.getByRole('button', { name: '离开牌桌' }).click()
 })

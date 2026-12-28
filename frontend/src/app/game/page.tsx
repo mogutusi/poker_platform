@@ -41,6 +41,7 @@ import SoundControl from "@/components/table/SoundControl"
 import MemePicker from "@/components/table/MemePicker"
 import SeatMeme from "@/components/table/SeatMeme"
 import { formatChips } from "@/utils/poker"
+import { TABLE_ROOM } from "@/transport/config"
 import TableScene from "@/components/table/TableScene"
 import { cn } from "@/lib/utils"
 import { toUiCards } from "@/utils/card"
@@ -100,7 +101,7 @@ function cardCode(c: { rank: string; suit: string }): string {
 function GameView() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const roomId = searchParams.get("room") || "dev"
+  const roomId = searchParams.get("room") || TABLE_ROOM
 
   // 全部牌局状态来自服务器。这一页不发牌、不推进街道、不算底池(见 docs/architecture.md 不变量 1)。
   const state = useRoom()
