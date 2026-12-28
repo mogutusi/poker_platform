@@ -1,9 +1,11 @@
 // 表情(meme,0126):像 GG 那样点一下,表情在自己座位上弹出来几秒,全桌都看得到。
 //
 // 服务器只转发表情 id(小写字母 / 数字 / - / _,最多 32 个字符),怎么画全在这里。
-// 加自定义 meme:把图(png / gif / webp / svg 都行,方形最好)放进 public/memes/,
-// 再在下面 MEMES 里加一行,例如:
+// 0128:现在这一套是 Yang 的表情包(原图在「表情包_PNG和GIF」,缩到 200px 以内转成了 webp)。
+// 加新的:把图(png / gif / webp 都行)放进 public/memes/,再在下面 MEMES 里加一行,例如:
 //   { id: "yang-laugh", label: "杨哥笑", src: "/memes/yang-laugh.gif" },
+// id 只能小写字母 / 数字 / - / _(服务器只认这种);label 是显示的名字。
+// sticker: true = 透明底的贴纸(不加圆角底框);不写就当方图,画成圆角卡片。
 // 有 src 就显示图片,没有就显示 emoji。anim 不写默认 "pop"。
 
 export type MemeAnim = "pop" | "shake" | "bounce" | "spin" | "float" | "pulse"
@@ -13,22 +15,33 @@ export interface Meme {
   label: string
   emoji?: string
   src?: string
+  /** 透明底贴纸:不加圆角底框 */
+  sticker?: boolean
   anim?: MemeAnim
 }
 
 export const MEMES: Meme[] = [
-  { id: "angry", label: "生气", emoji: "😡", anim: "shake" },
-  { id: "laugh", label: "大笑", emoji: "😂", anim: "bounce" },
-  { id: "cry", label: "哭了", emoji: "😭", anim: "bounce" },
-  { id: "cool", label: "稳", emoji: "😎", anim: "pop" },
-  { id: "think", label: "想想", emoji: "🤔", anim: "float" },
-  { id: "shock", label: "震惊", emoji: "😱", anim: "shake" },
-  { id: "sleep", label: "快点", emoji: "😴", anim: "float" },
-  { id: "clap", label: "nh", emoji: "👏", anim: "pulse" },
-  { id: "gg", label: "GG", emoji: "🤝", anim: "pop" },
-  { id: "fish", label: "鱼", emoji: "🐟", anim: "spin" },
-  { id: "money", label: "发财", emoji: "💰", anim: "bounce" },
-  { id: "fire", label: "手热", emoji: "🔥", anim: "pulse" },
+  { id: "67", label: "67", src: "/memes/67.webp" },
+  { id: "e", label: "e", src: "/memes/e.webp" },
+  { id: "e-le", label: "e了", src: "/memes/e-le.webp" },
+  { id: "e-wu", label: "e无", src: "/memes/e-wu.webp" },
+  { id: "giggity", label: "giggity", src: "/memes/giggity.webp" },
+  { id: "good-boi", label: "good boi", src: "/memes/good-boi.webp" },
+  { id: "poker-face", label: "poker face", src: "/memes/poker-face.webp" },
+  { id: "siu", label: "siu", src: "/memes/siu.webp" },
+  { id: "buhaoyisi", label: "不好意思欸", src: "/memes/buhaoyisi.webp" },
+  { id: "shenme-jibadan", label: "什么几把蛋啊", src: "/memes/shenme-jibadan.webp" },
+  { id: "keai", label: "可爱", src: "/memes/keai.webp", sticker: true },
+  { id: "chaoxiao", label: "嘲笑", src: "/memes/chaoxiao.webp" },
+  { id: "deyi", label: "得意", src: "/memes/deyi.webp" },
+  { id: "nule", label: "怒了", src: "/memes/nule.webp" },
+  { id: "womeiku", label: "我没哭", src: "/memes/womeiku.webp" },
+  { id: "qiu", label: "求！", src: "/memes/qiu.webp" },
+  { id: "meibengzhu", label: "没绷住", src: "/memes/meibengzhu.webp", sticker: true },
+  { id: "kuangxiao", label: "狂笑", src: "/memes/kuangxiao.webp" },
+  { id: "xiula", label: "秀啦", src: "/memes/xiula.webp", sticker: true },
+  { id: "geiwogun", label: "给我滚", src: "/memes/geiwogun.webp", sticker: true },
+  { id: "hangdaowole", label: "航到我了", src: "/memes/hangdaowole.webp" },
 ]
 
 const BY_ID = new Map(MEMES.map((m) => [m.id, m]))

@@ -54,9 +54,9 @@ export default function MemePicker({ onHiddenChange }: { onHiddenChange?: (hidde
       {open && (
         <div
           data-testid="meme-panel"
-          className="absolute bottom-12 left-1/2 z-50 w-64 -translate-x-1/2 rounded-xl border border-line bg-black/95 p-2 shadow-2xl"
+          className="absolute bottom-12 left-1/2 z-50 w-[23rem] max-w-[90vw] -translate-x-1/2 rounded-xl border border-line bg-black/95 p-2 shadow-2xl"
         >
-          <div className="grid grid-cols-4 gap-1">
+          <div className="grid max-h-[19rem] grid-cols-5 gap-1 overflow-y-auto pr-1">
             {MEMES.map((m) => (
               <button
                 key={m.id}
@@ -66,12 +66,12 @@ export default function MemePicker({ onHiddenChange }: { onHiddenChange?: (hidde
                 onClick={() => pick(m.id)}
                 title={m.label}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-[10px] text-slate-300 hover:bg-white/10",
+                  "flex min-w-0 flex-col items-center gap-1 rounded-lg p-1 text-[10px] leading-tight text-slate-300 hover:bg-white/10",
                   cool && "opacity-40",
                 )}
               >
-                <MemeImage meme={m} size={32} />
-                <span className="truncate">{m.label}</span>
+                <MemeImage meme={m} size={48} />
+                <span className="line-clamp-2 w-full break-all text-center">{m.label}</span>
               </button>
             ))}
           </div>
