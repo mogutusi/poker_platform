@@ -62,7 +62,7 @@ test.describe('房间参数', () => {
     await joinRoom(page, 'gina', room)
     await page.getByRole('button', { name: '房间设置' }).click()
     const buyInField = page.locator('#cfg-bi')
-    const submitBuyIn = page.getByRole('button', { name: '改' }).last()
+    const submitBuyIn = buyInField.locator('xpath=following-sibling::button')  // 默认买入那一行的「改」(0128 之后下面还有买入限制的「改」)
 
     // 越界:上下限归 shell 按 gameconfig 挡(MAX_BUY_IN=100000000),core 不 import 配置。
     // 前端**不预判**——照发,让服务器裁决,再把 INVALID_BUY_IN 翻成人话。

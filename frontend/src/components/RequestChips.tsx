@@ -12,12 +12,9 @@ import { formatChips } from "@/utils/poker"
 export default function RequestChips({
   state,
   prominent = false,
-  buyIn,
 }: {
   state: RoomState
   prominent?: boolean
-  /** 快捷额度按这个买入额的 1 / 2 / 5 倍;牌桌上取房间的,大厅里传进来 */
-  buyIn?: number
 }) {
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState("")
@@ -54,8 +51,8 @@ export default function RequestChips({
     )
   }
 
-  const base = buyIn ?? (state.buyIn || 100)
-  const presets = [base, base * 2, base * 5]
+  // 0128:固定三档 2000 / 5000 / 10000(也可以填别的数)
+  const presets = [2000, 5000, 10000]
   const n = Math.floor(Number(custom))
   const send = (amount: number) => {
     setErr(null)

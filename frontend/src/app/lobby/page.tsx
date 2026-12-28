@@ -311,7 +311,7 @@ export default function LobbyPage() {
                 </p>
               </div>
               <div className="flex flex-col items-end gap-1.5">
-                <RequestChips state={roomState} buyIn={room?.buy_in ?? 100} />
+                <RequestChips state={roomState} />
                 {roomState.isAdmin && <ChipLedger state={roomState} />}
               </div>
             </div>

@@ -211,6 +211,11 @@ export function setBuyIn(amount: number): void {
   send({ type: 'set_buy_in', amount })
 }
 
+/** 买入限制(0128):空座买入在 [min, max];补码后桌上不超过 max。局中不能改。 */
+export function setBuyInLimits(buyInMin: number, buyInMax: number): void {
+  send({ type: 'set_buy_in_limits', buy_in_min: buyInMin, buy_in_max: buyInMax })
+}
+
 export function sendChat(text: string): void {
   send({ type: 'room_chat', text })
 }

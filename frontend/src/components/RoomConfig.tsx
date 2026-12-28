@@ -9,7 +9,7 @@
 //   - **大盲不单独设**,由 2×小盲派生——只给一个小盲输入框,并把算出来的大盲显示出来。
 
 import { useState } from 'react'
-import { setAutoNext, setBuyIn, setSevenDeuce, setSmallBlind } from '@/store/actions'
+import { setAutoNext, setBuyIn, setBuyInLimits, setSevenDeuce, setSmallBlind } from '@/store/actions'
 import { useRoom } from '@/store/useRoom'
 
 export default function RoomConfig() {
@@ -17,6 +17,8 @@ export default function RoomConfig() {
   const [open, setOpen] = useState(false)
   const [sb, setSb] = useState('')
   const [bi, setBi] = useState('')
+  const [bMin, setBMin] = useState('')
+  const [bMax, setBMax] = useState('')
 
   // 手牌进行中不能改。提前禁用,并说明是「局中」而不是「你没权限」。
   const inHand = state.handStatus !== null
@@ -29,6 +31,16 @@ export default function RoomConfig() {
       setSmallBlind(n)
       setSb('')
     }
+  }
+  // 买入限制(0128):两个框都可以只填一个,另一个沿用当前值;下限 ≤ 上限才发
+  const limMin = bMin === '' ? state.buyInMin : Number(bMin)
+  const limMax = bMax === '' ? state.buyInMax : Number(bMax)
+  const limitsOk = Number.isInteger(limMin) && Number.isInteger(limMax) && limMin > 0 && limMin <= limMax && (bMin !== '' || bMax !== '')
+  const submitLimits = () => {
+    if (!limitsOk) return
+    setBuyInLimits(limMin, limMax)
+    setBMin('')
+    setBMax('')
   }
   const submitBi = () => {
     const n = Number(bi)
@@ -122,6 +134,45 @@ export default function RoomConfig() {
                     改
                   </button>
                 </div>
+              </div>
+
+              <div>
+                <p className="text-muted-foreground">
+                  买入限制 <span className="text-muted-foreground/70">(空座买入的范围;补码后桌上不超过上限)</span>
+                </p>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <input
+                    id="cfg-bmin"
+                    type="number"
+                    min={1}
+                    aria-label="买入下限"
+                    value={bMin}
+                    onChange={(e) => setBMin(e.target.value)}
+                    placeholder={String(state.buyInMin)}
+                    className="h-8 w-0 flex-1 rounded border border-primary/40 bg-black/30 px-2"
+                  />
+                  <span className="text-muted-foreground">–</span>
+                  <input
+                    id="cfg-bmax"
+                    type="number"
+                    min={1}
+                    aria-label="买入上限"
+                    value={bMax}
+                    onChange={(e) => setBMax(e.target.value)}
+                    placeholder={String(state.buyInMax)}
+                    className="h-8 w-0 flex-1 rounded border border-primary/40 bg-black/30 px-2"
+                  />
+                  <button
+                    type="button"
+                    data-testid="cfg-limits-save"
+                    onClick={submitLimits}
+                    disabled={!limitsOk}
+                    className="rounded bg-primary px-3 py-1.5 font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+                  >
+                    改
+                  </button>
+                </div>
+                {(bMin !== '' || bMax !== '') && !limitsOk && <p className="mt-1 text-[#ff9aa2]">下限要大于 0,而且不能高于上限</p>}
               </div>
 
               <div className="flex items-start justify-between gap-3 rounded border border-fuchsia-500/30 bg-fuchsia-500/5 px-3 py-2">

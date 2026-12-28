@@ -8,7 +8,6 @@ import ConnectionBanner from "@/components/ConnectionBanner"
 import FreeEntryVote from "@/components/FreeEntryVote"
 import RoomConfig from "@/components/RoomConfig"
 import HandResult from "@/components/HandResult"
-import TableChat from "@/components/TableChat"
 import AiPlayers from "@/components/AiPlayers"
 import ActionPanel from "@/components/table/ActionPanel"
 import TurnClock from "@/components/table/TurnClock"
@@ -526,9 +525,11 @@ function GameView() {
     sitDown(seatNumber - 1, false)
   }
 
+  const buyInValue = buyInAmount || state.buyIn
+  const buyInOk = buyInValue >= state.buyInMin && buyInValue <= state.buyInMax
   const handleBuyIn = () => {
-    if (!me) return
-    buyIn(me.seat_position, buyInAmount || state.buyIn)
+    if (!me || !buyInOk) return
+    buyIn(me.seat_position, buyInValue)
   }
 
   // 跟注、加注、all-in 在协议上都是 bet,区别只在金额,且 bet_amount 是**本街目标总额**而不是增量
@@ -664,19 +665,16 @@ function GameView() {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 md:flex-row">
-        {/*
-          左侧:结算 + 牌桌聊天。房聊按约定放在牌桌左缘(不是右侧抽屉)。
-          结算面板放在这里而不是桌面上:旧版浮在桌面中间,要量着避开公共牌(0105),窄屏还会压住。
-        */}
-        <aside className="order-2 flex w-full shrink-0 flex-col gap-3 md:order-1 md:h-[calc(100vh-93px)] md:w-72">
-          {/* 牌亮完再出结算,免得结果跑在河牌前面 */}
-          {boardDone && <HandResult onDismiss={clearResult} />}
-          <TableChat className="h-80 md:h-auto md:flex-1" />
-        </aside>
 
-        <div className="relative isolate order-1 flex min-w-0 flex-1 flex-col items-center gap-3 md:order-2">
+        <div className="relative isolate flex min-w-0 flex-1 flex-col items-center gap-3 md:min-h-[calc(100vh-93px)]">
           {/* 背景:延伸过的整间屋子,铺满这一栏;牌桌盒子正好落在原照片那一段上 */}
           <TableScene boxWidth={TABLE_BOX_WIDTH} />
+          {/* 本手结算(0128 去掉牌桌聊天后):浮在这一栏左上角,桌子左边的空地上;牌亮完再出,× 可关 */}
+          {boardDone && (
+            <div className="absolute left-0 top-0 z-30">
+              <HandResult onDismiss={clearResult} />
+            </div>
+          )}
           <div
             data-testid="table-box"
             className="relative isolate w-full mx-auto"
@@ -1058,6 +1056,9 @@ function GameView() {
                   <input
                     type="number"
                     aria-label="买入额"
+                    min={state.buyInMin}
+                    max={state.buyInMax}
+                    step={state.bigBlind || 1}
                     value={buyInAmount || state.buyIn}
                     onChange={(e) => setBuyInAmount(Number(e.target.value))}
                     className="num h-10 w-28 rounded-lg border border-line bg-room px-3 text-lg font-semibold text-ink focus:border-gold focus:outline-none"
@@ -1065,10 +1066,15 @@ function GameView() {
                   <button
                     type="button"
                     onClick={handleBuyIn}
-                    className="h-10 rounded-lg bg-gold px-5 font-condensed text-lg font-semibold text-[#1a1405] hover:brightness-110"
+                    disabled={!buyInOk}
+                    className="h-10 rounded-lg bg-gold px-5 font-condensed text-lg font-semibold text-[#1a1405] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     买入
                   </button>
+                  {/* 买入限制(0128):服务器也会拒,这里先说清楚 */}
+                  <span data-testid="buy-in-range" className={cn("text-xs", buyInOk ? "text-muted-ink" : "text-[#ff9aa2]")}>
+                    {state.buyInMin.toLocaleString()}–{state.buyInMax.toLocaleString()}
+                  </span>
                 </div>
               )}
 

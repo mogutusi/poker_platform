@@ -44,6 +44,9 @@ export interface RoomState {
   smallBlind: number
   bigBlind: number
   buyIn: number
+  /** 买入限制(0128):空座买入在 [min, max];补码后桌上不超过 max */
+  buyInMin: number
+  buyInMax: number
   roomStatus: RoomStatus
 
   seats: SeatView[]
@@ -137,6 +140,8 @@ const EMPTY: RoomState = {
   smallBlind: 0,
   bigBlind: 0,
   buyIn: 0,
+  buyInMin: 1,
+  buyInMax: 1_000_000_000,
   roomStatus: 'pending_start',
   seats: [],
   watchers: [],
@@ -309,6 +314,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         smallBlind: msg.small_blind,
         bigBlind: msg.big_blind,
         buyIn: msg.buy_in,
+        buyInMin: msg.buy_in_min ?? 1,
+        buyInMax: msg.buy_in_max ?? 1_000_000_000,
         roomStatus: msg.room_status,
         seats: msg.seats,
         watchers: msg.watchers,
@@ -522,7 +529,10 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'room_config_changed':
-      set({ smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false, autoNext: msg.auto_next ?? true })
+      set({
+        smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false, autoNext: msg.auto_next ?? true,
+        buyInMin: msg.buy_in_min ?? state.buyInMin, buyInMax: msg.buy_in_max ?? state.buyInMax,
+      })
       break
 
     case 'rit_offered':
