@@ -283,6 +283,8 @@ class RoomConfigChanged(ServerMessage):
     buy_in: int  # 当前房间默认买入额
     seven_deuce: bool = False  # 7-2 奖励开着没(0115)
     auto_next: bool = True  # 两手之间倒计时自动开下一手开着没(0117)
+    buy_in_min: int = 1  # 买入限制(0128)
+    buy_in_max: int = 1_000_000_000
 
 
 class StateSnapshot(ServerMessage):
@@ -295,6 +297,8 @@ class StateSnapshot(ServerMessage):
     small_blind: int  # 小盲额
     big_blind: int  # 大盲额(= 2×小盲)
     buy_in: int  # 房间默认买入额(重连也能拿到当前值;SetBuyIn 改后随快照对齐,见 changes/0043)
+    buy_in_min: int = 1  # 买入限制(0128):空座买入下限
+    buy_in_max: int = 1_000_000_000  # 买入上限 / 桌上筹码上限
     room_status: RoomStatus  # PENDING_START / HAND_STARTED
     seats: tuple[SeatView, ...]  # 仅已占座位(各带 seat_position;空座由 max_seats 推)
     watchers: tuple[str, ...]  # 在房观战者(无座位)nick

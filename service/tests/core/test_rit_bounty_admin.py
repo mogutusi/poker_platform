@@ -589,3 +589,79 @@ def test_watcher_cannot_emote():
 
     _, events, err = run(_table_with_watcher(), SendEmote(origin="carol", emote="angry"))
     assert err is not None and err.code == ErrorCode.NOT_YOUR_SEAT and events == []
+
+
+# ── 买入限制(0128)──
+def _limited_table(stack):
+    from app.core.domain import UserState as _US
+
+    world = make_table({0: seat("yang", stack, new_here=False), 1: seat("bob", 100, new_here=False)})
+    room = world.rooms["r1"]
+    room.buy_in_min, room.buy_in_max = 2000, 10000
+    world.users["yang"] = _US(uid=0, nickname="yang", points=50000, room="r1")
+    return world
+
+
+def test_buy_in_to_empty_seat_must_be_within_limits():
+    from app.core.commands import BuyIn
+
+    for bad in (1999, 10001):
+        _, events, err = run(_limited_table(0), BuyIn(origin="yang", seat=0, amount=bad))
+        assert err is not None and err.code == ErrorCode.INVALID_BUY_IN and events == []
+    for ok in (2000, 10000):
+        world, _, err = run(_limited_table(0), BuyIn(origin="yang", seat=0, amount=ok))
+        assert err is None and world.rooms["r1"].seats[0].points == ok
+
+
+def test_top_up_cannot_take_the_stack_over_the_max():
+    from app.core.commands import BuyIn
+
+    _, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, amount=1001))
+    assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
+    world, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, amount=1000))
+    assert err is None and world.rooms["r1"].seats[0].points == 10000
+    # 补码可以少于下限(只要补完不超过上限)
+    world, _, err = run(_limited_table(500), BuyIn(origin="yang", seat=0, amount=100))
+    assert err is None and world.rooms["r1"].seats[0].points == 600
+
+
+# ── 买入限制可以在房间设置里改(0128)──
+def test_anyone_seated_can_change_buy_in_limits_and_default_is_clamped():
+    from app.core.commands import SetBuyInLimits
+    from app.wire.server import RoomConfigChanged
+
+    world = _limited_table(0)
+    world.rooms["r1"].buy_in = 2000
+    world, events, err = run(world, SetBuyInLimits(origin="bob", buy_in_min=4000, buy_in_max=20000))
+    assert err is None
+    room = world.rooms["r1"]
+    assert (room.buy_in_min, room.buy_in_max, room.buy_in) == (4000, 20000, 4000)
+    cfg = msgs(events, RoomConfigChanged)[0]
+    assert (cfg.buy_in_min, cfg.buy_in_max, cfg.buy_in) == (4000, 20000, 4000)
+    # 新限制马上生效
+    from app.core.commands import BuyIn
+
+    _, _, err = run(world, BuyIn(origin="yang", seat=0, amount=3000))
+    assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
+    world2, _, err = run(world, BuyIn(origin="yang", seat=0, amount=15000))
+    assert err is None and world2.rooms["r1"].seats[0].points == 15000
+
+
+def test_default_buy_in_must_sit_inside_the_limits():
+    from app.core.commands import SetBuyIn
+
+    _, _, err = run(_limited_table(0), SetBuyIn(origin="yang", amount=12000))
+    assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
+    world, _, err = run(_limited_table(0), SetBuyIn(origin="yang", amount=6000))
+    assert err is None and world.rooms["r1"].buy_in == 6000
+
+
+def test_buy_in_limits_cannot_change_mid_hand():
+    from app.core.commands import SetBuyInLimits
+
+    world = hand_world(
+        [player("A", 100, seat=0), player("B", 100, seat=1)],
+        button=0, status=HandStatus.PRE_FLOP, last_bet=2, acting_position=0,
+    )
+    _, _, err = run(world, SetBuyInLimits(origin="A", buy_in_min=10, buy_in_max=20))
+    assert err is not None and err.code == ErrorCode.HAND_IN_PROGRESS

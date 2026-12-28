@@ -21,6 +21,8 @@ class RoomCreate:
     action_timeout: int = 45  # 行动倒计时秒数(只给客户端画时钟;真正的计时在 shell Timer)
     rit_timeout: int = 12  # 发两次表态窗口秒数(core 用它排 Timer)
     next_hand_delay: int = 0  # 两手之间等几秒自动开下一手(0117;0 = 不自动,旧行为)
+    buy_in_min: int = 1  # 买入下限(0128;MIN_BUY_IN)
+    buy_in_max: int = 1_000_000_000  # 买入上限 / 桌上筹码上限(0128;MAX_BUY_IN)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +157,13 @@ class NextHandVote(Command):
 class ExtendNextHand(Command):
     # 「+10 秒」(0117):倒计时多等一会儿(看看亮牌、聊两句、买个筹码)。
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class SetBuyInLimits(Command):
+    # 买入限制(0128):同 SetBuyIn,任何在房成员可改、局中不能改
+    buy_in_min: int
+    buy_in_max: int
 
 
 @dataclass(frozen=True, slots=True)

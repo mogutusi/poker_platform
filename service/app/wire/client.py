@@ -132,6 +132,14 @@ class BustChoice(ClientMessage):
     choice: Literal["add", "watch"]
 
 
+class SetBuyInLimits(ClientMessage):
+    # 买入限制(0128):房间设置里改。空座买入在 [buy_in_min, buy_in_max];补码后桌上不超过 buy_in_max。
+    # 同盲注:任何在房成员可改、局中不能改;下限 ≤ 上限由 shell 防护,房间默认买入随之夹进新区间。
+    type: Literal["set_buy_in_limits"] = "set_buy_in_limits"
+    buy_in_min: int
+    buy_in_max: int
+
+
 class SendEmote(ClientMessage):
     # 发表情(0126):emote 是表情 id(前端 memes 表里的键;以后加自定义 meme 只加前端资源,服务器不用改)。
     type: Literal["send_emote"] = "send_emote"
@@ -175,11 +183,12 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     RabbitHunt,
     BustChoice,
     SendEmote,
+    SetBuyInLimits,
 )
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote
+        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote, SetBuyInLimits
     ],
     Field(discriminator="type"),
 ]
@@ -245,6 +254,9 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.ExtendNextHand(origin=origin)
         case BustChoice():
             return commands.BustChoice(origin=origin, choice=msg.choice)
+        case SetBuyInLimits():
+            # 真实路径先过 Receiver 的 _guard_room_config(下限 ≤ 上限、正数);这里是通用映射
+            return commands.SetBuyInLimits(origin=origin, buy_in_min=msg.buy_in_min, buy_in_max=msg.buy_in_max)
         case SendEmote():
             # 真实路径先过 Receiver 的 _guard_emote 限速;这里是通用映射
             return commands.SendEmote(origin=origin, emote=msg.emote)

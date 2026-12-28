@@ -168,6 +168,7 @@ def test_client_registry_covered_by_to_command():
         C.RabbitHunt: C.RabbitHunt(),
         C.BustChoice: C.BustChoice(choice="add"),
         C.SendEmote: C.SendEmote(emote="angry"),
+        C.SetBuyInLimits: C.SetBuyInLimits(buy_in_min=2000, buy_in_max=10000),
         C.SetAutoNext: C.SetAutoNext(enabled=False),
         C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),

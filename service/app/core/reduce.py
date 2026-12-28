@@ -10,6 +10,7 @@ from app.core.cards import Card, CardRank
 from app.core.commands import (
     BustChoice,
     SendEmote,
+    SetBuyInLimits,
     BustExpired,
     BuyIn,
     Cleanup,
@@ -176,6 +177,8 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return _rabbit_hunt(work, cmd)
         case SendEmote():
             return _send_emote(work, cmd)
+        case SetBuyInLimits():
+            return _set_buy_in_limits(work, cmd)
         case BustChoice():
             return _bust_choice(work, cmd)
         case BustExpired():
@@ -1033,6 +1036,8 @@ def _join_room(work: Work, cmd: JoinRoom) -> ReduceResult:
             rit_timeout=cmd.create.rit_timeout,
             next_hand_delay=cmd.create.next_hand_delay,
             next_hand_default=cmd.create.next_hand_delay,
+            buy_in_min=cmd.create.buy_in_min,
+            buy_in_max=cmd.create.buy_in_max,
         )
         work.room = room  # 装入工作副本 → commit 插入 world.rooms(storage.md)
     # ROOM_FULL 暂不强制(v1:不限观战;座位可用性由 SitDown 的 SEAT_TAKEN 兜,见 lobby.md / changes/0022)
@@ -1069,6 +1074,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
         return StateSnapshot(
             room=room_name, max_seats=len(room.seats), button_position=room.button_position,
             small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, room_status=room.status,
+            buy_in_min=room.buy_in_min, buy_in_max=room.buy_in_max,
             seats=seats, watchers=watchers, hand_status=None, board=(), pot=0,
             last_bet=0, min_raise_to=0,  # 无手可下注
             acting_position=None, players=(), your_hole_cards=None,
@@ -1081,6 +1087,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
     return StateSnapshot(
         room=room_name, max_seats=len(room.seats), button_position=room.button_position,
         small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, room_status=room.status,
+            buy_in_min=room.buy_in_min, buy_in_max=room.buy_in_max,
         seats=seats, watchers=watchers, hand_status=hand.status, board=tuple(_board(hand)),
         pot=_pot(hand), last_bet=hand.last_bet,
         min_raise_to=betting.min_raise_target(hand, big_blind),
@@ -1257,6 +1264,14 @@ def _buy_in(work: Work, cmd: BuyIn) -> ReduceResult:
         return [], Err(ErrorCode.HAND_IN_PROGRESS, "手牌进行中不能买入(筹码已锁入本手)")
     if cmd.amount <= 0:
         return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须为正(amount={cmd.amount})")
+    # 买入限制(0128):空座买入在 [min, max];桌上还有筹码时是补码,补完不超过 max
+    if seat.points == 0 and not (room.buy_in_min <= cmd.amount <= room.buy_in_max):
+        return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须在 {room.buy_in_min}–{room.buy_in_max} 之间")
+    if seat.points > 0 and seat.points + cmd.amount > room.buy_in_max:
+        return [], Err(
+            ErrorCode.INVALID_BUY_IN,
+            f"桌上筹码最多 {room.buy_in_max},现在 {seat.points},最多再补 {max(0, room.buy_in_max - seat.points)}",
+        )
     user = work.users[nick]
     if cmd.amount > user.points:
         return [], Err(ErrorCode.INSUFFICIENT_POINTS, f"have={user.points} need={cmd.amount}")
@@ -1453,6 +1468,8 @@ def _room_config_changed(room: Room, room_name: str | None) -> Broadcast:
         buy_in=room.buy_in,
         seven_deuce=room.seven_deuce,
         auto_next=room.next_hand_delay > 0,
+        buy_in_min=room.buy_in_min,
+        buy_in_max=room.buy_in_max,
     )
     return Broadcast(room=room_name, msg=msg)
 
@@ -1477,9 +1494,26 @@ def _set_buy_in(work: Work, cmd: SetBuyIn) -> ReduceResult:
     if err is not None:
         return [], err
     assert room is not None
-    if cmd.amount <= 0:  # 结构兜底(shell 已按 gameconfig.MIN/MAX_BUY_IN 防过)
+    if cmd.amount <= 0:  # 结构兜底
         return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须为正(amount={cmd.amount})")
+    # 默认买入得在这桌的买入限制里(0128;限制本身可在房间设置里改,见 _set_buy_in_limits)
+    if not (room.buy_in_min <= cmd.amount <= room.buy_in_max):
+        return [], Err(ErrorCode.INVALID_BUY_IN, f"默认买入须在 {room.buy_in_min}–{room.buy_in_max} 之间")
     room.buy_in = cmd.amount  # 房间默认买入(客户端买入对话框默认值;core 不读,纯展示提示)
+    return [_room_config_changed(room, work.room_name)], None
+
+
+def _set_buy_in_limits(work: Work, cmd: SetBuyInLimits) -> ReduceResult:
+    # 买入限制(0128):任何在房成员可改、局中不能改;改完房间默认买入夹进新区间,广播完整房配
+    room = work.room
+    err = _room_config_guards(room, cmd.origin)
+    if err is not None:
+        return [], err
+    assert room is not None
+    if not (0 < cmd.buy_in_min <= cmd.buy_in_max):  # 结构兜底(shell 已防)
+        return [], Err(ErrorCode.INVALID_BUY_IN, f"买入限制无效:{cmd.buy_in_min}–{cmd.buy_in_max}")
+    room.buy_in_min, room.buy_in_max = cmd.buy_in_min, cmd.buy_in_max
+    room.buy_in = min(max(room.buy_in, room.buy_in_min), room.buy_in_max)
     return [_room_config_changed(room, work.room_name)], None
 
 

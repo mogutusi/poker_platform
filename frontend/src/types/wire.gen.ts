@@ -170,6 +170,8 @@ export interface RoomConfigChanged {
   buy_in: number;
   seven_deuce?: boolean;
   auto_next?: boolean;
+  buy_in_min?: number;
+  buy_in_max?: number;
 }
 
 export interface StateSnapshot {
@@ -180,6 +182,8 @@ export interface StateSnapshot {
   small_blind: number;
   big_blind: number;
   buy_in: number;
+  buy_in_min?: number;
+  buy_in_max?: number;
   room_status: RoomStatus;
   seats: SeatView[];
   watchers: string[];
@@ -457,6 +461,12 @@ export interface SendEmote {
   emote: string;
 }
 
+export interface SetBuyInLimits {
+  type: "set_buy_in_limits";
+  buy_in_min: number;
+  buy_in_max: number;
+}
+
 // ── discriminated unions ──
 
 export type ServerMessage =
@@ -517,7 +527,8 @@ export type ClientMessage =
   | ShowCards
   | RabbitHunt
   | BustChoice
-  | SendEmote;
+  | SendEmote
+  | SetBuyInLimits;
 
 // ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
 

@@ -23,6 +23,7 @@ from app.core.commands import (
     RoomChat,
     RoomCreate,
     SetBuyIn,
+    SetBuyInLimits,
     SetSmallBlind,
 )
 from app.core.errors import Err, ErrorCode
@@ -163,7 +164,7 @@ async def _frame_to_command(
             conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.RATE_LIMITED, "表情发得太快,歇一下")))
             return None
         return wire_client.to_command(msg, origin=conn.nick, now=datetime.now(timezone.utc))
-    if isinstance(msg, (wire_client.SetSmallBlind, wire_client.SetBuyIn)):
+    if isinstance(msg, (wire_client.SetSmallBlind, wire_client.SetBuyIn, wire_client.SetBuyInLimits)):
         return _guard_room_config(conn, msg)  # 房配进 reduce 前按 gameconfig 上下限防护(见 changes/0043)
     if isinstance(msg, wire_client.FetchRoomChat):
         _serve_room_chat_history(conn, msg, world)  # 房聊历史 shell 直服务(只读 committed world,见 changes/0071)
@@ -200,7 +201,7 @@ def _guard_room_chat(conn: Connection, msg: wire_client.RoomChat) -> Command | N
 
 
 def _guard_room_config(
-    conn: Connection, msg: "wire_client.SetSmallBlind | wire_client.SetBuyIn"
+    conn: Connection, msg: "wire_client.SetSmallBlind | wire_client.SetBuyIn | wire_client.SetBuyInLimits"
 ) -> Command | None:
     # 房间参数配置进 reduce 前防护:按 gameconfig 上下限拒越界(core 不 import config,故 bounds 归 shell,
     # 同房聊文本防护 _guard_room_chat;见 changes/0043 / 0015)。越界回对应 Err + return None(不进 inbox);
@@ -214,14 +215,26 @@ def _guard_room_config(
             )
             return None
         return SetSmallBlind(origin=conn.nick, amount=msg.amount)
-    if not (gameconfig.MIN_BUY_IN <= msg.amount <= gameconfig.MAX_BUY_IN):
-        conn.outbound.put_nowait(
-            ErrorMessage.from_err(
-                Err(ErrorCode.INVALID_BUY_IN, f"买入额须在 [{gameconfig.MIN_BUY_IN}, {gameconfig.MAX_BUY_IN}]")
+    if isinstance(msg, wire_client.SetBuyInLimits):
+        # 买入限制(0128):正数、下限 ≤ 上限、不超过绝对上限;房间默认买入由 reduce 夹进新区间
+        if not (1 <= msg.buy_in_min <= msg.buy_in_max <= BUY_IN_ABS_MAX):
+            conn.outbound.put_nowait(
+                ErrorMessage.from_err(
+                    Err(ErrorCode.INVALID_BUY_IN, f"买入限制须满足 1 ≤ 下限 ≤ 上限 ≤ {BUY_IN_ABS_MAX}")
+                )
             )
+            return None
+        return SetBuyInLimits(origin=conn.nick, buy_in_min=msg.buy_in_min, buy_in_max=msg.buy_in_max)
+    # 默认买入:这里只挡离谱的数;是否在这桌的买入限制里由 reduce 按房间当前限制判(限制可改,0128)
+    if not (1 <= msg.amount <= BUY_IN_ABS_MAX):
+        conn.outbound.put_nowait(
+            ErrorMessage.from_err(Err(ErrorCode.INVALID_BUY_IN, f"买入额须在 [1, {BUY_IN_ABS_MAX}]"))
         )
         return None
     return SetBuyIn(origin=conn.nick, amount=msg.amount)
+
+
+BUY_IN_ABS_MAX = 1_000_000_000  # 买入限制的绝对上限(防溢出级别的离谱值)
 
 
 ADMIN_MAX_GRANT = 1_000_000  # 单笔加码上限:防手滑多打几个 0(0115)
@@ -284,6 +297,8 @@ async def _build_join(
         action_timeout=int(gameconfig.ACTION_TIMEOUT),  # 客户端画行动时钟用(0115)
         rit_timeout=int(gameconfig.RIT_DECISION_TIMEOUT),  # 发两次表态窗口(0115)
         next_hand_delay=int(gameconfig.config.NEXT_HAND_DELAY),  # 两手之间的倒计时(0117)
+        buy_in_min=gameconfig.MIN_BUY_IN,  # 买入限制(0128)
+        buy_in_max=gameconfig.MAX_BUY_IN,
     )
     return JoinRoom(origin=conn.nick, room=msg.room, uid=uid, loaded=loaded, create=create)
 

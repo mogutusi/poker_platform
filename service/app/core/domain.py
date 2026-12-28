@@ -101,6 +101,9 @@ class Room:
     seats: list[Seat | None]  # 定长 = MAX_SEATS;None = 空座
     small_blind: int  # 小盲额;大盲 = 2 * small_blind
     buy_in: int  # 本房默认买入额
+    # 买入限制(0128):空座买入额须在 [min, max];已有筹码再补,补完不能超过 max。shell 建房时从 gameconfig 盖
+    buy_in_min: int = 1
+    buy_in_max: int = 1_000_000_000
     users_in_room: dict[str, UserStatus] = field(default_factory=dict)  # 在房 nick → 状态机
     hand: Hand | None = None  # 当前手牌;两手之间为 None
     status: RoomStatus = RoomStatus.PENDING_START  # PENDING_START / HAND_STARTED

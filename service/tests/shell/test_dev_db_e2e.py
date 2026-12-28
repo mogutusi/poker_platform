@@ -107,11 +107,11 @@ async def test_e2e_connect_join_buy_through_dev_shell():
         assert shell.world.users["alice"].points == gameconfig.DEV_START_POINTS  # 从 DB 载入
         conn.ws.feed('{"type":"sit_down","seat":0}')
         await _settle(lambda: shell.world.rooms[gameconfig.DEV_ROOM].seats[0] is not None)
-        conn.ws.feed('{"type":"buy_in","seat":0,"amount":100}')
-        await _settle(lambda: shell.world.users["alice"].points == gameconfig.DEV_START_POINTS - 100)
+        conn.ws.feed('{"type":"buy_in","seat":0,"amount":2000}')
+        await _settle(lambda: shell.world.users["alice"].points == gameconfig.DEV_START_POINTS - 2000)
         await shell.persistwriter.flush_once()  # delayDB 落库
         async with shell.sessionmaker() as s:
-            assert (await s.get(User, 1)).points == gameconfig.DEV_START_POINTS - 100  # DB 追平
+            assert (await s.get(User, 1)).points == gameconfig.DEV_START_POINTS - 2000  # DB 追平
     finally:
         for t in (rx, gl):
             t.cancel()

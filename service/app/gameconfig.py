@@ -83,8 +83,8 @@ class GameConfig(BaseSettings):
     # ── 房间参数配置上下限(SetSmallBlind/SetBuyIn 的合法区间;shell 进 reduce 前防护,见 changes/0043)──
     MIN_SMALL_BLIND: int = Field(ge=1, le=1000000)  # 运行时改小盲的下限(≥1 → 大盲 = 2× ≥ 2)
     MAX_SMALL_BLIND: int = Field(ge=1, le=1000000)  # 运行时改小盲的上限(应 ≥ MIN_SMALL_BLIND,跨字段不强校,信运营)
-    MIN_BUY_IN: int = Field(ge=1, le=1000000000)  # 运行时改房间默认买入的下限
-    MAX_BUY_IN: int = Field(ge=1, le=1000000000)  # 运行时改房间默认买入的上限(应 ≥ MIN_BUY_IN)
+    MIN_BUY_IN: int = Field(ge=1, le=1000000000)  # 新桌的买入下限(0128;建桌后可在房间设置里改)
+    MAX_BUY_IN: int = Field(ge=1, le=1000000000)  # 新桌的买入上限 / 桌上筹码上限(0128;建桌后可在房间设置里改;应 ≥ MIN_BUY_IN)
 
     # ── 鉴权(auth.md;P5 国密安全信道)──
     PWD_HASH_ROUNDS: int = Field(ge=1, le=100000)  # 密码哈希 SM3 迭代轮数;注册/改密调 auth.passwords.hash_password 时传(拉伸抬高暴力成本)

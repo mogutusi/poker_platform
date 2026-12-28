@@ -247,11 +247,11 @@ async def test_n1_rejoin_within_flush_window_keeps_points():
         conn.ws.feed('{"type":"join_room","room":"dev"}')  # 首进:载入 start
         await _settle(lambda: "alice" in shell.world.users)
         conn.ws.feed('{"type":"sit_down","seat":0}')
-        conn.ws.feed('{"type":"buy_in","seat":0,"amount":100}')  # 全局 start-100,座位 100
-        await _settle(lambda: shell.world.users.get("alice") is not None and shell.world.users["alice"].points == start - 100)
-        await shell.persistwriter.flush_once()  # 使 DB 定格在「买入已扣」= start-100(制造滞后基线)
+        conn.ws.feed('{"type":"buy_in","seat":0,"amount":2000}')  # 全局 start-2000,座位 2000
+        await _settle(lambda: shell.world.users.get("alice") is not None and shell.world.users["alice"].points == start - 2000)
+        await shell.persistwriter.flush_once()  # 使 DB 定格在「买入已扣」= start-2000(制造滞后基线)
         async with shell.sessionmaker() as s:
-            assert (await s.get(User, 1)).points == start - 100
+            assert (await s.get(User, 1)).points == start - 2000
         # 离房:退座位筹码回全局(PointsWrite(start) 只进缓冲、不 flush)→ 紧跟同连接立即重进。
         conn.ws.feed('{"type":"leave_room"}')
         conn.ws.feed('{"type":"join_room","room":"dev"}')  # 修复点:载入屏障令 DB 先追平再读
@@ -344,8 +344,8 @@ async def test_n1_cleanup_evict_then_rejoin_keeps_points():
         conn1.ws.feed('{"type":"join_room","room":"dev"}')
         await _settle(lambda: "alice" in shell.world.users)
         conn1.ws.feed('{"type":"sit_down","seat":0}')
-        conn1.ws.feed('{"type":"buy_in","seat":0,"amount":100}')
-        await _settle(lambda: "alice" in shell.world.users and shell.world.users["alice"].points == start - 100)
+        conn1.ws.feed('{"type":"buy_in","seat":0,"amount":2000}')
+        await _settle(lambda: "alice" in shell.world.users and shell.world.users["alice"].points == start - 2000)
         await shell.persistwriter.flush_once()  # DB 定格在「买入已扣」= start-100
         await conn1.ws.close()  # 断线:Receiver 退出清理 → arm_cleanup + 投 Disconnect(标 OFFLINE 保座)
         await _settle(lambda: shell.conns.get("alice") is None)
