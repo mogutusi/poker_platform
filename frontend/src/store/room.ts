@@ -112,6 +112,8 @@ export interface RoomState {
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
   /** 我输光了(服务器私发):在 deadline(本地时刻)前选补筹码 / 观战 / 离开,不选就自动起身观战。 */
   bustPrompt: { deadline: number } | null
+  /** 每个人最近发的表情(0126);n 每次加一,同一个表情连发也会重播 */
+  emotes: Record<string, { id: string; n: number }>
   /** 兔子牌(这手没发出来的公共牌,有人点了才有):谁点的 + 本来会发的那几张。新一手清空。 */
   rabbit: { by: string; cards: Card[] } | null
   /** 两手之间的倒计时(服务器管):deadline 是本地时刻(收到时 now + remaining_ms)。 */
@@ -173,6 +175,7 @@ const EMPTY: RoomState = {
   nextHand: null,
   rabbit: null,
   bustPrompt: null,
+  emotes: {},
   connection: 'idle',
   lastError: null,
 }
@@ -231,6 +234,8 @@ export function clearRequestResult(): void {
 }
 
 /** 收起「输光了」的选择(筹码补上了 / 起身了)。 */
+let emoteSeq = 0
+
 export function clearBustPrompt(): void {
   if (state.bustPrompt) set({ bustPrompt: null })
 }
@@ -551,6 +556,11 @@ export function applyServerMessage(msg: ServerMessage): void {
           ? { deadline: Date.now() + (msg.remaining_ms ?? 0), votes: msg.votes ?? [], eligible: msg.eligible ?? [] }
           : null,
       })
+      break
+
+    case 'emote_shown':
+      emoteSeq += 1
+      set({ emotes: { ...state.emotes, [msg.nickname]: { id: msg.emote, n: emoteSeq } } })
       break
 
     case 'busted_prompt':

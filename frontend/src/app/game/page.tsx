@@ -39,6 +39,8 @@ import {
   playYourTurn,
 } from "@/utils/sound"
 import SoundControl from "@/components/table/SoundControl"
+import MemePicker from "@/components/table/MemePicker"
+import SeatMeme from "@/components/table/SeatMeme"
 import { formatChips } from "@/utils/poker"
 import Image from "next/image"
 import gamingTableBg from "@/pics/game-table.jpg"
@@ -103,6 +105,7 @@ function GameView() {
   // 全部牌局状态来自服务器。这一页不发牌、不推进街道、不算底池(见 docs/architecture.md 不变量 1)。
   const state = useRoom()
   const [buyInAmount, setBuyInAmount] = useState<number>(0)
+  const [hideMemes, setHideMemes] = useState(false) // 「屏蔽别人的表情」(0126,存在这台浏览器)
 
   useEffect(() => {
     if (!getSession()) {
@@ -925,6 +928,10 @@ function GameView() {
                     minWidth: isCurrent ? "120px" : "100px",
                   }}
                 >
+                  {/* 表情(0126):弹在座位上方;屏蔽了就只看自己的 */}
+                  <SeatMeme
+                    emote={hideMemes && seat.player.name !== state.me ? undefined : state.emotes[seat.player.name]}
+                  />
                   {/* 欠一个入局盲:标出来,否则「为什么他没被发牌」在界面上无从解释(值由服务器给) */}
                   {seat.owesEntry && (
                     <span
@@ -1101,6 +1108,9 @@ function GameView() {
 
               {/* 两手之间的倒计时:下一手 / +10 秒 */}
               {!gameStarted && state.nextHand && <NextHandBar nextHand={state.nextHand} me={state.me} />}
+
+              {/* 表情(0126):坐着才能发 */}
+              {me && <MemePicker onHiddenChange={setHideMemes} />}
 
               {/* 暂离:之后的手不发我牌,倒计时也不等我 */}
               {me && (

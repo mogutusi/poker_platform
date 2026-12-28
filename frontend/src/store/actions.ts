@@ -270,6 +270,11 @@ export function bustChoice(choice: 'add' | 'watch'): void {
   send({ type: 'bust_choice', choice })
 }
 
+/** 发表情(0126):id 见 utils/memes.ts;服务器只认坐着的人,还限速。 */
+export function sendEmote(emote: string): void {
+  send({ type: 'send_emote', emote })
+}
+
 /** 兔子牌:看看这手没发出来的公共牌(全桌都看得到,只看不算)。 */
 export function rabbitHunt(): void {
   send({ type: 'rabbit_hunt' })
