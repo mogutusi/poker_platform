@@ -230,6 +230,22 @@ function GameView() {
     return () => clearTimeout(t)
   }, [state.secondBoard, firstDone])
   const boardDone = firstDone && (state.secondBoard.length === 0 || shownSecond)
+  /**
+   * 输光提示(0128):服务器在手牌结算时就发了,但画面上公共牌还在一张张发(全下跑牌 / 发两次)。
+   * 等牌全部亮完(两块都亮完)再停 1 秒才弹,别抢在河牌前面。只看「有没有提示」,不看提示对象——
+   * 点「补充筹码」后服务器会重发一次(3 分钟),那时不能再藏 1 秒。
+   */
+  const hasBustPrompt = state.bustPrompt !== null
+  const [bustReady, setBustReady] = useState(false)
+  useEffect(() => {
+    if (!hasBustPrompt) {
+      setBustReady(false)
+      return
+    }
+    if (!boardDone || bustReady) return
+    const t = setTimeout(() => setBustReady(true), 1000)
+    return () => clearTimeout(t)
+  }, [hasBustPrompt, boardDone, bustReady])
   const secondCards = useMemo(() => toUiCards(state.secondBoard), [state.secondBoard])
   /** 第二块里哪几张是新发的(与第一块不同的那几张),只有它们做发牌动画 */
   const ritBase = useMemo(() => {
@@ -754,7 +770,7 @@ function GameView() {
 
             <TableNotices state={state} />
             {/* 输光了:补筹码 / 观战 / 离开(不选就自动观战) */}
-            {me && me.points === 0 && state.bustPrompt && (
+            {me && me.points === 0 && state.bustPrompt && bustReady && (
               <BustedPrompt state={state} seat={me.seat_position} onLeave={handleLeave} />
             )}
             {/* 管理员:待批的加筹码申请,收到钱就批准 */}

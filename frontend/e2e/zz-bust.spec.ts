@@ -20,6 +20,12 @@ async function playUntilBust(a: Page, b: Page): Promise<[Page, number]> {
     await second.locator('button:enabled').filter({ hasText: /^(Call|All-in)/ }).first().click()
     await expect(a.getByTestId('rit-prompt')).toBeVisible({ timeout: 10_000 })
     await a.getByTestId('rit-no').click()
+    // 0128:跑牌还在一张张发的时候不弹输光提示(河牌亮完再等 1 秒才弹)
+    for (const t of [0, 2000]) {
+      if (t) await a.waitForTimeout(t)
+      await expect(a.getByTestId('busted-prompt')).toBeHidden()
+      await expect(b.getByTestId('busted-prompt')).toBeHidden()
+    }
     await expect(a.locator('text=/In game/i')).toBeHidden({ timeout: 15_000 })
     await a.waitForTimeout(3000) // 牌面亮完、结算
     if ((await seatPoints(a, 1)) === 0) return [a, 1]
