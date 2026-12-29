@@ -113,12 +113,12 @@ dispatch:
 
 func run() error {
 	addr := flag.String("url", "", "站点地址，例如 https://example.org:18443")
-	source := flag.String("manifest", DefaultManifestURL, "可信清单地址或已独立获取的本地清单文件")
+	source := flag.String("manifest", "", "指定可信清单，内置版默认使用内置清单，远程检查默认使用官方清单")
 	port := flag.Int("port", 19691, "本地浏览器使用的回环端口")
 	checkOnly := flag.Bool("check-only", false, "验证全部文件后退出")
 	htmlOnly := flag.Bool("html-only", false, "仅验证登录页 HTML，核对完退出")
 	openBrowser := flag.Bool("open", runtime.GOOS == "windows", "成功后用默认浏览器打开本机副本")
-	auto := flag.Bool("auto", false, "记住验证过的服务器地址，并在版本变更或过期时从 GitHub 更新清单")
+	auto := flag.Bool("auto", false, "记住服务器地址，清单到期时从 GitHub 获取有效清单")
 	choose := flag.Bool("choose-site", false, "忽略本机保存的服务器地址")
 	flag.Parse()
 	if *auto && !*choose && *addr == "" {
@@ -141,8 +141,19 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	fmt.Printf("核对站点  %s\n", base)
-	manifest, cache, err := verifyRelease(ctx, base, *source, *auto && !*checkOnly && !*htmlOnly, *htmlOnly || !*checkOnly)
+	var manifest *Manifest
+	var cache snapshot
+	bundled := embeddedUI != nil && !*checkOnly && !*htmlOnly
+	if bundled {
+		fmt.Printf("游戏服务器  %s\n", base)
+		manifest, cache, err = bundledRelease(ctx, embeddedUI, *source, *auto)
+	} else {
+		fmt.Printf("核对站点  %s\n", base)
+		if *source == "" {
+			*source = DefaultManifestURL
+		}
+		manifest, cache, err = verifyRelease(ctx, base, *source, *auto && !*checkOnly && !*htmlOnly, *htmlOnly || !*checkOnly)
+	}
 	if err != nil {
 		return err
 	}
@@ -171,7 +182,12 @@ func run() error {
 	server := &http.Server{Handler: localApp(host, base, cache, manifest),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute}
 	entry := "http://" + host + "/"
-	fmt.Printf("其余资源加载时逐个验证。只在这个本机地址输入凭据  %s\n请保留本窗口，离桌后按 Ctrl+C 关闭。\n", entry)
+	if bundled {
+		fmt.Printf("内置前端已全部核验，共 %d 项。登录和牌局仍需联网。\n", len(cache))
+	} else {
+		fmt.Println("其余资源加载时逐个验证。")
+	}
+	fmt.Printf("只在这个本机地址输入凭据  %s\n请保留本窗口，离桌后按 Ctrl+C 关闭。\n", entry)
 	if *openBrowser && runtime.GOOS == "windows" {
 		// 固定 loopback URL，不把用户输入传给系统程序。
 		if err := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", entry).Start(); err != nil {

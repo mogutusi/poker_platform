@@ -1,6 +1,6 @@
-# 扑克登录页核验 · Windows x64
+# 德州扑克启动器 · 内置前端 · Windows x64
 
-这是试运营版本的核验基准。只有使用同一份构建产物的站点才能通过。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `develop` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
+启动器内置整套前端。清单有效期内，登录页、大厅、牌桌和排行榜均从本机加载。账号登录、牌局、历史统计和玩家上传的图片仍需要连接游戏服务器。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `develop` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
 
 <!-- build start -->
 - 构建号 `Uxw2F-8kC-SBzM55EHoMc`
@@ -14,16 +14,19 @@
 
 ## 在 Windows 上使用
 
-**用过旧版的玩家请换包一次。** 旧版程序的更新地址已变更。请先打完当前牌局，离桌并退出登录，关闭旧启动器，再按下列步骤下载新版并解压到新文件夹。以后使用新文件夹里的 `Start.cmd`。只替换 `login.json` 无法更新程序内的地址。
+**旧版用户请重新下载。** 打完当前手牌，离桌并退出登录，关闭旧启动器，将新版解压到新文件夹。只更新 `login.json` 无法让旧程序内置页面。
 
 1. 从本分支下载 [Windows x64 压缩包](https://github.com/mogutusi/poker_platform/raw/refs/heads/develop/dist/PokerVerify-windows-amd64.zip) 和 [校验和](https://github.com/mogutusi/poker_platform/blob/develop/integrity/SHA256SUMS)。在 PowerShell 运行 `Get-FileHash -Algorithm SHA256 .\PokerVerify-windows-amd64.zip`，与 GitHub 显示的压缩包摘要比较。文件未经 Authenticode 签名，来源不明或不一致时请停止。
-2. 全部解压后双击 `Start.cmd`。首次输入群内确认的完整站点地址（含协议和端口）。通过核验后会在 `%APPDATA%\PokerVerify\site.txt` 保存地址。以后双击即可，更换地址用 `ChangeSite.cmd`。启动器不需要你的账号、密码或密钥。
+2. 全部解压后双击 `Start.cmd`。首次输入群内确认的完整站点地址（含协议和端口）。请仔细核对游戏服务器地址，启动后会在 `%APPDATA%\PokerVerify\site.txt` 保存地址。以后双击即可，更换地址用 `ChangeSite.cmd`。启动器不需要你的账号、密码或密钥。
 3. 等待浏览器自动打开，仅在启动器显示的本机地址（默认 `http://127.0.0.1:19691/`）登录。首次使用这个地址时需重新输入密钥。保留启动器窗口，退出游戏后关闭。未通过、端口被占用或地址不匹配时不要输入凭据。只在自己的可信设备使用，其他本机程序也可能占用该端口。
-4. `Start.cmd` 优先使用随包清单。清单过期或登录页面的长度、摘要与随包版本不符时，它会通过 GitHub API 从 `develop` 分支获取有效清单并重新核验。此时需要网络可访问该仓库。获取或验证失败时不要继续登录，先核对站点地址和最新发布说明。直接运行 EXE 默认使用线上清单。
+4. 看到“内置前端已全部核验”后再登录。如果浏览器提示本机拒绝连接，先确认启动器窗口仍在运行，并让代理直连 `127.0.0.1` 和 `localhost`。
+5. 清单到期后，`Start.cmd` 会联系 GitHub 上的 `develop` 获取有效清单。如果整套文件和构建号仍匹配，就可以继续使用。发布新前端版本后，请下载新包。直接运行 EXE 默认使用内置清单，自动续期请使用 `Start.cmd`。
 
-启动时先核验登录页和其中固定的资源清单摘要，浏览器拿到本机已核验的同一份 HTML。脚本、样式、页面和 Next.js 路由数据会在使用前分别核验，长度或 SHA-256 不一致就拒绝该文件。程序在启动和提交新登录时检查有效期，已开始的牌局不因清单到期被中断。
+启动器先检查清单有效期，核对内置文件的长度、SHA-256 和登录页固定的资源摘要。全部通过后才打开本机端口。一旦缺少文件或内容不匹配，程序会停止启动。运行中不会从游戏站点补下载页面文件。启动器提交新登录时也检查有效期，已开始的牌局不因清单到期被中断。
 
-## 只核对登录页
+## 可选的远程站点核验
+
+以下命令专用于检查远程站点，日常游戏无需执行。`-html-only` 请求服务器上的登录页，`-check-only` 下载并核验远程清单中的所有条目。两种检查均不会用内置文件替代远程响应。
 
 在解压目录打开 PowerShell，以下命令核对有效期和登录页后退出，不打开浏览器。
 
@@ -48,7 +51,7 @@ if ($LASTEXITCODE -ne 0 -or $status -ne '200') { throw 'Download failed' }
 
 登录页 HTML 的 `<head>` 开头有一项 `poker-resources-sha256`。其值覆盖本次构建号和除登录 HTML 自身以外的全部清单条目，包括根路由的 RSC 数据。登录 HTML 再单独计算 SHA-256。这样只需信任一个入口摘要便能约束整套静态文件。清单上的生效和过期时间由独立的发布渠道提供，不计入资源摘要。延长同一受信构建的有效期无需改动已部署页面。
 
-下面是可复核的 Python 计算过程，在解压目录运行。文件顺序使用 `login.json` 中的原顺序。启动器会比较摘要，并对实际下载的文件逐一核验。直接打开远程网页时浏览器不会替你执行这一步。
+下面是可复核的 Python 计算过程，在解压目录运行。文件顺序使用 `login.json` 中的原顺序。启动器会比较摘要并逐一核验内置文件。直接打开远程网页时浏览器不会替你执行这一步。
 
 ```python
 import hashlib
@@ -66,15 +69,18 @@ print(h.hexdigest())
 
 ## 维护与复核
 
-[清单](https://github.com/mogutusi/poker_platform/blob/develop/integrity/login.json) 包含同一版本的静态资源。`develop` 分支同时提供 Go 源码和清单生成脚本。可在 `tools/loginverify` 下用 Go 运行 `go test ./...` 和 `go vet ./...`。发布用 Go 1.26.1，Windows PowerShell 构建命令如下。
+[清单](https://github.com/mogutusi/poker_platform/blob/develop/integrity/login.json) 包含同一版本的静态资源。`develop` 分支同时提供 Go 源码和清单生成脚本。可在 `tools/loginverify` 下用 Go 运行 `go test ./...` 和 `go vet ./...`。本次使用 Go 1.26.1 构建。普通的 `go build` 仅生成远程核验工具。
 
-```powershell
-$env:GOOS = 'windows'
-$env:GOARCH = 'amd64'
-$env:CGO_ENABLED = '0'
-go build -buildvcs=false -trimpath -ldflags="-s -w" -o PokerVerify-windows-amd64.exe .
+发布时，在项目根目录执行以下命令。若当前构建已经上线，保留与线上清单一致的 `.next` 和 `public`，直接运行最后一行。
+
+```sh
+cd frontend
+npm run build
+npm run integrity -- --valid-days 7
+cd ..
+python3 integrity/package_windows.py
 ```
 
-发布方在完整项目的 `frontend` 目录执行一次 `npm run build`，随后执行 `npm run integrity -- --valid-days 7`。只从受信构建目录生成清单，部署同一份 `.next` 和 `public`。将 Windows EXE 放在项目根目录的 `dist/` 内，在根目录执行 `python3 integrity/package_windows.py` 更新核验说明、压缩包和校验和。部署验证时用 `-check-only` 取代 `-html-only` 来核对所有条目。
+打包脚本复用站点导出时的清单检查，只把清单和通过核验的公开资源放入临时构建目录。脚本以 `bundled` 标签编译 Windows x64 EXE，并更新 ZIP、说明和校验和。ZIP 内的 `login.json` 方便独立复核，正常启动无需读取外部资源文件。
 
-每次重新构建或到期前都要重新确认版本，将 `integrity/login.json`、`integrity/README.md`、`integrity/SHA256SUMS`、`dist/PokerVerify-windows-amd64.zip` 一起发布到 `develop`。启动器自动更新需要能匿名读取该分支的清单。不要根据未经核验的 HTTP 下载内容更新信任基准。
+每次重新构建或到期前都要重新确认版本，将 `integrity/login.json`、`integrity/README.md`、`integrity/SHA256SUMS`、`dist/PokerVerify-windows-amd64.zip` 一起发布到 `develop`。自动续期需要能匿名读取该分支的清单。
