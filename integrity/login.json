@@ -1,29 +1,29 @@
 {
   "version": 1,
-  "build": "QQ6brEafYuWvLEg483M-t",
-  "issued_at": "2026-12-29T05:26:43.923Z",
-  "expires_at": "2027-01-05T05:26:43.923Z",
+  "build": "IvuPsDHEb58uEiAU-ZsM5",
+  "issued_at": "2026-12-29T05:52:06.554Z",
+  "expires_at": "2027-01-05T05:52:06.554Z",
   "entries": [
     {
       "path": "/",
       "size": 224761,
-      "sha256": "9db6ccb65acb43855dfc525361f83cda8a123c2d1c638eff515c5be7c54e1698",
+      "sha256": "3156c2366b3a3a117a971e0d4bad6484e0418af95e31efbcda9b0ca07b362d11",
       "type": "html"
     },
     {
       "path": "/",
       "size": 109460,
-      "sha256": "92d4dccfbee4885c72e1e8248d9ecd7f04a839220c5b07242eaebdaea4b8fe65",
+      "sha256": "9a396fa0bb0335a80e671111b7697f994e89d577410d7833b1cf15ddca972f43",
       "type": "rsc"
     },
     {
-      "path": "/_next/static/QQ6brEafYuWvLEg483M-t/_buildManifest.js",
+      "path": "/_next/static/IvuPsDHEb58uEiAU-ZsM5/_buildManifest.js",
       "size": 814,
       "sha256": "7d8d912dd567deb9ef8f171f9b947cb8da94560ab08936847f9dbb6035a0a1bc",
       "type": "asset"
     },
     {
-      "path": "/_next/static/QQ6brEafYuWvLEg483M-t/_ssgManifest.js",
+      "path": "/_next/static/IvuPsDHEb58uEiAU-ZsM5/_ssgManifest.js",
       "size": 80,
       "sha256": "678f6ce2cb80b1fe72fc67e7412be6e2ab6ada083111b64f7c40d35e3cba5e00",
       "type": "asset"
@@ -107,9 +107,9 @@
       "type": "asset"
     },
     {
-      "path": "/_next/static/chunks/app/game/page-0663d7f895274392.js",
-      "size": 75562,
-      "sha256": "51f25cddf3f4bb8eb2a6b6b254cabe8e5a64cfb002f1e6dada3ed988e1c3af18",
+      "path": "/_next/static/chunks/app/game/page-203da46bd49c345f.js",
+      "size": 76036,
+      "sha256": "7b93331048d19d67a1cb1842bdef30598b2107bf2feea40844c81cb676e332b6",
       "type": "asset"
     },
     {
@@ -625,49 +625,49 @@
     {
       "path": "/game",
       "size": 234224,
-      "sha256": "57b2ec8ffeb9be31975fd556a6a2b335440ff6213b3e0c4cc43791bec2e14fbd",
+      "sha256": "296b88b990f49ddc61d6bbcf13c0aa2d9fdedc32f42529b6590c6e295b3ea26c",
       "type": "html"
     },
     {
       "path": "/game",
       "size": 116741,
-      "sha256": "0a42d9a95d3d738b3146419ef4ff24c0045982ece867c89e52b6a311f8e35f1b",
+      "sha256": "b3d10d5c617f53f1ac2ab34e67926407cb3a8e14f095d7b1c0def313a1865c99",
       "type": "rsc"
     },
     {
       "path": "/history",
       "size": 219842,
-      "sha256": "dc943bd2588ed02863103d62da42cbf924a62f450416bf2b11c8362e8dcfa352",
+      "sha256": "2474d9af7111de5c08b3cc8f3c3ed73d1cae6dd1aa80ec9b6d5dcca9bf87c3a3",
       "type": "html"
     },
     {
       "path": "/history",
       "size": 109784,
-      "sha256": "e190fd249c7e9954428b95445cda2b8c7b1b5d53cf70944aa06dbf678500eace",
+      "sha256": "a902e35284012fc2a5606dbf10cb2da2a7ce7c61d6169264019c1059a0cf8435",
       "type": "rsc"
     },
     {
       "path": "/leaderboard",
       "size": 220247,
-      "sha256": "c5bcf31d371c72b5efeb6735e2d0e74b4e60e55f14299be1790d36c155af5258",
+      "sha256": "39bf7d0cace48a9d1018a09864210af33648a44b27f3188f3ed07a44774dfda0",
       "type": "html"
     },
     {
       "path": "/leaderboard",
       "size": 109984,
-      "sha256": "c714750faa12f620d5ae0e6bdb49a71bfb7c9301efbff9a2737813c7c7271ca1",
+      "sha256": "ee1ac9b8ceaf7f06372b7bbb42995773705e93814cc4e05d0baba4d6ce618af5",
       "type": "rsc"
     },
     {
       "path": "/lobby",
       "size": 237285,
-      "sha256": "31ec26e166aa975c730036a7d33800fb6f3ce75307aed8714064361523ed22a7",
+      "sha256": "e6911da9a67f5fc9d7896c0fd7203c7d6b50ca767b4247e50920a23357c08190",
       "type": "html"
     },
     {
       "path": "/lobby",
       "size": 111663,
-      "sha256": "2a183ae156b52d9dcf86a61798f42d3fe9aebb3df1ebaa4b0c59138e39c3adfe",
+      "sha256": "a8d35f786fbfc7245f5f92c1b226cbf081218cc759a27ac281e9e524fa297b86",
       "type": "rsc"
     },
     {
@@ -799,13 +799,13 @@
     {
       "path": "/settings",
       "size": 258797,
-      "sha256": "185ccadebff210210b938cbb7568a7236e6825bfc6392445e32a4fb8f6a02d33",
+      "sha256": "a5bbcaed766637eda158fc96013665d15095c60d2cd3c65d66fc8eb59d0f4508",
       "type": "html"
     },
     {
       "path": "/settings",
       "size": 110018,
-      "sha256": "82178f36c270d316d9c631dc552bc0ecae70e76cef89963e820c9b30189d24c5",
+      "sha256": "e7ae1b0ee027f45146833e52a883f4667da8b7b5867bfd706e94c450245c87db",
       "type": "rsc"
     },
     {
@@ -847,25 +847,25 @@
     {
       "path": "/stats",
       "size": 220090,
-      "sha256": "1c7260b8f9b79076f154c4cbd6637ba66ac2d3b9bbf91dc9781cbaf30772a1bc",
+      "sha256": "2e62653955ce0bdda6401be37852ab5d4495048c570130d4e50d4ed1052779cf",
       "type": "html"
     },
     {
       "path": "/stats",
       "size": 109914,
-      "sha256": "454a03ce5da71329e9b8e8f7cb8b0665fcc9c5d421d74806ce5ebe25aa41a1c7",
+      "sha256": "6ea69f51f58ba27568f453774befd7c91c27ccaa2ff37a650e816440c9aa233e",
       "type": "rsc"
     },
     {
       "path": "/wallet",
       "size": 223700,
-      "sha256": "454361da7a5557dba99453300673317868edfc2ccf1a6695d52b648880e0c2c2",
+      "sha256": "fb776f914a034c354b2509a717beb25611f4f286cdc51fb5e076636f0d3f55ea",
       "type": "html"
     },
     {
       "path": "/wallet",
       "size": 109964,
-      "sha256": "3d7b7f5d99524f924b0d07d2d4b98c99b246884d3d91734882a1bb57ef68ac09",
+      "sha256": "c217a314ce01fb4d81d741ec136cee625980a8f332ddb31274f28cff4fa69758",
       "type": "rsc"
     }
   ]

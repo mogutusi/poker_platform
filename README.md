@@ -3,12 +3,12 @@
 这是试运营版本的核验基准。只有使用同一份构建产物的站点才能通过。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `login-verification` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
 
 <!-- build start -->
-- 构建号 `QQ6brEafYuWvLEg483M-t`
-- 有效期从 `2026-12-29T05:26:43.923Z` 到 `2027-01-05T05:26:43.923Z`，时间均为 UTC
+- 构建号 `IvuPsDHEb58uEiAU-ZsM5`
+- 有效期从 `2026-12-29T05:52:06.554Z` 到 `2027-01-05T05:52:06.554Z`，时间均为 UTC
 - 登录页 `GET /`，HTML 共 224761 字节，SHA-256 如下
 
 ```text
-9db6ccb65acb43855dfc525361f83cda8a123c2d1c638eff515c5be7c54e1698
+3156c2366b3a3a117a971e0d4bad6484e0418af95e31efbcda9b0ca07b362d11
 ```
 <!-- build end -->
 
