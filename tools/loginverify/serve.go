@@ -161,7 +161,7 @@ func allowedRequest(r *http.Request, origin string) bool {
 	switch name {
 	case "/user/login", "/user/logout", "/user/renew", "/user/me", "/user/nickname", "/user/password",
 		"/media/library", "/media/upload", "/media/clear-avatar", "/media/delete", "/media/read", "/media/favorite",
-		"/lobby/rooms", "/hands", "/leaderboard", "/stats/me",
+		"/lobby/rooms", "/hands", "/leaderboard", "/leaderboard/stats", "/leaderboard/credits", "/stats/me",
 		"/admin/requests", "/admin/grants", "/admin/grant", "/admin/resolve", "/admin/players", "/admin/withdrawals", "/admin/withdrawal",
 		"/chips/mine", "/chips/request", "/chips/cancel", "/chips/wallet", "/chips/withdraw", "/chips/confirm":
 		return true

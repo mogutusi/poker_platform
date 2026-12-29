@@ -3,16 +3,18 @@
 这是试运营候选构建的核验基准，尚未公开部署。只有使用同一份构建产物的站点才能通过。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `login-verification` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
 
 <!-- build start -->
-- 构建号 `lftudKY8JnpiAsorkVmSh`
-- 有效期从 `2026-12-29T02:55:59.358Z` 到 `2027-01-05T02:55:59.358Z`，时间均为 UTC
+- 构建号 `tHA8nug2KM-ZI2xbgL1NK`
+- 有效期从 `2026-12-29T03:29:22.251Z` 到 `2027-01-05T03:29:22.251Z`，时间均为 UTC
 - 登录页 `GET /`，HTML 共 14758 字节，SHA-256 如下
 
 ```text
-dae8835c43684f89dfb1838f1a47388f1dcb1c4025b8f77062cad9191948fae8
+049ece9758978398c9c75f275c3828cb0e7cee40961860de1364bab49b498716
 ```
 <!-- build end -->
 
 ## 在 Windows 上使用
+
+含牌桌排行和充值记录的版本需要新版启动器。此前下载过的玩家请重新下载并完整解压一次。仅更新清单无法让旧程序转发新增的查询请求。
 
 1. 从本分支下载 [Windows x64 压缩包](https://github.com/mogutusi/poker_platform/raw/refs/heads/login-verification/dist/PokerVerify-windows-amd64.zip) 和 [校验和](https://github.com/mogutusi/poker_platform/blob/login-verification/SHA256SUMS)。在 PowerShell 运行 `Get-FileHash -Algorithm SHA256 .\PokerVerify-windows-amd64.zip`，与 GitHub 显示的压缩包摘要比较。文件未经 Authenticode 签名，来源不明或不一致时请停止。
 2. 全部解压后双击 `Start.cmd`。首次输入群内确认的完整站点地址（含协议和端口）。通过核验后会在 `%APPDATA%\PokerVerify\site.txt` 保存地址。以后双击即可，更换地址用 `ChangeSite.cmd`。启动器不需要你的账号、密码或密钥。

@@ -93,3 +93,20 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyKnownRankingRoutes(t *testing.T) {
+	const origin = "http://127.0.0.1:19691"
+	for _, test := range []struct {
+		path    string
+		allowed bool
+	}{
+		{"/leaderboard", true}, {"/leaderboard/stats", true}, {"/leaderboard/credits", true},
+		{"/leaderboard/stats?user=other", false}, {"/leaderboard/unknown", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, test.path, nil)
+		r.Header.Set("Origin", origin)
+		if allowedRequest(r, origin) != test.allowed {
+			t.Errorf("unexpected access for %s", test.path)
+		}
+	}
+}
