@@ -7,12 +7,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionState } from './ws'
 
-// 连接只需要 sessionId 和帧密钥;这里不发真帧,给个空壳即可。
-vi.mock('./session', () => ({
-  requireSession: () => ({ sessionId: 'sid-1', ws: {} }),
-  acceptServerSeq: () => true,
-  nextWsSeq: () => 1n,
-}))
+import { bytesToHex, createWsProof, openFrame } from '@/crypto'
+import { getSession, startSession } from './session'
+
+const token = Uint8Array.from({ length: 32 }, (_, i) => i)
+const challenge = Uint8Array.from({ length: 32 }, (_, i) => i + 32)
+
+function login(sessionId = 'sid-1') {
+  return startSession({ sessionId, sessionToken: token, expiresAt: 1e12, rotateHint: false })
+}
 
 vi.mock('./config', () => ({ wsUrl: (sid: string) => `ws://test/ws?sid=${sid}` }))
 
@@ -36,10 +39,27 @@ class FakeWebSocket {
     opened.push(this)
   }
 
-  /** 模拟握手完成。 */
-  accept(): void {
+  sent: Uint8Array[] = []
+
+  send(frame: Uint8Array): void {
+    this.sent.push(frame)
+  }
+
+  receive(bytes: Uint8Array): void {
+    this.onmessage?.({ data: Uint8Array.from(bytes).buffer } as MessageEvent)
+  }
+
+  openTransport(): void {
     this.readyState = FakeWebSocket.OPEN
     this.onopen?.()
+  }
+
+  accept(): void {
+    this.openTransport()
+    this.receive(challenge)
+    const expected = createWsProof(token, getSession()!.sessionId, challenge, this.sent[0].slice(0, 16))
+    expect(this.sent[0]).toEqual(expected.response)
+    this.receive(expected.ready)
   }
 
   close(): void {
@@ -49,14 +69,45 @@ class FakeWebSocket {
 
 vi.stubGlobal('WebSocket', FakeWebSocket)
 
-const { connect, disconnect, connectionState } = await import('./ws')
+const { connect, disconnect, connectionState, send } = await import('./ws')
 
 beforeEach(() => {
   disconnect()
   opened.length = 0
+  login()
 })
 
 describe('connect', () => {
+  it('切到新连接之后，旧连接迟来的关闭消息不能清掉当前连接', () => {
+    connect({ onMessage: () => {} })
+    opened[0].accept()
+    disconnect()
+    const onAuthLost = vi.fn()
+    connect({ onMessage: () => {}, onAuthLost })
+    opened[1].accept()
+    opened[0].onclose?.({ code: 4409 } as CloseEvent)
+    expect(onAuthLost).not.toHaveBeenCalled()
+    expect(connectionState()).toBe('open')
+    connect({ onMessage: () => {} })
+    expect(opened).toHaveLength(2)
+  })
+
+  it('退避期间接手连接不会触发第二次重连', () => {
+    vi.useFakeTimers()
+    try {
+      connect({ onMessage: () => {} })
+      opened[0].accept()
+      opened[0].onclose?.({ code: 1006 } as CloseEvent)
+      connect({ onMessage: () => {} })
+      opened[1].accept()
+      vi.advanceTimersByTime(5000)
+      expect(opened).toHaveLength(2)
+      expect(connectionState()).toBe('open')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('第一次调用开一条连接', () => {
     connect({ onMessage: () => {} })
     expect(opened).toHaveLength(1)
@@ -103,5 +154,77 @@ describe('connect', () => {
 
     connect({ onMessage: () => {} })
     expect(opened).toHaveLength(2)
+  })
+})
+
+describe('WS 持钥握手', () => {
+  it('与 Python 的挑战响应、服务端确认向量一致', () => {
+    const nonce = Uint8Array.from({ length: 16 }, (_, i) => i + 64)
+    const { response, ready } = createWsProof(token, 'sid-1', challenge, nonce)
+    expect(bytesToHex(response)).toBe('404142434445464748494a4b4c4d4e4fc05aa06ab43ee36b4e24f838980f26c41e2db8cdd687decf5f21cab46c9cc158')
+    expect(bytesToHex(ready)).toBe('66ca481bd7c3f0fb2bffc3bb3bdeeb51db2651f102a3c8e19534d62c59f54ef0')
+  })
+
+  it('收到并验证服务端确认之后才允许投命令，握手不占业务序号，重连继续计数', () => {
+    const onMessage = vi.fn()
+    connect({ onMessage })
+    const ws = opened[0]
+    ws.openTransport()
+    expect(connectionState()).toBe('connecting')
+    expect(() => send({ type: 'leave_room' })).toThrow('ws not connected')
+    ws.receive(challenge)
+    expect(ws.sent).toHaveLength(1)
+    expect(() => send({ type: 'leave_room' })).toThrow('ws not connected')
+    const proof = createWsProof(token, 'sid-1', challenge, ws.sent[0].slice(0, 16))
+    ws.receive(proof.ready)
+    expect(connectionState()).toBe('open')
+    expect(onMessage).not.toHaveBeenCalled()
+    send({ type: 'leave_room' })
+    expect(openFrame(getSession()!.ws, ws.sent[1]).seq).toEqual(1n)
+    disconnect()
+    connect({ onMessage })
+    opened[1].accept()
+    send({ type: 'leave_room' })
+    expect(openFrame(getSession()!.ws, opened[1].sent[1]).seq).toEqual(2n)
+  })
+
+  it('服务端确认无效时清理会话，不进入 open', () => {
+    const onAuthLost = vi.fn()
+    const onMessage = vi.fn()
+    connect({ onMessage, onAuthLost })
+    opened[0].openTransport()
+    opened[0].receive(challenge)
+    opened[0].receive(new Uint8Array(32))
+    expect(connectionState()).toBe('closed')
+    expect(getSession()).toBeNull()
+    expect(onAuthLost).toHaveBeenCalledWith('expired')
+    expect(onMessage).not.toHaveBeenCalled()
+  })
+
+  it('切换登录会话时替换旧连接，迟到的认证失败不能清掉新会话', () => {
+    const onAuthLost = vi.fn()
+    connect({ onMessage: () => {}, onAuthLost })
+    opened[0].accept()
+    const current = login('sid-2')
+    expect(() => send({ type: 'leave_room' })).toThrow('ws not connected')
+    connect({ onMessage: () => {}, onAuthLost })
+    opened[1].accept()
+    opened[0].onclose?.({ code: 4401 } as CloseEvent)
+    expect(onAuthLost).not.toHaveBeenCalled()
+    expect(getSession()).toBe(current)
+    expect(connectionState()).toBe('open')
+  })
+
+  it('握手超时关闭底层连接，不发送命令', () => {
+    vi.useFakeTimers()
+    try {
+      connect({ onMessage: () => {} })
+      opened[0].openTransport()
+      vi.advanceTimersByTime(15_001)
+      expect(opened[0].readyState).toBe(FakeWebSocket.CLOSED)
+      expect(opened[0].sent).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

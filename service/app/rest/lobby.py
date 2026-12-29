@@ -3,7 +3,7 @@
 # 这是**唯一读 `world` 的 REST 端点**:房间花名册/头数是内存权威、从不落库(storage.md 房态不持久),DB 里没有;
 # 其余 REST(leaderboard/hands/profile)读的是结算后落库的数据,才守 rest.md「只读 DB」。读的是 committed world:
 # 展示用、可滞后一拍,不做实时游戏裁定(裁定一律在 reduce)。安全性同 Presence 的只读消费范式——持稳定 world 引用、
-# 单线程 asyncio 下 GameLoop.handle 全程无 await ⇒ 任何不 await 的读对它原子、不撕裂(不变量 2,见 presence.py)。
+# 单线程 asyncio 下 GameLoop 仅在事务落库后同步发布 world，读取只能看到完整的已发布状态。
 # **走加密信封**(0094 收编):POST + `{sid, frame}`,内层参数 `{}`,响应 `{"rooms": [...]}`。
 # 「解密即认证」⇒ 未登录者拿不到房间列表——登录是唯一暴露在外的入口(auth.md §加密信道)。
 
@@ -13,6 +13,7 @@ from typing import Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app import gameconfig
 from app.auth.session import SessionStore
 from app.core.domain import Room, World
 from app.core.enums import RoomStatus, UserStatus
@@ -78,12 +79,15 @@ def make_lobby_router(
 
     @router.post("/lobby/rooms", response_model=SecureResponse)
     async def get_lobby_rooms(req: SecureRequest) -> SecureResponse:
-        session, seq, _params = open_request(session_store, req, now())  # 信封不过 → 统一 401;本端点无参({})
+        session, context, _params = open_request(session_store, req, now(), "/lobby/rooms")  # 信封不过 → 统一 401;本端点无参({})
         world = get_world()
         if world is None:  # setup() 未完成的极窄窗口(serving 前已建 world,理论不可达)
             raise HTTPException(status_code=503, detail="shell not ready")
         # 仅读 world,不写、不 await(读原子)。响应包一层对象:seal_response 的载荷是 dict,
         # 与请求侧「参数一律对象形」同一条规矩;裸数组还会堵死日后加分页元信息的路。
-        return seal_response(session, seq, {"rooms": [m.model_dump() for m in list_rooms(world)]})
+        return seal_response(session, context, {
+            "rooms": [m.model_dump() for m in list_rooms(world)],
+            "allowed_rooms": list(gameconfig.config.allowed_rooms),
+        })
 
     return router

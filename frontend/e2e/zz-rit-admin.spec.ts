@@ -1,5 +1,5 @@
 // 0115 / 0116:全下发两次、7-2 开关、加筹码申请(管理员批准 / 拒绝)、亮牌 / 只亮一张、只开一张桌 —— 真界面走一遍。
-// 前置:后端在跑,ADMIN_NICKNAMES 含 alice,ONLY_ROOM 留空(用例各开各的房)。
+// 前置:后端在跑,CHIP_ADMIN_NAME=alice,ONLY_ROOM 留空(用例各开各的房)。
 
 import { expect, test, type Page } from '@playwright/test'
 import { FACE_UP_CARD, joinTable, login, seatPoints, whoActs } from './helpers'
@@ -11,7 +11,8 @@ async function requestAndApprove(player: Page, admin: Page, nick: string, amount
   await expect(player.getByTestId('my-chip-request')).toBeVisible({ timeout: 10_000 })
   const row = admin.locator(`[data-chip-request="${nick}"]`)
   await expect(row).toBeVisible({ timeout: 10_000 })
-  await row.getByRole('button', { name: approve ? '批准' : '拒绝' }).click()
+  await expect(player.locator('[data-lobby-seat]').first()).toBeDisabled()
+  await row.getByRole('button', { name: approve ? '批准' : '拒绝' }).click({ timeout: 5000 })
   await expect(player.getByTestId('my-chip-request')).toBeHidden({ timeout: 10_000 })
   await expect(player.getByTestId('my-request-result')).toContainText(approve ? '已批准' : '被拒绝', { timeout: 10_000 })
 }
@@ -38,6 +39,15 @@ test('request chips from the lobby, admin approves from the lobby', async ({ bro
   const points = async () => Number((await d.locator('.num.font-condensed.text-3xl').first().innerText()).replace(/,/g, ''))
   await expect.poll(points, { timeout: 10_000 }).toBeGreaterThan(0) // 积分卡加载完
   const before = await points()
+  // 待批冻结进房，申请人可以撤回，撤回后立即恢复。
+  await d.getByTestId('request-chips').click()
+  const presets = d.locator('[data-request-preset]')
+  await expect(presets).toHaveCount(3)
+  expect(await presets.evaluateAll((els) => els.map((e) => e.getAttribute('data-request-preset')))).toEqual(['2000', '5000', '10000'])
+  await presets.first().click()
+  await expect(d.locator('[data-lobby-seat]').first()).toBeDisabled()
+  await d.getByRole('button', { name: '撤回' }).click()
+  await expect(d.locator('[data-lobby-seat]').first()).toBeEnabled()
   await d.getByTestId('request-chips').click()
   await d.locator('input[aria-label="申请数额"]').fill('321')
   await d.locator('input[aria-label="申请数额"]').press('Enter')
@@ -47,7 +57,8 @@ test('request chips from the lobby, admin approves from the lobby', async ({ bro
   await a.screenshot({ path: 'test-results/lobby-admin.png' })
   await row.getByRole('button', { name: '批准' }).click()
   await expect(d.getByTestId('my-request-result')).toContainText('已批准', { timeout: 10_000 })
-  await expect.poll(points, { timeout: 10_000 }).toBe(before + 321) // 不在桌上:进账户
+  await expect.poll(points, { timeout: 10_000 }).toBe(before + 321)
+  await expect(d.locator('[data-lobby-seat]').first()).toBeEnabled()
   await a.getByTestId('chip-ledger-open').click()
   await expect(a.locator('[data-ledger-row="frank:321"]').first()).toBeVisible({ timeout: 10_000 })
 })
@@ -62,13 +73,17 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   b.on('pageerror', (e) => errors.push(`B: ${e}`))
 
   await joinTable(a, 'alice', room, 1)
-  await joinTable(b, 'bob', room, 2)
+  // Alice 视角中，8 号座会转到桌面最右侧。
+  const bobSeat = 8
+  await joinTable(b, 'bob', room, bobSeat)
 
   // 两手之间:打开 7-2 奖励,两边都看到
   await a.getByRole('button', { name: '房间设置' }).click()
   await a.getByTestId('seven-deuce-toggle').click()
   await expect(b.getByTestId('seven-deuce-on')).toBeVisible({ timeout: 10_000 })
   await a.getByRole('button', { name: '关闭房间设置' }).click()
+  await a.getByRole('button', { name: /^Ready$/ }).click()
+  await b.getByRole('button', { name: /^Ready$/ }).click()
 
   // ── 第一手:全下 → 发两次 ──
   await a.getByRole('button', { name: /Start Game/i }).click()
@@ -96,12 +111,25 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await expect(a.locator('[data-hand-name]').first()).toHaveText(/高|一对|两对|三条|顺子|同花|葫芦|四条/)
   // 全下:两家的牌都自动翻开,没有「亮牌」可选
   for (const p of [a, b]) await expect(p.getByTestId('show-cards-bar')).toHaveCount(0)
+  const rightSeat = a.locator(`[data-seat="${bobSeat}"]`)
+  await expect(rightSeat.locator(FACE_UP_CARD)).toHaveCount(2)
+  // 比对完整牌框，包含金边所需的间距，避免只验证元素存在却被名牌或牌型遮挡。
+  expect(await rightSeat.evaluate((seat) => {
+    const [left, right] = Array.from(seat.querySelectorAll('.opponent-hand [data-card-face]'),
+      face => face.parentElement!.getBoundingClientRect())
+    const plate = seat.querySelector('.player-plate')!.getBoundingClientRect()
+    const label = seat.querySelector('[data-hand-name]')!.getBoundingClientRect()
+    return left.right + 4 <= right.left && right.right <= innerWidth &&
+      [left, right].every(card => card.top >= plate.bottom + 2 && card.bottom + 2 <= label.top)
+  })).toBe(true)
 
-  // ── 没钱的先申请,alice(管理员)批准:筹码上桌,够两个人了倒计时自动开始 ──
-  for (const [p, nick, seat] of [[a, 'alice', 1], [b, 'bob', 2]] as const) {
+  // 输光后只可用账户买入，买入成功后恢复原有的局间倒计时。
+  for (const [p, seat] of [[a, 1], [b, bobSeat]] as const) {
+    await expect(p.getByTestId('request-chips')).toHaveCount(0)
     if ((await seatPoints(p, seat)) === 0) {
-      await requestAndApprove(p, a, nick, 100, true)
-      await expect.poll(() => seatPoints(a, seat), { timeout: 10_000 }).toBe(100)
+      await p.getByTestId('busted-add').click()
+      await p.getByTestId('busted-buyin').click()
+      await expect.poll(() => seatPoints(a, seat), { timeout: 10_000 }).toBeGreaterThan(0)
     }
   }
 
@@ -121,7 +149,7 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   // ── 第二手:单挑中途亮一张;先说话的弃牌,赢家再亮另一张 ──
   const firstActor = await whoActs([a, b])
   const other = firstActor === a ? b : a
-  const otherSeat = other === a ? 1 : 2
+  const otherSeat = other === a ? 1 : bobSeat
   const mid = other.getByTestId('show-cards-midhand')
   await mid.locator('[data-show-card="0"]').click() // 亮左
   const otherOnFirst = firstActor!.locator(`[data-seat="${otherSeat}"]`)
@@ -168,18 +196,15 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await expect(b.getByTestId('show-cards-bar')).toHaveCount(0) // 暂离了:亮牌选项没了
   await expect(b.getByTestId('sit-out-toggle')).toHaveText('回来')
 
-  // ── 加筹码申请:bob 申请 50 批准 → 桌上 +50;再申请一次被拒 ──
-  const bobBefore = await seatPoints(a, 2)
-  await requestAndApprove(b, a, 'bob', 50, true)
-  await expect.poll(() => seatPoints(a, 2), { timeout: 10_000 }).toBe(bobBefore + 50)
-  await b.getByTestId('request-chips').click()
-  await b.locator('[data-request-preset]').first().click()
-  await expect(a.getByTestId('chip-requests')).toBeVisible({ timeout: 10_000 })
-  await a.screenshot({ path: 'test-results/admin-requests.png' })
-  const before = await seatPoints(b, 2)
-  await a.locator('[data-chip-request="bob"]').getByRole('button', { name: '拒绝' }).click()
-  await expect(b.getByTestId('my-request-result')).toContainText('被拒绝', { timeout: 10_000 })
-  expect(await seatPoints(b, 2)).toBe(before)
+  // 坐出仍在房内，管理员可在牌桌审批其他大厅玩家，牌桌筹码保持不变。
+  const bobBefore = await seatPoints(a, bobSeat)
+  await expect(b.getByTestId('request-chips')).toHaveCount(0)
+  const d = await (await browser.newContext()).newPage()
+  await login(d, 'frank')
+  await requestAndApprove(d, a, 'frank', 50, true)
+  await requestAndApprove(d, a, 'frank', 50, false)
+  expect(await seatPoints(a, bobSeat)).toBe(bobBefore)
+  await expect(d.locator('[data-lobby-seat]').first()).toBeEnabled()
   await expect(b.getByTestId('chip-ledger-open')).toHaveCount(0)
   await a.getByTestId('chip-ledger-open').click()
   await expect(a.locator('[data-ledger-row]').first()).toBeVisible({ timeout: 10_000 })

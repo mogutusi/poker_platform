@@ -1,0 +1,81 @@
+@media (width < 40rem) {
+  .preview {
+    display: grid;
+    height: clamp(16rem, 72vw, 20rem);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+    grid-template-areas:
+      "seat1 seat2 seat3"
+      "seat9 stamp seat4"
+      "seat8 stamp seat4"
+      "seat7 seat6 seat5";
+    gap: 0.375rem;
+    place-items: center;
+  }
+
+  /* 区域名与引用都放在同一模块内，构建时会一起重命名。 */
+  .seat1 { grid-area: seat1; }
+  .seat2 { grid-area: seat2; }
+  .seat3 { grid-area: seat3; }
+  .seat4 { grid-area: seat4; }
+  .seat5 { grid-area: seat5; }
+  .seat6 { grid-area: seat6; }
+  .seat7 { grid-area: seat7; }
+  .seat8 { grid-area: seat8; }
+  .seat9 { grid-area: seat9; }
+
+  .stamp {
+    --lobby-stamp-size: 1.125rem;
+    grid-area: stamp;
+    z-index: 1;
+    text-shadow: 0 1px 4px black;
+  }
+
+  /* 复用座位卡片和头像。姓名只占第一行，第二行留给完整的筹码数。 */
+  .player {
+    padding: 0.25rem;
+    border-width: 1px;
+  }
+
+  .player > div {
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 1fr);
+    gap: 0 0.25rem;
+  }
+
+  .player > div > :first-child {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-width: 1px;
+  }
+
+  .player > div > :last-child {
+    display: contents;
+  }
+
+  .player p + div {
+    grid-column: 1 / -1;
+    justify-content: center;
+    gap: 0.125rem;
+    white-space: nowrap;
+  }
+
+  .player p + div > div {
+    flex-shrink: 0;
+  }
+
+  .player p + div > span {
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .largeStack {
+    padding-inline: 0.125rem;
+  }
+
+  .largeStack p + div > span {
+    font-family: var(--font-barlow-condensed, sans-serif);
+    font-size: clamp(0.625rem, 3cqw, 0.75rem);
+    letter-spacing: -0.035em;
+  }
+}

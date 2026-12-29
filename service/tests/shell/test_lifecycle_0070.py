@@ -114,7 +114,7 @@ def _expired_conn():
     from app.shell.connection import Connection
 
     store = SessionStore(ttl_seconds=60)
-    _, session = store.create("alice", "Alice", now=1000.0)  # exp = 1060
+    _, session = store.create("alice", "Alice", now=1000.0, uid=1)  # exp = 1060
     channel = SecureChannel.derive(session.token, gameconfig.WS_FRAME_MAX_BYTES)
     return Connection.create(nick="Alice", session_id="sid", ws=_FakeWS(), channel=channel, session=session)
 
@@ -158,7 +158,7 @@ async def test_revoked_session_closes_the_live_connection(monkeypatch):
     from app.shell.connection import Connection
 
     store = SessionStore(ttl_seconds=60)
-    sid, session = store.create("alice", "Alice", now=1000.0)  # exp = 1060,尚未过期
+    sid, session = store.create("alice", "Alice", now=1000.0, uid=1)  # exp = 1060,尚未过期
     channel = SecureChannel.derive(session.token, gameconfig.WS_FRAME_MAX_BYTES)
     conn = Connection.create(nick="Alice", session_id=sid, ws=_FakeWS(), channel=channel, session=session)
 

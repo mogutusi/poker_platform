@@ -4,12 +4,40 @@
 # (改配置不废旧哈希)。脱敏红线(log.md):明文密码/盐/摘要都不进日志。
 
 import hmac
+import re
 import secrets
 
 from ttxsgm import sm3_hash_bytes
 
 _SALT_BYTES = 16  # 每用户盐长度(字节);128-bit,挡彩虹表 + 挡「同密码→同哈希」
 _FIELD_SEP = "$"  # 存储串分隔:salt_hex$rounds$digest_hex
+
+
+# 只在创建、修改密码时检查。登录仍按原存储格式验证旧口令。
+_COMMON_BASES = frozenset({
+    "password", "passw0rd", "p@ssw0rd", "admin", "administrator", "qwerty", "qwertyuiop",
+    "abc", "abcdef", "abcdefgh", "abcdefg", "abcd", "abcde", "asdfgh", "asdfghjkl", "qwe",
+    "qweasd", "zxcvbnm", "letmein", "iloveyou", "welcome", "devpass", "changeme", "poker",
+    "test", "guest", "root", "default", "woaini",
+})
+_COMMON_PASSWORDS = frozenset({"1q2w3e4r5t", "1qaz2wsx3edc", "q1w2e3r4t5", "abc123abc123", "a12345678a"})
+
+
+def valid_new_password(password: str, account: str = "") -> bool:
+    """长度按 Unicode 字符计算。只为弱口令检查生成大小写折叠的副本。"""
+    if not 9 <= len(password) <= 64 or not re.search("[a-zA-Z]", password) or not re.search("[0-9]", password):
+        return False
+    if re.search(r"[\ud800-\udfff]", password):
+        return False
+    normalized = password.strip().casefold()
+    base = normalized.strip("0123456789!@#$%^&*._-")
+    return (
+        normalized not in _COMMON_PASSWORDS
+        and base not in _COMMON_BASES
+        and normalized != account.casefold()
+        and (not account or base != account.casefold())
+        and not re.fullmatch(r"[a-z]12345678(?:90?)?|12345678(?:90?)?[a-z]", normalized)
+    )
 
 
 def _derive(password: str, salt: bytes, rounds: int) -> bytes:
@@ -48,5 +76,8 @@ def verify_password(password: str, stored: str) -> bool:
         return False
     if rounds < 1:
         return False
-    actual = _derive(password, salt, rounds)
+    try:
+        actual = _derive(password, salt, rounds)
+    except UnicodeEncodeError:
+        return False
     return hmac.compare_digest(actual, expected)  # 字节层常量时间;长度不等自然 False,不崩

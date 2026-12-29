@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from app import gameconfig
-from app.core.commands import Command, Disconnect
+from app.core.commands import BuyIn, Command, GrantChips, PlayerAction
 from app.core.domain import World
 from app.core.errors import Err
 from app.core.events import Broadcast, BustTimer, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
@@ -17,7 +17,7 @@ from app.core.records import ChipGrantWrite, HandRecordWrite
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.persist import WriteBuffer
 from app.shell.timer import Timer
-from app.wire.server import ErrorMessage, NextHandCountdown, ServerMessage
+from app.wire.server import ChipRequestClosed, ErrorMessage, NextHandCountdown, ServerMessage, StateSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -54,10 +54,11 @@ class Dispatcher:
                     conn = self.conns.get(nick)
                     if conn is not None:
                         self._enqueue(conn, m)
-                # 房聊历史不再在此追加:0071 起挂 Room.chat_history,由 reduce._room_chat 写(随房生灭)
             case Personal(nick=n, msg=m):  # 底牌 / StateSnapshot / 离开者回执,按 nick 私发
                 conn = self.conns.get(n)
                 if conn is not None:
+                    if isinstance(m, StateSnapshot):
+                        m = self._with_deadlines(m, n)
                     self._enqueue(conn, m)
             case Persist(payload=p):
                 # 手牌记录的 end_time 由 shell 在派发本 Persist 时盖墙钟(≈手结束时刻,非 flush 时刻;core 不读钟,见 db.md)。
@@ -95,6 +96,35 @@ class Dispatcher:
                     )
                 )
 
+    def _with_deadlines(self, snap: StateSnapshot, nick: str) -> StateSnapshot:
+        # 派发同步发生在 commit 之后。到期命令已入队、尚未被处理时按 0 展示。
+        room = self.world.rooms[snap.room]
+        update: dict[str, object] = {}
+        hand = room.hand
+        if hand is not None and (snap.acting_position is not None or snap.rit is not None):
+            remaining = self.timer.action_remaining(snap.room, hand.seq, hand.epoch)
+            update["remaining_ms"] = int((remaining or 0) * 1000)
+        if snap.next_hand is not None and room.next_hand is not None:
+            seconds = self.timer.next_hand_remaining(snap.room, room.next_hand.token)
+            update["next_hand"] = snap.next_hand.model_copy(update={"remaining_ms": int(seconds * 1000)})
+        window = room.busted.get(nick)
+        if window is not None:
+            remaining = self.timer.bust_remaining(snap.room, nick, window.token)
+            update["bust_remaining_ms"] = int((remaining or 0) * 1000)
+            update["bust_adding"] = window.adding
+        return snap.model_copy(update=update)
+
+    def notify_granted(self, cmd: GrantChips, *, blocked: bool = False) -> None:
+        # 申请可能在大厅改名期间获批。按不可变账号匹配在线连接，避免把通知发给新占用旧昵称的人。
+        target = self.conns.by_uid(cmd.target_uid)
+        admin = self.conns.by_account(gameconfig.config.CHIP_ADMIN_NAME)
+        msg = ChipRequestClosed(id=cmd.request_id, nickname=target.nick if target else cmd.target,
+                                amount=cmd.amount, outcome="rejected" if blocked else "approved", by=cmd.admin)
+        if target is not None:
+            self._enqueue(target, msg)
+        if admin is not None and admin is not target and gameconfig.is_chip_admin(admin.account):
+            self._enqueue(admin, msg)
+
     def send_error(self, cmd: Command, err: Err) -> None:
         # 业务失败:Err → ErrorMessage 回发**发起连接**(cmd.origin),不广播;系统命令(origin=None)只落日志。
         if cmd.origin is None:
@@ -102,9 +132,17 @@ class Dispatcher:
             return
         conn = self.conns.get(cmd.origin)
         if conn is not None:
-            self._enqueue(conn, ErrorMessage.from_err(err))
+            self._enqueue(conn, ErrorMessage.from_err(
+                err,
+                rejected_turn_id=cmd.turn_id if isinstance(cmd, PlayerAction) else None,
+                rejected_buy_in=isinstance(cmd, BuyIn),
+            ))
 
     def _enqueue(self, conn: Connection, msg: ServerMessage) -> None:
+        member = self.world.users.get(conn.nick)
+        if conn.uid is not None and member is not None and member.uid != conn.uid:
+            log.error("recipient uid mismatch, skipped message")
+            return
         try:
             conn.outbound.put_nowait(msg)
         except asyncio.QueueFull:  # ≤20 人正常不会满;满 = 该连接 Sender 卡死(慢客户端)
@@ -127,14 +165,4 @@ class Dispatcher:
             # 全程无 await 撑着**(与本函数一样对事件循环原子):谁先跑,另一边看到的都是「已经不是当前连接」。
             # 往那个 finally 里加任何 await(比如"礼貌地"关一下 ws)就会重新打开窗口、变成双份 Disconnect。
             conn.receiver_task.cancel()
-        self.timer.arm_cleanup(conn.nick)  # 断线装表(0070:凡投 Disconnect 处必 arm,占座窗口自此起算)
-        try:
-            self.inbox.put_nowait(Disconnect(origin=None, nick=conn.nick))
-        except asyncio.QueueFull:
-            # 本调用在 GameLoop 内同步执行(dispatch ← commit 后 for ev)。inbox 满 = GameLoop 自身卡死
-            # (architecture.md「inbox 满」CRITICAL,进程级 bug),绝不让 QueueFull 冒出去崩掉唯一状态写者:
-            # 丢该 Disconnect + 落 CRITICAL。残留:丢了 Disconnect → 该 nick 仍记为在线(非 OFFLINE),而
-            # `_cleanup` 只回收 OFFLINE 座位(reduce.py)→ **不会自动退座**;座位占用至该 nick 重连(走顶替再连
-            # 补回)或进程重启。shell 不写 world(不变量 2),无法在此标 OFFLINE,故不兜——这是 inbox 满(已
-            # CRITICAL)窗口内可接受的已知占座泄漏。
-            log.critical("inbox full; could not post Disconnect for dropped slow client nick=%s", conn.nick)
+        self.timer.disconnect(conn.nick)

@@ -6,7 +6,7 @@
 无摊牌结束、all-in 跑公共牌、边池分配经 reduce 正确还座。SB=1、BB=2。
 """
 
-from app.core.commands import PlayerAction, RitVote, StartHand
+from app.core.commands import RitVote, StartHand
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, ClearAction, Persist, TurnChanged
@@ -19,7 +19,7 @@ from app.wire.server import (
     UserStatusChanged,
 )
 from app.core.records import HandRecordWrite
-from tests.builders import DECK, T0, card, hand_world, make_table, player, run, seat
+from tests.builders import act, DECK, T0, card, hand_world, make_table, player, run, seat
 
 FOLD = PlayerActionType.FOLD
 CHECK = PlayerActionType.CHECK
@@ -50,7 +50,7 @@ def _acting_nick(world):
 # ════════ 校验臂(失败丢工作副本、world 不动)════════
 def test_no_hand_when_pending():
     world = make_table({0: seat("A", 100, new_here=False), 1: seat("B", 100, new_here=False)}, button=1)
-    world, events, err = run(world, PlayerAction(origin="A", action=CHECK))
+    world, events, err = act(world, origin="A", action=CHECK)
     assert err is not None and err.code is ErrorCode.NO_HAND and events == []
 
 
@@ -59,7 +59,7 @@ def test_not_your_turn():
         [player("A", 100, seat=0), player("B", 100, seat=1)],
         status=HandStatus.PRE_FLOP, last_bet=2, acting_position=0,
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))  # 轮到 A,B 抢动作
+    world, events, err = act(world, origin="B", action=FOLD)  # 轮到 A,B 抢动作
     assert err is not None and err.code is ErrorCode.NOT_YOUR_TURN and events == []
     assert _room(world).hand.acting_position == 0  # world 未动
 
@@ -70,7 +70,7 @@ def test_illegal_action_passthrough():
         [player("A", 100, seat=0), player("B", 100, seat=1)],
         status=HandStatus.PRE_FLOP, last_bet=2, acting_position=0,
     )
-    world, events, err = run(world, PlayerAction(origin="A", action=CHECK))
+    world, events, err = act(world, origin="A", action=CHECK)
     assert err is not None and err.code is ErrorCode.ILLEGAL_ACTION and events == []
     assert _room(world).hand is not None and _room(world).hand.acting_position == 0
 
@@ -91,7 +91,7 @@ def test_call_advances_to_next_actor():
     world = _start_three()
     assert _acting_seat(world) == 0  # preflop 首行动 = UTG = 庄 = 座0(A)
     epoch0 = _room(world).hand.epoch
-    world, events, err = run(world, PlayerAction(origin="A", action=BET, bet_amount=2))  # UTG 跟 2
+    world, events, err = act(world, origin="A", action=BET, bet_amount=2)  # UTG 跟 2
     assert err is None
     assert _acting_seat(world) == 1  # 轮到 SB(座1)
     assert _room(world).hand.epoch == epoch0 + 1
@@ -102,11 +102,11 @@ def test_call_advances_to_next_actor():
 
 def test_preflop_bb_option_then_flop():
     world = _start_three()
-    world, _, err = run(world, PlayerAction(origin="A", action=BET, bet_amount=2))  # UTG 跟
-    world, _, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=2))  # SB 补到 2
+    world, _, err = act(world, origin="A", action=BET, bet_amount=2)  # UTG 跟
+    world, _, err = act(world, origin="B", action=BET, bet_amount=2)  # SB 补到 2
     assert _acting_seat(world) == 2  # 轮到 BB(座2):大盲选择权,街未关
     assert _room(world).hand.status is HandStatus.PRE_FLOP
-    world, events, err = run(world, PlayerAction(origin="C", action=CHECK))  # BB check → 街关闭
+    world, events, err = act(world, origin="C", action=CHECK)  # BB check → 街关闭
     assert err is None
     h = _room(world).hand
     assert h.status is HandStatus.FLOP and len(h.flop) == 3  # 发 flop
@@ -124,11 +124,11 @@ def test_preflop_bb_option_then_flop():
 def test_fold_to_one_ends_without_showdown():
     # UTG 跟、SB 跟、BB 加注、UTG 弃、SB 弃 → 只剩 BB 未弃 → 无摊牌结束
     world = _start_three()
-    run(world, PlayerAction(origin="A", action=BET, bet_amount=2))  # UTG 跟
-    run(world, PlayerAction(origin="B", action=BET, bet_amount=2))  # SB 补
-    run(world, PlayerAction(origin="C", action=BET, bet_amount=6))  # BB 加注到 6(重开)
-    run(world, PlayerAction(origin="A", action=FOLD))  # UTG 弃
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))  # SB 弃 → 只剩 C
+    act(world, origin="A", action=BET, bet_amount=2)  # UTG 跟
+    act(world, origin="B", action=BET, bet_amount=2)  # SB 补
+    act(world, origin="C", action=BET, bet_amount=6)  # BB 加注到 6(重开)
+    act(world, origin="A", action=FOLD)  # UTG 弃
+    world, events, err = act(world, origin="B", action=FOLD)  # SB 弃 → 只剩 C
     assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START
@@ -144,15 +144,15 @@ def test_fold_to_one_ends_without_showdown():
 def test_checks_advance_through_all_streets_to_showdown():
     # 全程 check 把一手从 preflop 推到 river 摊牌:验证多街自然推进(board 3→4→5、街切换)
     world = _start_three()
-    run(world, PlayerAction(origin="A", action=BET, bet_amount=2))  # UTG 跟
-    run(world, PlayerAction(origin="B", action=BET, bet_amount=2))  # SB 补
-    run(world, PlayerAction(origin="C", action=CHECK))  # BB check → FLOP
+    act(world, origin="A", action=BET, bet_amount=2)  # UTG 跟
+    act(world, origin="B", action=BET, bet_amount=2)  # SB 补
+    act(world, origin="C", action=CHECK)  # BB check → FLOP
     for status, board_len in ((HandStatus.FLOP, 3), (HandStatus.TURN, 4), (HandStatus.RIVER, 5)):
         assert _room(world).hand.status is status and len(_room(world).hand.flop) == 3
         board = _room(world).hand
         assert len([c for c in (*(board.flop or ()), board.turn, board.river) if c is not None]) == board_len
         for _ in range(3):  # 三人依次 check
-            world, events, err = run(world, PlayerAction(origin=_acting_nick(world), action=CHECK))
+            world, events, err = act(world, origin=_acting_nick(world), action=CHECK)
             assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START  # river 关闭 → 摊牌结束
@@ -169,7 +169,7 @@ def test_headsup_sb_open_fold_ends_hand():
     world, _, err = run(world, StartHand(origin="A", seat=0, started_at=T0, deck=DECK))
     assert err is None
     sb = _acting_nick(world)  # heads-up:button=SB 先行动
-    world, events, err = run(world, PlayerAction(origin=sb, action=FOLD))  # SB 自愿开弃
+    world, events, err = act(world, origin=sb, action=FOLD)  # SB 自愿开弃
     assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START  # 本手结束,不卡
@@ -191,7 +191,7 @@ def test_showdown_single_pot_high_hand_wins():
         button=0, status=HandStatus.RIVER, last_bet=0, acting_position=2,
         contributed={"A": 100, "B": 100, "C": 100}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, PlayerAction(origin="C", action=CHECK))  # 收尾 check → 摊牌
+    world, events, err = act(world, origin="C", action=CHECK)  # 收尾 check → 摊牌
     assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START
@@ -228,7 +228,7 @@ def test_hand_record_persisted():
         button=0, status=HandStatus.RIVER, last_bet=0, acting_position=2,
         contributed={"A": 100, "B": 100, "C": 100}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, PlayerAction(origin="C", action=CHECK))
+    world, events, err = act(world, origin="C", action=CHECK)
     rec = next(e.payload for e in events if isinstance(e, Persist))
     assert isinstance(rec, HandRecordWrite)
     # 键 = 房名:序号@开局时间(0113:序号重启后从 1 重数,带上开局时间才不会撞上库里的旧手牌)
@@ -259,7 +259,7 @@ def test_stacks_exclude_bystander_seat():
     room.users_in_room["D"] = UserStatus.SITTING_OUT
     world.users["D"] = UserState(uid=9, nickname="D", points=0, room="r1")
 
-    world, events, err = run(world, PlayerAction(origin="B", action=CHECK))
+    world, events, err = act(world, origin="B", action=CHECK)
     assert err is None
     ended = next(e.msg for e in events if isinstance(e, Broadcast) and isinstance(e.msg, HandEnded))
     assert {x.nickname for x in ended.stacks} == {"A", "B"}  # 旁观占座者不在
@@ -277,7 +277,7 @@ def test_side_pot_all_in_split():
         button=0, status=HandStatus.RIVER, last_bet=0, acting_position=2,
         contributed={"A": 50, "B": 100, "C": 100}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, PlayerAction(origin="C", action=CHECK))
+    world, events, err = act(world, origin="C", action=CHECK)
     assert err is None
     room = _room(world)
     # 主池 150 → A;边池 100 → B;C 0
@@ -297,7 +297,7 @@ def test_all_in_call_runs_out_board():
         button=0, status=HandStatus.FLOP, last_bet=50, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, turn=None, river=None, deck=[TURN, RIVER],
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))  # B 跟成 all-in
+    world, events, err = act(world, origin="B", action=BET, bet_amount=50)  # B 跟成 all-in
     assert err is None
     # 0115:先问要不要发两次(起表态窗口),不立刻跑牌
     assert any(isinstance(e, Broadcast) and type(e.msg).__name__ == "RitOffered" for e in events)
@@ -323,7 +323,7 @@ def test_uncalled_bet_refunded_no_showdown():
         button=0, status=HandStatus.FLOP, last_bet=40, acting_position=1,
         contributed={"A": 10, "B": 10},
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))  # B 弃 → 只剩 A
+    world, events, err = act(world, origin="B", action=FOLD)  # B 弃 → 只剩 A
     assert err is None
     room = _room(world)
     assert room.hand is None and room.status is RoomStatus.PENDING_START
@@ -354,7 +354,7 @@ def test_hand_end_broadcasts_status_back_to_sitting_in():
         button=0, status=HandStatus.FLOP, last_bet=40, acting_position=1,
         contributed={"A": 10, "B": 10},
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))
+    world, events, err = act(world, origin="B", action=FOLD)
     assert err is None
 
     status_msgs = [e.msg for e in events if isinstance(e, Broadcast) and isinstance(e.msg, UserStatusChanged)]

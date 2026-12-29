@@ -4,7 +4,7 @@
 
 // 跑法(见 docs/dev.md):
 //   1) 后端:cd service && .venv/bin/uvicorn app.shell.lifespan:app --host 127.0.0.1
-//   2) 打包本前端的 crypto:npx esbuild src/crypto/index.ts --bundle --format=esm \
+//   2) 打包本前端的 crypto:npx esbuild scripts/smoke-entry.ts --bundle --format=esm \
 //        --platform=neutral --outfile=dist-smoke/crypto.js
 //   3) node scripts/smoke-e2e.mjs
 //
@@ -30,9 +30,7 @@ function check(cond, label) {
 }
 
 // 两人积分的基线:守恒断言必须对着**本次跑之前的实际总额**比,不能对着写死的 2000。
-// dev 库是长期复用的:服务器带着「有人在座」被杀过一次,桌上的筹码就再也回不到全局积分
-// (进程崩溃带走内存状态,见 service/docs/architecture.md「崩溃语义」),写死的初始总额从此永远对不上;
-// 而真正的不变量——「这一趟跑下来两人合计不变」——照样成立。
+// dev 库长期复用，账户可能已有往绩和补码，按本次跑之前的余额验守恒。
 // 排行榜 0094 起走加密信封(没有明文读了),所以基线要**登录之后**才读得到。
 async function pairPoints(session) {
   const { entries } = await restCall(session, '/leaderboard', {})
@@ -111,10 +109,10 @@ function actingSeat() {
   if (idx === null || idx === undefined) return null
   return playersOrder[idx]?.seat_position ?? null
 }
-/** 本街需跟额:PlayerActed 带 last_bet;新街道归零。 */
+/** 各街的跟注目标均由服务器给出，包括开局盲注。 */
 function currentBet() {
   for (const m of [...alice.events].reverse()) {
-    if (m.type === 'hand_status_changed') return 0
+    if (m.type === 'hand_status_changed') return m.last_bet
     if (m.type === 'player_acted') return m.last_bet
     if (m.type === 'hand_started') return m.big_blind
   }
@@ -123,7 +121,7 @@ function currentBet() {
 /** 某座位本街已投入。 */
 function betOf(seat) {
   for (const m of [...alice.events].reverse()) {
-    if (m.type === 'hand_status_changed') break
+    if (m.type === 'hand_status_changed') return m.players.find((p) => p.seat_position === seat)?.bet_amount ?? 0
     if (m.type === 'player_acted' && m.seat_position === seat) return m.bet_amount
   }
   const hs = [...alice.events].reverse().find((m) => m.type === 'hand_started')
@@ -142,8 +140,8 @@ while (guard++ < 60) {
   const mine = betOf(seat)
   // 跟平就 check,否则跟注(bet_amount 是本街目标总额,不是增量)
   who.send(need > mine
-    ? { type: 'player_action', action: 'bet', bet_amount: need }
-    : { type: 'player_action', action: 'check' })
+    ? { type: 'player_action', turn_id: alice.turnId, action: 'bet', bet_amount: need }
+    : { type: 'player_action', turn_id: alice.turnId, action: 'check' })
   await new Promise((r) => setTimeout(r, 180))
 }
 if (process.env.SMOKE_DEBUG) {
@@ -154,12 +152,17 @@ const ended = alice.events.find((m) => m.type === 'hand_ended')
 const showdown = alice.events.find((m) => m.type === 'hand_show_down')
 check(!!ended, ended ? `手牌结束(${ended.winnings.map((w) => `${w.nickname}+${w.amount}`).join(', ')})` : '手牌未能结束')
 check(streets.has('flop') && streets.has('turn') && streets.has('river'), `走完三条街道(${[...streets].join(' → ')})`)
-check(!!showdown && showdown.reveals.length === 2, showdown ? `摊牌亮 ${showdown.reveals.length} 家底牌、公共牌 ${showdown.board.length} 张` : '未到摊牌')
+// 非全下摊牌只自动亮赢家。平分底池时两家都应亮。
+const winners = new Set(ended?.winnings.filter(w => w.amount > 0).map(w => w.nickname))
+const shown = new Set(showdown?.reveals.map(r => r.nickname))
+check(!!showdown && showdown.board.length === 5 && winners.size > 0 &&
+  shown.size === winners.size && shown.size === showdown.reveals.length && [...winners].every(n => shown.has(n)),
+  showdown ? `摊牌亮 ${showdown.reveals.length} 家底牌、公共牌 ${showdown.board.length} 张` : '未到摊牌')
 
-log('⑧ 房间聊天')
-alice.send({ type: 'room_chat', text: 'gg' })
-const chat = await bob.wait((m) => m.type === 'chat_message' && m.text === 'gg', '聊天送达')
-check(chat.from_nick === SMOKE_A, `bob 收到 alice 的聊天`)
+log('⑧ 房间表情')
+alice.send({ type: 'send_emote', emote: 'poker-face' })
+const emote = await bob.wait((m) => m.type === 'emote_shown' && m.emote === 'poker-face', '表情送达')
+check(emote.nickname === SMOKE_A, 'bob 收到 alice 的表情')
 
 log('⑨ seq 单调性(全程无不新鲜帧)')
 check(alice.seenSeq > 0n && bob.seenSeq > 0n, `alice 收 ${alice.seenSeq} 帧, bob 收 ${bob.seenSeq} 帧,均严格递增`)
@@ -169,8 +172,7 @@ alice.send({ type: 'leave_room' })
 bob.send({ type: 'leave_room' })
 // 断言守恒,而不是某人回到某个定值:赢家会多、输家会少,但两人合计必须不变
 // (筹码守恒是后端的核心不变量,见 service/docs/review.md)。
-// **必须轮询等**:/leaderboard 读的是 DB,而积分走 delayDB —— 落库最多滞后一个 DB_FLUSH_INTERVAL_MS
-// (缺省 500ms),固定睡 400ms 必然偶尔读到退分之前的旧值,那读出来就是「凭空少了一笔买入」的假阳性。
+// 两个 WebSocket 的退桌命令可能仍在排队，等到两笔退款都已提交。
 let after = []
 let sum = 0
 for (let i = 0; i < 40; i++) {

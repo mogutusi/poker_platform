@@ -10,7 +10,7 @@ from app.core.commands import Disconnect, SetUserStatus, SitDown, StartHand
 from app.core.enums import UserStatus
 from app.core.events import Broadcast, Personal
 from app.wire.server import HandStarted, HoleCards, UserStatusChanged
-from tests.builders import DECK, T0, make_table, make_world, room_with, run, seat
+from tests.builders import act, DECK, T0, make_table, make_world, room_with, run, seat
 from app.core.domain import UserState
 
 
@@ -117,14 +117,13 @@ def test_hand_end_status_broadcast_carries_new_here_too():
     world = make_table({0: seat("A", 100, new_here=False), 1: seat("B", 100, new_here=False)})
     world, _, err = _start(world, "A", 0)
     assert err is None
-    from app.core.commands import PlayerAction
     from app.core.enums import PlayerActionType
 
     # 两人局:该行动的人弃牌 → 只剩一人 → 立即结算收尾(走 _finalize_hand 的状态广播那条路)。
     # 行动者从 hand 里取,不硬写 —— 座位号与 players 下标是两回事(0078 踩过)。
     hand = world.rooms["r1"].hand
     actor = hand.players[hand.acting_position].nickname
-    world, events, err = run(world, PlayerAction(origin=actor, action=PlayerActionType.FOLD))
+    world, events, err = act(world, origin=actor, action=PlayerActionType.FOLD)
     assert err is None
     msgs = _status_msgs(events)
     assert msgs and all(m.new_here is False for m in msgs)

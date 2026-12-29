@@ -1,6 +1,16 @@
-// 后端地址。默认 dev 的 localhost:8000,可用 NEXT_PUBLIC_API_URL 覆盖(见 docs/dev.md)。
+// 部署时默认使用页面来源，让浏览器经同一入口访问页面、REST 和 WS。
+export function resolveApiUrl(explicit: string | undefined, origin: string | undefined, production: boolean) {
+  const configured = explicit?.trim().replace(/\/+$/, '')
+  if (configured) return configured
+  if (origin && (production || origin.startsWith('https://'))) return origin
+  return 'http://localhost:8000'
+}
 
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+export const API_BASE_URL = resolveApiUrl(
+  process.env.NEXT_PUBLIC_API_URL,
+  typeof window === 'undefined' ? undefined : window.location?.origin,
+  process.env.NODE_ENV === 'production',
+)
 
 /** 把 http(s) 基址换成 ws(s),ws 端点与 REST 同源。 */
 export function wsUrl(sessionId: string): string {

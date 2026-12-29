@@ -7,6 +7,7 @@ import {
   bytesToHex,
   bytesToUtf8,
   deriveRestKeys,
+  deriveLoginKeys,
   deriveWsKeys,
   hexToBytes,
   hmacSm3,
@@ -111,17 +112,19 @@ describe('REST 信封', () => {
   })
 })
 
-describe('登录 blob', () => {
-  const kUser = hexToBytes(vectors.login_blob.k_user_hex)
-  const iv = hexToBytes(vectors.login_blob.iv_hex)
+describe('登录认证信封', () => {
+  const kUser = hexToBytes(vectors.login_envelope.k_user_hex)
 
-  it('请求方向:加密出的 blob 与后端一致', () => {
-    const blob = sm4CbcEncrypt(kUser, iv, utf8ToBytes(vectors.login_blob.request.plaintext_utf8))
-    expect(bytesToHex(blob)).toBe(vectors.login_blob.request.blob_hex)
+  it('请求方向与后端逐字节一致', () => {
+    const c = vectors.login_envelope.request
+    const frame = sealFrame(deriveLoginKeys(kUser, 'client'), BigInt(c.seq), utf8ToBytes(c.plaintext_utf8), hexToBytes(c.iv_hex))
+    expect(bytesToHex(frame)).toBe(c.frame_hex)
   })
 
-  it('响应方向:能解出后端下发的 blob', () => {
-    const plain = sm4CbcDecrypt(kUser, iv, hexToBytes(vectors.login_blob.response.blob_hex))
-    expect(bytesToUtf8(plain)).toBe(vectors.login_blob.response.plaintext_utf8)
+  it('能验证并解出后端响应', () => {
+    const c = vectors.login_envelope.response
+    const opened = openFrame(deriveLoginKeys(kUser, 'server'), hexToBytes(c.frame_hex))
+    expect(opened.seq).toBe(BigInt(c.seq))
+    expect(bytesToUtf8(opened.plaintext)).toBe(c.plaintext_utf8)
   })
 })

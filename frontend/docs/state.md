@@ -19,10 +19,10 @@
 | `UserJoined` / `UserLeft` / `UserStatusChanged` | 房间成员与状态 |
 | `PlayerBoughtIn` | 某人买入 |
 | `RoomConfigChanged` | 盲注/买入额被改 |
-| `ChatMessage` / `RoomChatHistory` | 房聊 |
+| `EmoteShown` | 记录该座位最近收到的表情 ID 和展示序号 |
 | `FreeEntryVoteUpdated` / `FreeEntryVoteClosed` | 免盲投票面板。`Closed` 带 `passed`/`waived`,**要显示出来**——只拿它关面板的话,用户看到的是面板凭空消失,不知道自己那一票有没有起作用(0089)|
 
-失去同步了怎么办:**不要自己修**。断开重连,服务器会补一份新快照。
+重连的 `StateSnapshot` 会重置待确认操作，恢复当前 `turn_id` 和服务器剩余时间。行动和发两次投票共用 `remaining_ms`，下一手使用 `next_hand.remaining_ms`，输光后的决定时间使用 `bust_remaining_ms`。收到快照时立即显示已经发出的公共牌。
 
 ### 结算展示期(摊牌要留在桌上)
 
@@ -53,19 +53,27 @@
 | 账号 + 密码 + `K_user` | `POST /user/login`(见 [transport.md](transport.md)) |
 | 登录成功 | 存 `session_token` 到内存,连 ws,跳 `/lobby` |
 
-`K_user` 输入框是**必须新增的**:原设计只有账号密码,但没有 `K_user` 就无法构造登录 blob。已缓存过就不必每次输,提供「换一把钥匙」的入口即可。
+登录页按账号读取已保存的 `K_user`，没有对应密钥时需手动输入或选择使用本机原有密钥。登录成功后自动记住密钥。切换账号会清空手动输入的密码和密钥。登录页与设置页均可忘记本机密钥，详见[传输层说明](transport.md)。
 
 ### 大厅 `/lobby`
 
 | 界面 | 实际做什么 |
 |---|---|
 | 房间列表 | `POST /lobby/rooms`(信封,0094)→ `{rooms: RoomMeta[]}`(id、盲注、买入、座位数、在座/观战人数、状态) |
-| 排行榜 | `POST /leaderboard`(信封,0094)→ `{entries: LeaderboardEntry[]}`(rank、nickname、points) |
+| 牌桌总榜摘要 | `POST /leaderboard/stats` 取净盈亏最高的五名玩家，另有余额及充值记录入口 |
 | 进入房间 | ws 发 `join_room{room}`;房不存在就动态建房 |
 
 **这里有个设计取舍要说清楚。** 原 UI 的大厅直接画了一张 9 座的桌子,点空座就进牌桌。但后端是多房间模型,而 `/lobby/rooms` 只给房间的**汇总信息**(人数、盲注),给不出每个座位上是谁——逐座位的详情要 `join_room` 之后由 `StateSnapshot` 带来。
 
 所以调整为:**大厅展示房间列表(沿用现有的卡片与排行榜视觉),选座挪到牌桌页**。进房后你是观战状态,在牌桌上点空座才是 `sit_down`。这既符合后端的命令序,也符合真实牌桌的体验(先入座、再买入、再准备)。原大厅那套座位视觉不浪费,直接复用到牌桌页。
+
+### 数据 `/stats` 和排行榜 `/leaderboard`
+
+- 登录后从 `POST /leaderboard/stats` 查看总榜和北京时间自然月榜。默认按已结算的净盈亏降序排列。切换指标或升降序时，服务端重新排名，成绩相同的玩家并列，缺少样本时名次显示为「—」。可按牌桌位置筛选。九项比例支持按比率、达成次数或机会数分别排名，零次机会只参与机会数排名。详情只用公开的行动、结算和表情计数。表情频率以开始采集后的手数为分母。
+- `POST /leaderboard` 支持按总余额、账户余额、桌上筹码、充值金额和次数排序。全服总额由服务端提供。账户与桌上余额始终反映当前状态。查询月份只影响充值金额、次数和 `POST /leaderboard/credits` 返回的公开记录。开服积分在记录中单独标注，不计入充值。公开视图不请求管理员的审批、备注或审计账本。
+- 个人统计只对本人开放。服务端按登录会话确定身份，`POST /stats/me` 只接受时间范围 `since` 和回填进度选项 `report_progress`。页面不提供切换玩家的入口。起手牌热力图、个人盈亏曲线、位置明细和逐手历史保留在个人页。
+- 展开手牌时通过 `POST /hands` 按记录编号读取单手详情，展示服务端允许公开的内容。公开榜不会请求或推算其他玩家的手牌。
+- `SessionView` 按会话挂载这两个页面。退出时卸载历史和统计，重新登录时从空状态请求数据。已发出的请求和进度轮询在会话切换后不能把旧结果交给新账号。
 
 ### 牌桌 `/game`
 
@@ -74,10 +82,10 @@
 ```
 join_room{room}          → 你在房间里,状态 WATCHING,收到 StateSnapshot
 sit_down{seat, wait_for_big_blind}  → 观战 → 就座
-buy_in{seat, amount}     → 全局积分转成桌上筹码
+buy_in{seat, amount, expected_points} → 用户看到的座位余额仍相符时买入
 set_user_status{ready}   → 准备好了
 start_hand               → 开新一手(任何在房成员都能发)
-player_action{action, bet_amount?}  → fold / check / bet
+player_action{turn_id, action, bet_amount?} → fold / check / bet
 leave_room               → 退分离桌回大厅
 ```
 
@@ -89,7 +97,7 @@ leave_room               → 退分离桌回大厅
 | 开始游戏 | `start_hand` |
 | 弃牌 / 过牌 / 跟注 / 加注 / all-in | 都是 `player_action`;**跟注、加注、all-in 在协议上都是 `bet`**,区别只在 `bet_amount`(它是本街目标总额,不是增量) |
 | 离开 | `leave_room` |
-| 聊天 | `room_chat` |
+| 房间表情 | `send_emote`，只发 ID |
 
 要拆掉的 mock:`createDeck` 本地发牌、本地推进 preflop→flop→…、本地算底池,全部删掉,改由事件驱动。
 
@@ -115,7 +123,7 @@ leave_room               → 退分离桌回大厅
 
 不是所有状态都来自服务器。分界线:
 
-- **服务器的**:座位、筹码、牌、谁该行动、房间配置、聊天记录。
+- **服务器的**:座位、筹码、牌、谁该行动、房间配置、表情广播。
 - **前端自己的**:加注滑块当前值、面板开合、动画进度、输入框内容、乐观的「按钮已点击、等回执」置灰,以及**服务器给的东西在屏幕上留多久**(如[结算展示期](#结算展示期摊牌要留在桌上)——留的是服务器发过的原样,只是不提前擦掉)。
 
 前端自己的那部分不要往服务器同步,服务器的那部分不要在本地擅自改。

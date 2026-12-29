@@ -64,7 +64,7 @@ test.describe('断线重连', () => {
       // ① seq 没有回退:重连之后 A 自己发出去的命令,服务器照收,B 那边看得见
       expect(await waitForTurn(a, [b]), '重连后应当能等到 A 的回合').toBe(true)
       const potBeforeAct = await b.getByTestId('pot-amount').innerText()
-      await a.locator('input[type="number"]').first().fill('20')
+      await a.locator('input[type="number"]').first().fill('100')
       await a.getByRole('button', { name: /^Raise$/ }).click()
       await expect(b.getByTestId('pot-amount')).not.toHaveText(potBeforeAct, { timeout: 10_000 })
       await expect(a.getByTestId('action-error')).toBeHidden()

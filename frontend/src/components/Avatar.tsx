@@ -1,7 +1,9 @@
-// Generated profile picture: a little cartoon face drawn from the nickname, so every player
-// (you, other people, AI players) gets the same recognisable picture everywhere: table seat,
-// lobby preview, profile card. No upload / storage: the backend has no avatar field, and the
-// picture is a pure function of the name.
+"use client"
+
+import { useState } from "react"
+import { useMediaImage, useMediaLibrary } from "@/store/useMedia"
+import { isAvatar } from "@/transport/media"
+import { cn } from "@/lib/utils"
 
 const BACKGROUNDS = ["#7c2d12", "#14532d", "#1e3a8a", "#581c87", "#7f1d1d", "#134e4a", "#713f12", "#3f3f46"]
 const SKINS = ["#f6d3b3", "#e9b98f", "#c98d63", "#a8693f", "#7a4a2a", "#f1c7a0"]
@@ -18,6 +20,16 @@ function hash(name: string): number {
 }
 
 export default function Avatar({ name, size = 40, className }: { name: string; size?: number; className?: string }) {
+  const { library } = useMediaLibrary()
+  const id = library?.avatars.find(row => row.nickname === name)?.id
+  const src = useMediaImage(id && isAvatar(id) ? id : null)
+  const [failed, setFailed] = useState<string>()
+  if (src && failed !== id) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={src} width={size} height={size} alt={`${name} 的头像`} onError={() => setFailed(id)}
+      className={cn("rounded-full object-cover", className)} data-custom-avatar />
+  }
+  // 没有自定义头像、未加载或读取失败时按昵称画默认头像。
   const h = hash(name || "?")
   const pick = <T,>(list: T[], shift: number) => list[(h >>> shift) % list.length]
   const bg = pick(BACKGROUNDS, 0)

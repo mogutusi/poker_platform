@@ -30,10 +30,7 @@ npm run lint
 
 ## Environment setup
 
-create `.env.local` and set up followings:
+Production builds use the page origin by default. A page served over HTTPS connects over HTTPS and WSS. Local HTTP development defaults to `http://localhost:8000`. To use a different API origin, set `NEXT_PUBLIC_API_URL` before building. The WebSocket URL is derived from the same value.
 
-```env
-NEXT_PUBLIC_API_URL=http://localhost:8000
-NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws
-```
+See [development and deployment](docs/dev.md) for account, session and media settings.
 

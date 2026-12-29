@@ -17,8 +17,8 @@ export const BASE = process.env.SMOKE_API_URL || 'http://127.0.0.1:8000'
 const K_USER = '00112233445566778899aabbccddeeff'
 const PASSWORD = 'devpass123'
 
-const { sm4CbcEncrypt, sm4CbcDecrypt, hexToBytes, bytesToHex, utf8ToBytes, bytesToUtf8,
-        deriveWsKeys, deriveRestKeys, sealFrame, openFrame } = await import(
+const { loginRequest, restRequest, hexToBytes, bytesToHex, utf8ToBytes, bytesToUtf8,
+        createWsProof, bytesEqual, deriveWsKeys, deriveRestKeys, sealFrame, openFrame } = await import(
   // file:// URL, not a bare path: on Windows `C:\...` is not a valid ESM specifier and import() throws.
   pathToFileURL(resolve(FRONTEND, 'dist-smoke', 'crypto.js')).href
 )
@@ -26,22 +26,14 @@ const { sm4CbcEncrypt, sm4CbcDecrypt, hexToBytes, bytesToHex, utf8ToBytes, bytes
 export { hexToBytes, bytesToHex, utf8ToBytes, bytesToUtf8 }
 
 export async function login(name) {
-  const kUser = hexToBytes(K_USER)
-  const iv = crypto.getRandomValues(new Uint8Array(16))
-  const payload = {
-    password: PASSWORD,
-    client_nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
-    ts: Math.floor(Date.now() / 1000),
-  }
-  const blob = sm4CbcEncrypt(kUser, iv, utf8ToBytes(JSON.stringify(payload)))
+  const request = loginRequest(name, PASSWORD, hexToBytes(K_USER))
   const res = await fetch(`${BASE}/user/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, iv: bytesToHex(iv), blob: bytesToHex(blob) }),
+    body: JSON.stringify(request.body),
   })
   if (!res.ok) throw new Error(`login ${name} failed: ${res.status}`)
-  const body = await res.json()
-  return JSON.parse(bytesToUtf8(sm4CbcDecrypt(kUser, hexToBytes(body.iv), hexToBytes(body.blob))))
+  return request.open(await res.json())
 }
 
 export class Client {
@@ -61,14 +53,52 @@ export class Client {
       const ws = new WebSocket(`${BASE.replace('http', 'ws')}/ws?sid=${encodeURIComponent(this.session.session_id)}`)
       ws.binaryType = 'arraybuffer'
       this.ws = ws
-      ws.onopen = () => resolve()
-      ws.onerror = () => reject(new Error(`ws error for ${this.name}`))
-      ws.onclose = (e) => { this.closed = e.code }
+      this.closed = undefined
+      this.ready = false
+      let expectedReady = null
+      const timer = setTimeout(() => {
+        ws.close()
+        reject(new Error('WS handshake timed out'))
+      }, 15_000)
+      ws.onerror = () => reject(new Error('WS connection failed'))
+      ws.onclose = (e) => {
+        clearTimeout(timer)
+        if (this.ws === ws) {
+          this.ready = false
+          this.closed = e.code
+        }
+        reject(new Error('WS closed before authentication (' + e.code + ')'))
+      }
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return
+        if (!this.ready) {
+          try {
+            if (!(ev.data instanceof ArrayBuffer)) throw new Error('binary handshake required')
+            const data = new Uint8Array(ev.data)
+            if (!expectedReady) {
+              const proof = createWsProof(hexToBytes(this.session.session_token), this.session.session_id, data)
+              expectedReady = proof.ready
+              ws.send(proof.response)
+              return
+            }
+            if (!bytesEqual(data, expectedReady)) throw new Error('invalid WS server confirmation')
+            clearTimeout(timer)
+            this.ready = true
+            expectedReady = null
+            resolve()
+          } catch (error) {
+            clearTimeout(timer)
+            ws.close()
+            reject(error)
+          }
+          return
+        }
         const opened = openFrame(this.keys, new Uint8Array(ev.data))
         if (opened.seq <= this.seenSeq) { this.staleFrames += 1; return } // 入站铁序:seq 必须严格递增
         this.seenSeq = opened.seq
         const msg = JSON.parse(bytesToUtf8(opened.plaintext))
+        if (['state_snapshot', 'hand_started', 'player_acted'].includes(msg.type)) this.turnId = msg.turn_id
+        if (msg.type === 'hand_ended') this.turnId = null
         this.events.push(msg)
         if (this.onEvent) this.onEvent(msg) // 长时间运行的客户端(scripts/bots.mjs)按事件驱动,不靠 wait()
         for (const w of this.waiters.slice()) {
@@ -79,6 +109,11 @@ export class Client {
   }
 
   send(msg) {
+    if (!this.ready) throw new Error('WS not authenticated')
+    if (msg.type === 'player_action' && !msg.turn_id) {
+      if (!this.turnId) throw new Error(`缺少行动回合 (${this.name})`)
+      msg = { turn_id: this.turnId, ...msg }
+    }
     this.sendSeq += 1n
     this.ws.send(sealFrame(this.keys, this.sendSeq, utf8ToBytes(JSON.stringify(msg))))
   }
@@ -118,19 +153,20 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  *
  * `session` 是 login() 的返回值;密钥用 **REST 域**(与 ws 分域,截获的 ws 帧注入 REST 必 MAC 失败)。
  */
-let _restSeq = 0n
+const restSeq = new WeakMap()
 export async function restCall(session, path, params = {}) {
   const keys = deriveRestKeys(hexToBytes(session.session_token))
-  _restSeq += 1n
-  const frame = sealFrame(keys, _restSeq, utf8ToBytes(JSON.stringify(params)))
+  const seq = (restSeq.get(session) ?? 0n) + 1n
+  restSeq.set(session, seq)
+  const request = restRequest(keys, session.session_id, seq, path, params)
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sid: session.session_id, frame: bytesToHex(frame) }),
+    body: JSON.stringify(request.body),
   })
   if (!res.ok) throw new Error(`POST ${path} → ${res.status}`)
-  const body = await res.json()
-  return JSON.parse(bytesToUtf8(openFrame(keys, hexToBytes(body.frame)).plaintext))
+  if (session.policy.absolute_exp <= Date.now() / 1000) throw new Error('expired REST session')
+  return request.open(await res.json())
 }
 
 /**

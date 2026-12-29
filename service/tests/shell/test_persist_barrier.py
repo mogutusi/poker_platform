@@ -26,6 +26,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.engine import make_engine
 from tests.shell._fakes import FakeWS
+from tests.shell._ws_auth import ProvingWS
 
 
 def _points(uid: int, points: int) -> PointsWrite:
@@ -125,14 +126,14 @@ async def test_barrier_survives_retry_then_true():
     assert ok is True and buf.is_empty() and p.flushed
 
 
-# ── 毒丸丢批:等待者 resolve False(数据已灭,fail-closed)──
+# ── 报警阈值:等待者 resolve False(数据未提交,fail-closed)──
 async def test_barrier_false_on_poison_batch():
     buf = WriteBuffer()
     buf.put(_points(1, 100))
     p = FakePersister(fail_times=99)
     w = _writer(buf, p, flush_interval_s=0.002, max_retry=2)
     ok = await _with_run(w, asyncio.wait_for(w.barrier(timeout_s=2.0), timeout=3.0))
-    assert ok is False and buf.is_empty()  # 批被毒丸丢弃,屏障如实报失败
+    assert ok is False and not buf.is_empty()  # 写入未完成，保留后重试
 
 
 # ── 超时:落库永远卡住 → False(等待者被摘除,不泄漏)──
@@ -157,7 +158,7 @@ async def test_barrier_timeout_removes_waiter_when_writer_dead():
 
 
 # ── 毒丸 × 在飞登记(0073 复审抓修):等待者在毒丸批 await 期间登记 → 也必须 False,
-#    不得被下一轮空缓冲 flush 误 resolve True(数据已灭而 DB 未追平 = N1 复活)──
+#    不得被下一轮空缓冲 flush 误 resolve True(数据未提交而 DB 未追平 = N1 复活)──
 async def test_barrier_false_when_registered_during_poisoned_flight():
     buf = WriteBuffer()
     buf.put(_points(1, 100))
@@ -174,7 +175,7 @@ async def test_barrier_false_when_registered_during_poisoned_flight():
         bar = asyncio.create_task(w.barrier(timeout_s=2.0))
         await asyncio.sleep(0.02)
         assert not bar.done()  # 在飞窗口:已登记、未放行
-        p.gate.set()  # 放行 → flush 抛错 → streak=1=max_retry → 毒丸丢批
+        p.gate.set()  # 放行 → flush 抛错 → streak=1=max_retry → 报警阈值
         assert await asyncio.wait_for(bar, timeout=2.0) is False  # 修复前:下一轮空缓冲误 True
     finally:
         task.cancel()
@@ -224,7 +225,7 @@ async def test_gameloop_task_done_unblocks_inbox_join():
 
 
 # ── 0072·N1 主钉(e2e,修复前必红):离房退分未落库 → 立即重进 → 载入不得回退积分 ──
-async def test_n1_rejoin_within_flush_window_keeps_points():
+async def test_n1_rejoin_within_flush_window_keeps_points(dev_accounts):
     engine = make_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     shell = DevShell(engine=engine)
     await shell.setup()
@@ -238,7 +239,6 @@ async def test_n1_rejoin_within_flush_window_keeps_points():
     rx = asyncio.create_task(
         run_receiver(
             conn, shell.conns, shell.inbox, shell.timer, shell.sessionmaker, shell.world, shell.persist,
-            persistwriter=shell.persistwriter,  # 载入屏障接线(与 lifespan 生产路同形)
         )
     )
     start = gameconfig.DEV_START_POINTS
@@ -280,30 +280,31 @@ async def _settle(cond, timeout: float = 2.0) -> bool:
     return cond()
 
 
-# ── 生产接线钉(0073 复审补,变异体③杀测):两个 ws 端点必须把 shell.persistwriter 传给 run_receiver;
-#    N1 e2e 自己接线不经端点,删掉 lifespan 传参此前 707 仍绿——此测直钉端点 handler 的实参 ──
-async def test_ws_endpoints_wire_persistwriter(monkeypatch):
+# 多条连接必须共用一个接收有序命令的队列。
+async def test_ws_endpoints_share_ordered_inbox_and_sessions(monkeypatch):
     import time as _time
 
     from app.shell import lifespan as lifespan_mod
 
     captured: list[dict] = []
 
-    async def _capture_run_receiver(conn, conns, inbox, timer, sessionmaker, world, persist, persistwriter=None):
-        captured.append({"nick": conn.nick, "persistwriter": persistwriter})
+    async def _capture_run_receiver(conn, conns, inbox, timer, sessionmaker, world, persist):
+        captured.append({"nick": conn.nick, "inbox": inbox, "sessions": sessionmaker})
 
     monkeypatch.setattr(lifespan_mod, "run_receiver", _capture_run_receiver)
+    async def identity(_sm, name):
+        return (1 if name == "alice" else 2, name)
+
+    monkeypatch.setattr(lifespan_mod, "load_identity_by_name", identity)
     app = lifespan_mod.create_app()
     shell = app.state.shell
-    # 只剩加密端点一条入口(明文 /dev/ws 已于 0086 退役);两条连接都必须拿到 persistwriter,
-    # 否则 join_room 的载入屏障静默跳过(0073),会读到还没落库的陈旧积分。
     sec_ep = next(r for r in app.routes if getattr(r, "path", None) == "/ws").endpoint
     for nick in ("alice", "bob"):
-        sid, _session = shell.session_store.create(nick, nick, _time.time())
-        await sec_ep(FakeWS(), sid=sid)
+        sid, _session = shell.session_store.create(nick, nick, _time.time(), uid=1 if nick == "alice" else 2)
+        await sec_ep(ProvingWS(sid, _session), sid=sid)
     assert len(captured) == 2
     for c in captured:
-        assert c["persistwriter"] is shell.persistwriter and c["persistwriter"] is not None  # 生产必传
+        assert c["inbox"] is shell.inbox and c["sessions"] is shell.sessionmaker
 
 
 # ── stop-drain 计数钉(0073 复审补,变异体④杀测):stop() 排空后 inbox 计数配平,join() 立即返回;
@@ -321,7 +322,7 @@ async def test_stop_drain_balances_inbox_join():
 
 # ── 0072·N1 跨连接变体(0073 复审补):断线 → Cleanup 驱逐退分(只进缓冲)→ 新连接同 nick 重进,
 #    积分不得回退。与同连接主钉的差别:驱逐命令来自 Timer,重进走第二条 Receiver ──
-async def test_n1_cleanup_evict_then_rejoin_keeps_points():
+async def test_n1_cleanup_evict_then_rejoin_keeps_points(dev_accounts):
     engine = make_engine("sqlite+aiosqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     shell = DevShell(engine=engine)
     await shell.setup()
@@ -334,7 +335,6 @@ async def test_n1_cleanup_evict_then_rejoin_keeps_points():
     rx1 = asyncio.create_task(
         run_receiver(
             conn1, shell.conns, shell.inbox, shell.timer, shell.sessionmaker, shell.world, shell.persist,
-            persistwriter=shell.persistwriter,
         )
     )
     start = gameconfig.DEV_START_POINTS
@@ -356,7 +356,6 @@ async def test_n1_cleanup_evict_then_rejoin_keeps_points():
         rx2 = asyncio.create_task(
             run_receiver(
                 conn2, shell.conns, shell.inbox, shell.timer, shell.sessionmaker, shell.world, shell.persist,
-                persistwriter=shell.persistwriter,
             )
         )
         await asyncio.sleep(0)

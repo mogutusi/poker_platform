@@ -1,16 +1,17 @@
 """0115:全下后「发两次」、7-2 奖励、管理员加筹码。"""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from app.core.commands import (
     BustChoice,
     BustExpired,
+    BuyIn,
     ExtendNextHand,
     RabbitHunt,
     GrantChips,
     NextHandDue,
     NextHandVote,
-    PlayerAction,
     RitVote,
     SetSevenDeuce,
     SetUserStatus,
@@ -22,12 +23,11 @@ from app.core.events import BustTimer, NextHandTimer, Personal as PersonalEv
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, Persist, TurnChanged
-from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite, ShownCardsWrite
-from app.core.reduce import RIT_TIMER_NICK
-from app.core.domain import UserState
+from app.core.records import ChipGrantWrite, HandRecordWrite, ShownCardsWrite
+from app.core.handlers.shared import RIT_TIMER_NICK
+from app.core.domain import BustWindow, UserState
 from app.wire.server import (
     CardsShown,
-    ChipsAdded,
     HandStarted,
     RabbitHunted,
     HandEnded,
@@ -36,7 +36,7 @@ from app.wire.server import (
     RitResolved,
     SevenDeuceBounty,
 )
-from tests.builders import card, hand_world, make_table, player, run, seat
+from tests.builders import act, card, hand_world, make_table, player, run, seat
 
 BET = PlayerActionType.BET
 FOLD = PlayerActionType.FOLD
@@ -61,7 +61,7 @@ def allin_on_flop():
         button=0, status=HandStatus.FLOP, last_bet=50, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, deck=[TURN, RIVER, TURN2, RIVER2],
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))
+    world, events, err = act(world, origin="B", action=BET, bet_amount=50)
     assert err is None
     return world, events
 
@@ -132,7 +132,7 @@ def test_odd_pot_extra_chip_goes_to_first_run():
         button=0, status=HandStatus.FLOP, last_bet=51, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, deck=[TURN, RIVER, TURN2, RIVER2],
     )
-    world, _, _ = run(world, PlayerAction(origin="B", action=BET, bet_amount=51))
+    world, _, _ = act(world, origin="B", action=BET, bet_amount=51)
     world, _, _ = run(world, RitVote(origin="A", agree=True))
     world, _, _ = run(world, RitVote(origin="B", agree=True))
     room = world.rooms["r1"]
@@ -157,7 +157,7 @@ def _three_handed(seven_deuce: bool, winner_hole, *, b_points=50, c_points=50):
 
 def test_seven_deuce_bounty_paid_by_everyone_dealt_in():
     world = _three_handed(True, (card("7c"), card("2d")))
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))  # B 弃 → A 拿 7-2 无摊牌赢下
+    world, events, err = act(world, origin="B", action=FOLD)  # B 弃 → A 拿 7-2 无摊牌赢下
     assert err is None
     bounty = msgs(events, SevenDeuceBounty)[0]
     assert bounty.nickname == "A" and bounty.per_player == 4  # 2 个大盲(小盲 1)
@@ -173,13 +173,13 @@ def test_seven_deuce_bounty_paid_by_everyone_dealt_in():
 
 def test_no_bounty_when_off_or_not_seven_deuce():
     for world in (_three_handed(False, (card("7c"), card("2d"))), _three_handed(True, (card("7c"), card("3d")))):
-        _, events, _ = run(world, PlayerAction(origin="B", action=FOLD))
+        _, events, _ = act(world, origin="B", action=FOLD)
         assert msgs(events, SevenDeuceBounty) == []
 
 
 def test_bounty_capped_at_what_the_payer_has():
     world = _three_handed(True, (card("7h"), card("2h")), c_points=1)
-    world, events, _ = run(world, PlayerAction(origin="B", action=FOLD))
+    world, events, _ = act(world, origin="B", action=FOLD)
     assert {p.nickname: p.amount for p in msgs(events, SevenDeuceBounty)[0].payers} == {"B": 4, "C": 1}
 
 
@@ -206,50 +206,16 @@ def _grant(target, amount, *, uid=1, rid=7):
     return GrantChips(origin=None, target=target, target_uid=uid, amount=amount, admin="yang", admin_uid=0, request_id=rid)
 
 
-def test_grant_puts_chips_on_a_busted_seat():
-    world, events, err = run(_table_with_watcher(), _grant("bob", 200))
-    assert err is None
-    assert world.rooms["r1"].seats[1].points == 200
-    added = msgs(events, ChipsAdded)[0]
-    assert (added.nickname, added.amount, added.by, added.applied, added.stack) == ("bob", 200, "yang", "seat", 200)
-    grant = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, ChipGrantWrite))
-    assert (grant.amount, grant.applied, grant.room, grant.grant_key, grant.credit) == (200, "seat", "r1", "req:7", False)
-
-
-def test_grant_to_a_watcher_goes_to_account():
-    world, events, err = run(_table_with_watcher(), _grant("carol", 300, uid=9))
-    assert err is None and world.users["carol"].points == 350
-    assert any(isinstance(e, Persist) and isinstance(e.payload, PointsWrite) for e in events)
-    assert msgs(events, ChipsAdded)[0].applied == "account"
-
-
-def test_grant_to_someone_not_at_any_table_credits_the_db():
-    # 人在大厅 / 离线:world 里没有他 → 只记账,落库时加积分(幂等键 req:<id>)
-    world, events, err = run(_table_with_watcher(), _grant("dave", 500, uid=4, rid=12))
-    assert err is None
-    grant = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, ChipGrantWrite))
-    assert (grant.target_uid, grant.amount, grant.credit, grant.grant_key, grant.applied) == (4, 500, True, "req:12", "account")
-    assert msgs(events, ChipsAdded) == []
-
-
-def test_grant_mid_hand_lands_after_the_hand_and_is_not_counted_as_winnings():
-    world = hand_world(
-        [
-            player("A", 40, seat=0, bet_amount=10, has_acted=True, hole=TRIP_ACES),
-            player("B", 50, seat=1, bet_amount=0, has_acted=False, hole=TRIP_KINGS),
-        ],
-        button=0, status=HandStatus.RIVER, last_bet=10, acting_position=1,
-        contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
-    )
-    world, events, err = run(world, _grant("B", 100))
-    assert err is None and msgs(events, ChipsAdded)[0].applied == "after_hand"
-    assert world.rooms["r1"].seats[1].points == 0  # 还在手里:先不动
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))
-    assert err is None
-    assert world.rooms["r1"].seats[1].points == 150  # 手尾:剩 50 + 加码 100
-    record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
-    assert next(p for p in record.participants if p.seat_position == 1).final_points == 50  # 记录不算加码
-    assert msgs(events, ChipsAdded)[0].applied == "seat"
+def test_grant_only_emits_account_credit_without_touching_any_table():
+    world = _table_with_watcher()
+    room = world.rooms["r1"]
+    # 同名的桌上玩家不属于发放的 UID。系统命令不能改变其筹码、状态或广播。
+    world, events, err = run(world, _grant("bob", 500, uid=99, rid=12))
+    assert err is None and world.rooms["r1"] is room
+    assert room.seats[1].points == 0
+    assert events == [Persist(payload=ChipGrantWrite(
+        admin_uid=0, target_uid=99, amount=500, room="", applied="account", grant_key="req:12", credit=True,
+    ))]
 
 
 # ── 两手之间的倒计时(0117)──
@@ -264,7 +230,7 @@ def _ended_with_countdown(delay=15, third=None):
         contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
     )
     world.rooms["r1"].next_hand_delay = delay
-    return run(world, PlayerAction(origin="B", action=FOLD))
+    return act(world, origin="B", action=FOLD)
 
 
 def _timers(events):
@@ -341,7 +307,7 @@ def test_sitting_out_leaves_one_player_so_the_countdown_stops():
 
 
 def test_busted_player_getting_chips_starts_the_countdown():
-    # A 赢光 B:手尾只剩 A 有筹码 → 不倒计时;批了 B 的筹码 → 够两个人,开始倒计时
+    # A 赢光 B，手尾只剩 A 有筹码。B 从账户买入后才开始倒计时。
     world = hand_world(
         [
             player("A", 0, seat=0, status=PlayerStatus.ALLIN, bet_amount=50, has_acted=True, hole=TRIP_ACES),
@@ -352,9 +318,10 @@ def test_busted_player_getting_chips_starts_the_countdown():
     )
     world.rooms["r1"].hand.players[1].points = 50
     world.rooms["r1"].next_hand_delay = 15
-    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))
+    world, events, err = act(world, origin="B", action=BET, bet_amount=50)
     assert err is None and world.rooms["r1"].seats[1].points == 0 and _timers(events) == []
-    world, events, err = run(world, _grant("B", 100))
+    world.users["B"] = replace(world.users["B"], points=5000)
+    world, events, err = run(world, BuyIn(origin="B", seat=1, amount=5000))
     assert err is None and _timers(events)[0].set_seconds == 15.0
 
 
@@ -373,7 +340,7 @@ def _river_showdown(*, all_in=False):
 
 
 def test_showdown_shows_the_winner_and_mucks_the_loser():
-    world, events, err = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, events, err = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     assert err is None
     sd = msgs(events, HandShowDown)[0]
     assert [r.nickname for r in sd.reveals] == ["A"]  # 输家 B 自动盖牌
@@ -384,7 +351,7 @@ def test_showdown_shows_the_winner_and_mucks_the_loser():
 
 
 def test_loser_can_show_one_card_then_the_other():
-    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, _, _ = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     world, events, err = run(world, ShowCards(origin="B", cards=(1,)))
     assert err is None
     shown = msgs(events, CardsShown)[0]
@@ -400,7 +367,7 @@ def test_loser_can_show_one_card_then_the_other():
 
 def test_winner_without_showdown_can_show():
     world = _three_handed(False, (card("7c"), card("2d")))
-    world, _, _ = run(world, PlayerAction(origin="B", action=FOLD))
+    world, _, _ = act(world, origin="B", action=FOLD)
     world, events, err = run(world, ShowCards(origin="A", cards=(0, 1)))
     assert err is None and msgs(events, CardsShown)[0].left == card("7c")
     world, events, err = run(world, ShowCards(origin="C", cards=(0,)))  # 弃了牌的也能亮
@@ -412,7 +379,7 @@ def test_all_in_showdown_shows_everyone():
     world = _river_showdown(all_in=False)
     world.rooms["r1"].hand.players[0].status = PlayerStatus.ALLIN
     world.rooms["r1"].hand.players[0].points = 0
-    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, events, err = act(world, origin="B", action=BET, bet_amount=10)
     assert err is None
     assert sorted(r.nickname for r in msgs(events, HandShowDown)[0].reveals) == ["A", "B"]
 
@@ -424,7 +391,7 @@ def test_heads_up_player_can_show_one_card_mid_hand():
     shown = msgs(events, CardsShown)[0]
     assert (shown.nickname, shown.left, shown.right) == ("B", card("Kc"), None)
     # 亮了就算:B 输了也照样留着这张(结算记录里 ??)
-    world, events, _ = run(world, PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, events, _ = act(world, origin="B", action=BET, bet_amount=10)
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     assert next(p for p in record.participants if p.seat_position == 1).shown == "Kc??"
 
@@ -442,13 +409,13 @@ def test_mid_hand_show_is_one_card_and_can_be_taken_back():
     assert err.code is ErrorCode.NOTHING_TO_SHOW
     world, events, err = run(world, ShowCards(origin="B", cards=(0,)))  # 同一张可以再亮
     assert err is None and msgs(events, CardsShown)[0].left == card("Kc")
-    world, events, _ = run(world, PlayerAction(origin="B", action=FOLD))
+    world, events, _ = act(world, origin="B", action=FOLD)
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     assert next(p for p in record.participants if p.seat_position == 1).shown == "Kc??"
 
 
 def test_cannot_show_after_sitting_out_or_standing_up():
-    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, _, _ = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     world.rooms["r1"].next_hand_delay = 0
     w2, _, err = run(world, SetUserStatus(origin="B", status=UserStatus.SITTING_OUT, seat=1))
     assert err is None
@@ -468,7 +435,7 @@ def test_no_mid_hand_show_with_three_players_left():
 
 
 def test_cannot_show_when_not_dealt_in_or_once_next_hand_starts():
-    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, _, _ = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     world.rooms["r1"].users_in_room["zed"] = UserStatus.WATCHING
     world.users["zed"] = UserState(uid=7, nickname="zed", points=0, room="r1")
     _, _, err = run(world, ShowCards(origin="zed", cards=(0,)))
@@ -501,7 +468,7 @@ def test_rabbit_hunt_after_everyone_folds_on_the_flop():
         button=0, status=HandStatus.FLOP, last_bet=10, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, deck=[TURN, RIVER, card("3d")],
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=FOLD))
+    world, events, err = act(world, origin="B", action=FOLD)
     assert err is None
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     world, events, err = run(world, RabbitHunt(origin="B"))
@@ -515,7 +482,7 @@ def test_rabbit_hunt_after_everyone_folds_on_the_flop():
 
 
 def test_no_rabbit_when_the_board_ran_out():
-    world, _, _ = run(_river_showdown(), PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, _, _ = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     _, _, err = run(world, RabbitHunt(origin="A"))
     assert err.code is ErrorCode.NO_RABBIT
 
@@ -531,7 +498,7 @@ def _b_busts():
         button=0, status=HandStatus.RIVER, last_bet=50, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=50))
+    world, events, err = act(world, origin="B", action=BET, bet_amount=50)
     assert err is None and world.rooms["r1"].seats[1].points == 0
     return world, events
 
@@ -541,12 +508,12 @@ def test_busted_player_is_asked_and_timer_starts():
     prompt = [e for e in events if isinstance(e, PersonalEv) and e.msg.type == "busted_prompt"]
     assert [(p.nick, p.msg.seconds) for p in prompt] == [("B", 60)]
     t = [e for e in events if isinstance(e, BustTimer)][0]
-    assert (t.nick, t.seconds) == ("B", 60) and world.rooms["r1"].busted == {"B": t.token}
+    assert (t.nick, t.seconds) == ("B", 60) and world.rooms["r1"].busted == {"B": BustWindow(t.token)}
 
 
 def test_no_choice_means_spectating():
     world, events = _b_busts()
-    token = world.rooms["r1"].busted["B"]
+    token = world.rooms["r1"].busted["B"].token
     world, events, err = run(world, BustExpired(origin=None, room="r1", nick="B", token=token))
     assert err is None
     assert world.rooms["r1"].seats[1] is None and world.rooms["r1"].users_in_room["B"] is UserStatus.WATCHING
@@ -555,18 +522,23 @@ def test_no_choice_means_spectating():
 
 def test_getting_chips_cancels_the_timer():
     world, _ = _b_busts()
-    token = world.rooms["r1"].busted["B"]
-    world, _, err = run(world, _grant("B", 100))
+    token = world.rooms["r1"].busted["B"].token
+    world.users["B"] = replace(world.users["B"], points=5000)
+    world, _, err = run(world, BuyIn(origin="B", seat=1, amount=5000))
     assert err is None and world.rooms["r1"].busted == {}
     world, events, err = run(world, BustExpired(origin=None, room="r1", nick="B", token=token))
-    assert err is None and events == [] and world.rooms["r1"].seats[1].points == 100
+    assert err is None and events == [] and world.rooms["r1"].seats[1].points == 5000
 
 
 def test_choosing_add_gives_three_minutes_and_watch_stands_up_now():
     world, _ = _b_busts()
-    old = world.rooms["r1"].busted["B"]
+    old = world.rooms["r1"].busted["B"].token
     world, events, err = run(world, BustChoice(origin="B", choice="add"))
     assert err is None and [e.seconds for e in events if isinstance(e, BustTimer)] == [180]
+    extended = world.rooms["r1"].busted["B"]
+    assert extended.adding
+    world, events, err = run(world, BustChoice(origin="B", choice="add"))
+    assert err is None and events == [] and world.rooms["r1"].busted["B"] == extended
     world, events, _ = run(world, BustExpired(origin=None, room="r1", nick="B", token=old))  # 旧计时不算
     assert events == [] and world.rooms["r1"].seats[1] is not None
     world, events, err = run(world, BustChoice(origin="B", choice="watch"))
@@ -616,23 +588,23 @@ def test_buy_in_to_empty_seat_must_be_within_limits():
 def test_top_up_cannot_take_the_stack_over_the_max():
     from app.core.commands import BuyIn
 
-    _, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, amount=1001))
+    _, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=1001))
     assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
-    world, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, amount=1000))
+    world, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=1000))
     assert err is None and world.rooms["r1"].seats[0].points == 10000
     # 补码可以少于下限(只要补完不超过上限)
-    world, _, err = run(_limited_table(500), BuyIn(origin="yang", seat=0, amount=100))
+    world, _, err = run(_limited_table(500), BuyIn(origin="yang", seat=0, expected_points=500, amount=100))
     assert err is None and world.rooms["r1"].seats[0].points == 600
 
 
 # ── 买入限制可以在房间设置里改(0128)──
-def test_anyone_seated_can_change_buy_in_limits_and_default_is_clamped():
+def test_host_can_change_buy_in_limits_and_default_is_clamped():
     from app.core.commands import SetBuyInLimits
     from app.wire.server import RoomConfigChanged
 
     world = _limited_table(0)
     world.rooms["r1"].buy_in = 2000
-    world, events, err = run(world, SetBuyInLimits(origin="bob", buy_in_min=4000, buy_in_max=20000))
+    world, events, err = run(world, SetBuyInLimits(origin="yang", buy_in_min=4000, buy_in_max=20000))
     assert err is None
     room = world.rooms["r1"]
     assert (room.buy_in_min, room.buy_in_max, room.buy_in) == (4000, 20000, 4000)
@@ -645,6 +617,30 @@ def test_anyone_seated_can_change_buy_in_limits_and_default_is_clamped():
     assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
     world2, _, err = run(world, BuyIn(origin="yang", seat=0, amount=15000))
     assert err is None and world2.rooms["r1"].seats[0].points == 15000
+
+
+def test_host_can_raise_minimum_to_unchanged_default_while_others_are_ready():
+    from app.core.commands import SetBuyInLimits
+    from app.wire.server import RoomConfigChanged
+
+    world = _limited_table(0)
+    room = world.rooms["r1"]
+    room.buy_in = 5000
+    room.users_in_room["yang"] = UserStatus.SITTING_IN
+    assert room.users_in_room["bob"] is UserStatus.READY_TO_PLAY
+
+    world, events, err = run(world, SetBuyInLimits(origin="yang", buy_in_min=5000, buy_in_max=10000))
+    assert err is None
+    room = world.rooms["r1"]
+    assert (room.buy_in_min, room.buy_in, room.buy_in_max) == (5000, 5000, 10000)
+    assert room.users_in_room["bob"] is UserStatus.SITTING_IN
+    (cfg,) = msgs(events, RoomConfigChanged)
+    assert (cfg.buy_in_min, cfg.buy_in, cfg.buy_in_max) == (5000, 5000, 10000)
+
+    _, _, err = run(world, BuyIn(origin="yang", seat=0, amount=4999))
+    assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
+    world, _, err = run(world, BuyIn(origin="yang", seat=0, amount=5000))
+    assert err is None and world.rooms["r1"].seats[0].points == 5000
 
 
 def test_default_buy_in_must_sit_inside_the_limits():

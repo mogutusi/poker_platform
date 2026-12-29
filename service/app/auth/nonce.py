@@ -5,8 +5,16 @@
 
 class NonceCache:
     # (name, nonce) → 过期时刻;窗口内重复即重放。只收 authenticate 已验过的真凭证(伪造包灌不进来)。
-    def __init__(self) -> None:
+    def __init__(self, capacity: int = 16_384) -> None:
+        self._capacity = capacity
         self._seen: dict[tuple[str, str], float] = {}  # (登录账号, client_nonce) → expires_at(epoch 秒)
+
+    def full(self, now: float) -> bool:
+        return len(self._seen) >= self._capacity and all(now <= expiry for expiry in self._seen.values())
+
+    def contains(self, name: str, nonce: str, now: float) -> bool:
+        expires = self._seen.get((name, nonce))
+        return expires is not None and now <= expires
 
     def check_and_add(self, name: str, nonce: str, now: float, ttl: float) -> bool:
         # 判定并登记:True = 首见(登记至 now+ttl);False = 窗口内重复(重放),不改状态。
@@ -16,8 +24,8 @@ class NonceCache:
         for key in expired:
             del self._seen[key]
         key = (name, nonce)
-        if key in self._seen:
-            return False
+        if key in self._seen or len(self._seen) >= self._capacity:
+            return False  # 不驱逐有效条目；容量耗尽时拒绝新请求，防止重放
         self._seen[key] = now + ttl
         return True
 

@@ -9,7 +9,6 @@
 // spawns processes and uses dev credentials.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
-import { existsSync } from "node:fs"
 import path from "node:path"
 
 export const runtime = "nodejs"
@@ -30,15 +29,15 @@ function frontendDir(): string {
 
 /**
  * The bots import the frontend's own crypto as a plain ES module (dist-smoke/crypto.js); build it
- * if it's missing. Uses esbuild's JS API through `node -e`: the `node_modules/.bin` / `bin/esbuild`
+ * for each launch so protocol updates also take effect in existing checkouts.
+ * Uses esbuild's JS API through `node -e`: the `node_modules/.bin` / `bin/esbuild`
  * entry points differ per OS (a native binary on Linux/macOS, a .cmd shim on Windows).
  */
 function ensureCryptoBundle(): string | null {
   const dir = frontendDir()
   const out = path.join(dir, "dist-smoke", "crypto.js")
-  if (existsSync(out)) return null
   const script =
-    "require('esbuild').buildSync({entryPoints:['src/crypto/index.ts'],bundle:true,format:'esm'," +
+    "require('esbuild').buildSync({entryPoints:['scripts/smoke-entry.ts'],bundle:true,format:'esm'," +
     `platform:'neutral',outfile:${JSON.stringify(out)},logLevel:'warning'})`
   const r = spawnSync(process.execPath, ["-e", script], { cwd: dir, encoding: "utf8" })
   return r.status === 0 ? null : r.stderr || "esbuild failed"

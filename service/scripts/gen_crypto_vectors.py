@@ -5,7 +5,7 @@
 #
 # 覆盖面按「前端最易踩的坑」选:SM4-CBC 的 PKCS#7 填充(长度 0/15/16/17/33,**整块也再补一块**)、
 # HMAC-SM3 的超块长 key 收缩、KDF 四个域字节(ws 0x01/0x02、REST 0x03/0x04)、ws 帧与 REST 信封的
-# 完整成帧(seq=1 起、8B 大端、MAC 盖 iv‖ct)、登录 blob 双向。**零随机**:key/iv/seq/明文全部固定。
+# 完整成帧(seq=1 起、8B 大端、MAC 盖 iv‖ct)、登录认证信封双向。**零随机**:key/iv/seq/明文全部固定。
 #
 # 用法:
 #   python scripts/gen_crypto_vectors.py           # 生成/覆盖 frontend/crypto-test-vectors.json
@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # service/ 根,使
 from ttxsgm import KDF_sm3, sm3_hash_bytes, sm4_cbc_enc
 
 from app.auth.channel import derive_keys, derive_rest_keys, hmac_sm3
+from app.auth.credentials import login_keys
 
 OUTPUT = Path(__file__).resolve().parents[2] / "frontend" / "crypto-test-vectors.json"
 
@@ -60,10 +61,18 @@ def _frame(enc_key: bytes, mac_key: bytes, seq: int, plaintext: bytes) -> dict:
 def build() -> dict:
     ws_enc, ws_mac = derive_keys(_TOKEN)
     rest_enc, rest_mac = derive_rest_keys(_TOKEN)
-    login_req = b'{"password":"pw123","client_nonce":"nonce-1","ts":1000000}'
-    login_resp = (
-        b'{"session_id":"sid-1","session_token":"' + _TOKEN.hex().encode() + b'","exp":1003600.0,"rotate":false}'
-    )
+    sid = "A" * 22
+    context = dict(protocol="login-v1", role="client", route="POST /user/login",
+                   name="tester", ts=1000000, client_nonce="0" * 32)
+    request_data = json.dumps({**context, "password": "fixture"}, separators=(",", ":")).encode()
+    request = _frame(*login_keys(_KUSER, response=False), 1, request_data)
+    digest = sm3_hash_bytes(bytes.fromhex(request["frame_hex"])).hex()
+    response_data = {**context, "role": "server", "request_hash": digest, "issued_at": 1000000,
+                     "max_skew_s": 120, "confirm_by": 1000060,
+                     "session_id": sid, "session_token": _TOKEN.hex(), "exp": 1003600,
+                     "absolute_exp": 1057600, "idle_seconds": 3600, "activity_interval_seconds": 60, "rotate": False}
+    response = _frame(*login_keys(_KUSER, response=True), 1, json.dumps(response_data).encode())
+    rest = dict(protocol="rest-v1", role="client", route="POST /user/me", sid=sid, data={})
     return {
         "_readme": (
             "国密已知答案测试向量(由 service/scripts/gen_crypto_vectors.py 从后端原语生成,勿手改)。"
@@ -112,31 +121,19 @@ def build() -> dict:
                 "mac = HMAC(mac_key, iv‖ct)。首帧 seq=1。密钥用上面 kdf 节的 ws 对。"
             ),
             "session_token_hex": _TOKEN.hex(),
-            "case": _frame(ws_enc, ws_mac, 1, b'{"type":"room_chat","text":"hi"}'),
+            "case": _frame(ws_enc, ws_mac, 1, b'{"type":"send_emote","emote":"poker-face"}'),
         },
         "rest_envelope": {
-            "_note": (
-                "REST 信封 frame 字段的内容(请求 body 形为 {sid, frame});成帧同 ws 帧但用 REST 域密钥,"
-                "内层无参数时明文就是 {}。响应帧内层 seq 回显请求 seq。"
-            ),
+            "_note": "REST 请求和响应均绑定版本、方向、路由、sid 和同一序号。",
             "session_token_hex": _TOKEN.hex(),
-            "case": _frame(rest_enc, rest_mac, 1, b"{}"),
+            "case": _frame(rest_enc, rest_mac, 1, json.dumps(rest, separators=(",", ":")).encode()),
+            "response": _frame(rest_enc, rest_mac, 1, json.dumps({**rest, "role": "server", "data": {"points": 7}}).encode()),
         },
-        "login_blob": {
-            "_note": (
-                "登录请求 blob = SM4(K_user, iv, 请求 JSON) 的 hex(无 seq、无 MAC——引导信道只有这一处例外);"
-                "响应 blob 同法加密,给出解密方向用例。"
-            ),
+        "login_envelope": {
+            "_note": "登录使用 K_user 派生的双向独立密钥。确认当前登录身份及请求摘要后接纳会话。",
             "k_user_hex": _KUSER.hex(),
-            "iv_hex": _IV.hex(),
-            "request": {
-                "plaintext_utf8": login_req.decode(),
-                "blob_hex": sm4_cbc_enc(_KUSER, _IV, login_req).hex(),
-            },
-            "response": {
-                "plaintext_utf8": login_resp.decode(),
-                "blob_hex": sm4_cbc_enc(_KUSER, _IV, login_resp).hex(),
-            },
+            "request": request,
+            "response": response,
         },
     }
 

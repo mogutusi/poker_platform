@@ -107,21 +107,21 @@ async def test_query_room_and_user_combine():
 def _wired(sm):
     # 端点 + 一个活会话:0094 起本端点走加密信封,「解密即认证」。
     store = SessionStore(TTL)
-    sid, session = store.create("alice", "Alice", T0)
+    sid, session = store.create("alice", "Alice", T0, uid=1)
     return _endpoint(make_hands_router(lambda: sm, store, now=lambda: T0)), sid, session
 
 
 async def test_route_room_filter():
     sm = await _seeded()
     endpoint, sid, session = _wired(sm)
-    hands = (await call(endpoint, sid, session, {"room": "r2", "limit": 10}))["hands"]
+    hands = (await call("/hands", endpoint, sid, session, {"room": "r2", "limit": 10}))["hands"]
     assert [h["id"] for h in hands] == [3]
 
 
 async def test_route_user_and_dto_net():
     sm = await _seeded()
     endpoint, sid, session = _wired(sm)
-    hands = (await call(endpoint, sid, session, {"user": "alice", "limit": 10}))["hands"]
+    hands = (await call("/hands", endpoint, sid, session, {"user": "alice", "limit": 10}))["hands"]
     assert [h["id"] for h in hands] == [2, 1]  # alice 的手,新→旧
     hand2 = next(h for h in hands if h["id"] == 2)
     alice = next(p for p in hand2["participants"] if p["nickname"] == "alice")
@@ -134,7 +134,7 @@ async def test_route_user_and_dto_net():
 async def test_route_unknown_user_returns_empty():
     sm = await _seeded()
     endpoint, sid, session = _wired(sm)
-    assert (await call(endpoint, sid, session, {"user": "nobody", "limit": 10}))["hands"] == []
+    assert (await call("/hands", endpoint, sid, session, {"user": "nobody", "limit": 10}))["hands"] == []
 
 
 async def test_route_rejects_without_envelope():
@@ -142,7 +142,7 @@ async def test_route_rejects_without_envelope():
     sm = await _seeded()
     endpoint, _sid, session = _wired(sm)
     with pytest.raises(HTTPException) as ei:
-        await endpoint(seal_req("bogus-sid", session, 1, {}))
+        await endpoint(seal_req("/hands", "bogus-sid", session, 1, {}))
     assert ei.value.status_code == 401
 
 
@@ -153,7 +153,7 @@ async def test_route_bad_params_are_400():
     bad_params = ({"limit": 0}, {"limit": 10_000}, {"before": 0}, {"before": "9"}, {"user": 5}, {"room": []})
     for seq, params in enumerate(bad_params, start=1):  # seq 每次要新的,否则防重放窗回 401
         with pytest.raises(HTTPException) as ei:
-            await endpoint(seal_req(sid, session, seq, params))
+            await endpoint(seal_req("/hands", sid, session, seq, params))
         assert ei.value.status_code == 400, params
 
 

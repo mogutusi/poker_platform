@@ -3,8 +3,9 @@
 
 import asyncio
 
-from app.core.commands import Cleanup, Timeout
+from app.core.commands import BustExpired, Cleanup, Connect, Disconnect, NextHandDue, Timeout
 from app.shell import timer as timer_mod
+from app.shell.inbox import CommandInbox
 from app.shell.timer import Timer
 
 
@@ -114,3 +115,77 @@ def test_next_hand_countdown_fires_once_and_extends(monkeypatch):
     assert isinstance(cmd, NextHandDue) and (cmd.room, cmd.token) == ("r1", 3)
     t.tick()
     assert q.empty()
+
+
+def test_remaining_times_use_matching_identity_and_monotonic_clock(monkeypatch):
+    timer, clock, _ = _timer_with_clock(monkeypatch)
+    timer.on_turn_changed("r", "a", hand_seq=8, epoch=2, timeout_s=45)
+    timer.set_bust("r", "b", token=7, seconds=60)
+    clock.t += 40
+    assert timer.action_remaining("r", 8, 2) == 5
+    assert timer.action_remaining("r", 9, 2) is None
+    assert timer.action_remaining("r", 8, 3) is None
+    assert timer.bust_remaining("r", "b", 7) == 20
+    assert timer.bust_remaining("r", "a", 7) is None
+    assert timer.bust_remaining("r", "b", 8) is None
+    clock.t += 25
+    assert timer.action_remaining("r", 8, 2) == timer.bust_remaining("r", "b", 7) == 0
+
+
+async def test_full_inbox_retries_all_system_commands_in_order_before_join(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(timer_mod, "now", clock)
+    inbox = CommandInbox(maxsize=1)
+    timer = Timer(inbox)
+    first = Connect(origin=None, nick="first")
+    inbox.put_nowait(first)
+    timer.disconnect("a")
+    timer.on_turn_changed("r", "b", hand_seq=1, epoch=4, timeout_s=15)
+    timer.set_bust("r", "c", token=2, seconds=60)
+    timer.set_next_hand("other", token=5, seconds=10)
+    clock.t += 1000
+    timer.tick()
+    timer.tick()  # 多次失败也只允许每项投一次
+    joined = asyncio.create_task(inbox.join())
+    await asyncio.sleep(0)
+    for cmd in (
+        first,
+        Disconnect(origin=None, nick="a"),
+        Timeout(origin=None, nick="b", room="r", hand_seq=1, epoch=4),
+        BustExpired(origin=None, room="r", nick="c", token=2),
+    ):
+        assert inbox.get_nowait() == cmd
+        assert inbox.full()  # 腾出的空位已在 get 时用于重试，无须等下次 tick
+        inbox.task_done()
+        await asyncio.sleep(0)
+        assert not joined.done()
+    due = inbox.get_nowait()
+    assert isinstance(due, NextHandDue) and (due.room, due.token) == ("other", 5)
+    inbox.task_done()
+    assert inbox.get_nowait() == Cleanup(origin=None, nick="a")
+    inbox.task_done()
+    await asyncio.wait_for(joined, timeout=1)
+    timer.tick()
+    assert inbox.empty() and inbox.snapshot()["system_retries"] > 0
+
+
+def test_reconnect_or_new_turn_cancels_deferred_system_command(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(timer_mod, "now", clock)
+    inbox = CommandInbox(maxsize=1)
+    timer = Timer(inbox)
+    inbox.put_nowait(Connect(origin=None, nick="first"))
+    timer.disconnect("a")
+    timer.on_turn_changed("r", "a", hand_seq=2, epoch=0, timeout_s=5)
+    clock.t += 10
+    timer.tick()
+    timer.cancel_cleanup("a")
+    timer.on_turn_changed("r", "b", hand_seq=2, epoch=1, timeout_s=5)
+    inbox.get_nowait()
+    inbox.task_done()
+    assert inbox.empty()
+    clock.t += 1000
+    timer.tick()
+    assert inbox.get_nowait() == Timeout(origin=None, nick="b", room="r", hand_seq=2, epoch=1)
+    inbox.task_done()
+    assert inbox.empty()

@@ -20,6 +20,10 @@ def test_combo_names():
 
 
 def test_positions_match_frontend_naming():
+    assert position_names(list(range(10)), 5) == {}
+    assert list(position_names(list(range(9)), 5).values()) == [
+        "BTN", "SB", "BB", "UTG", "UTG+1", "UTG+2", "LJ", "HJ", "CO",
+    ]
     assert position_names([0, 1, 2], 0) == {0: "BTN", 1: "SB", 2: "BB"}
     assert position_names([3, 7], 7) == {7: "BTN/SB", 3: "BB"}
 
@@ -51,7 +55,7 @@ def test_three_bet_cbet_showdown():
     assert (s.saw_flop.made, s.saw_flop.chances) == (2, 3)
     assert (s.wtsd.made, s.wtsd.chances) == (1, 2)
     assert (s.wsd.made, s.wsd.chances) == (1, 1)
-    assert s.af == 1.0  # 翻牌后:bet 1 次,call 0 次 → 只有主动下注,按次数给
+    assert s.af is None  # 翻牌后 1 次下注、0 次跟注，AF 没有分母
     assert s.showdown_net == 40 and s.non_showdown_net == -8
 
 
@@ -72,7 +76,7 @@ def test_combos_positions_and_since():
     assert today.summary.hands == 2 and today.summary.net == 2
 
 
-async def test_other_players_stats_only_with_dev_switch(monkeypatch):
+async def test_stats_are_always_private_even_for_admin_and_cached_results(monkeypatch):
     import pytest
     from fastapi import HTTPException
 
@@ -84,16 +88,25 @@ async def test_other_players_stats_only_with_dev_switch(monkeypatch):
 
     sm = await _seeded()
     store = SessionStore(TTL)
-    sid, session = store.create("alice", "alice", T0)
+    sid, session = store.create("alice", "alice", T0, uid=1)
     endpoint = next(r.endpoint for r in make_stats_router(lambda: sm, store, now=lambda: T0).routes if r.path == "/stats/me")
 
-    monkeypatch.setattr(gameconfig.config, "DEV_STATS_ANY_USER", False)
-    mine = await call(endpoint, sid, session, {}, seq=1)
-    assert mine["nickname"] == "alice" and mine["can_view_others"] is False
+    monkeypatch.setattr(gameconfig.config, "CHIP_ADMIN_NAME", "alice")
+    monkeypatch.setenv("DEV_STATS_ANY_USER", "true")  # 已删除的旧开关不能恢复跨账号权限
+    mine = await call("/stats/me", endpoint, sid, session, {}, seq=1)
+    assert mine["nickname"] == "alice" and "can_view_others" not in mine
+    assert mine["recent"][0]["hole_cards"] == ["As", "Ad"]
+    for seq, params in enumerate(({"user": "bob"}, {"uid": 2}, {"name": "alice"},
+                                  {"nickname": "nobody", "report_progress": True}), start=2):
+        with pytest.raises(HTTPException) as ei:
+            await call("/stats/me", endpoint, sid, session, params, seq=seq)
+        assert ei.value.status_code == 403
     with pytest.raises(HTTPException) as ei:
-        await call(endpoint, sid, session, {"user": "bob"}, seq=2)
-    assert ei.value.status_code == 403  # 别人的统计(含底牌热力图)默认不给看
+        await call("/stats/me", endpoint, sid, session, {"target_uid": 2}, seq=6)
+    assert ei.value.status_code == 400
 
-    monkeypatch.setattr(gameconfig.config, "DEV_STATS_ANY_USER", True)
-    bob = await call(endpoint, sid, session, {"user": "bob"}, seq=3)
-    assert bob["nickname"] == "bob" and bob["summary"]["hands"] == 2 and bob["can_view_others"] is True
+    other_sid, other = store.create("bob", "bob", T0, uid=2)
+    bob = await call("/stats/me", endpoint, other_sid, other, {}, seq=1)
+    assert bob["nickname"] == "bob" and bob["summary"]["hands"] == 2
+    assert sorted(h["hole_cards"] for h in bob["recent"]) == [["7c", "2d"], ["Kc", "Ks"]]
+    assert (await call("/stats/me", endpoint, sid, session, {}, seq=7)) == mine

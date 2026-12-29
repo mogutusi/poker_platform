@@ -8,7 +8,6 @@ import Avatar from "@/components/Avatar"
 interface SeatPlayer {
   id: string
   name: string
-  avatar?: string
   points?: number
 }
 
@@ -70,15 +69,7 @@ export default function TableSeat({
           // Occupied seat with avatar
           <>
             <div className="flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br from-primary/80 to-accent/60 text-lg font-bold text-primary-foreground">
-              {player.avatar ? (
-                <img
-                  src={player.avatar}
-                  alt={player.name}
-                  className="h-full w-full rounded-full object-cover"
-                />
-              ) : (
-                <Avatar name={player.name} size={64} className="h-full w-full rounded-full" />
-              )}
+              <Avatar name={player.name} size={64} className="h-full w-full rounded-full" />
             </div>
             {/*{isButton && (*/}
             {/*  <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full bg-primary px-2 py-0.5 text-[10px] font-bold text-primary-foreground">*/}

@@ -1,4 +1,4 @@
-# K_user 双钥轮换编排(P5,见 docs/auth.md §K_user 每周轮换 / changes/0066)。生成密钥/口令 + 把「查 due →
+# K_user 双钥轮换编排(P5,见 docs/auth.md §K_user 定期轮换 / changes/0066)。生成密钥/口令 + 把「查 due →
 # 逐个生成新钥 → 写库」串起来,供管理员 CLI(scripts/kuser_admin.py)调用;服务器进程不跑轮换——新钥必须
 # 带外下发,只在管理员终端 stdout 出现一次(K_user 任何级别不进日志,log.md 红线)。
 # 天数换算秒的常量在此(配置以「天」计,DB 排程以 epoch 秒计,见 models.py *_until 注)。
@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth.passwords import valid_new_password
 from app.db.queries import users_due_for_rotation
 from app.db.user_writes import rotate_kuser
 
@@ -26,7 +27,10 @@ def generate_kuser() -> str:
 
 def generate_password() -> str:
     # 首发高熵随机口令(auth.md:初始密码由管理员生成、私下发给用户;用户可自行改密)。
-    return secrets.token_urlsafe(_PASSWORD_BYTES)
+    while True:
+        candidate = secrets.token_urlsafe(_PASSWORD_BYTES)
+        if valid_new_password(candidate):
+            return candidate
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,7 @@ class RotatedKey:
 class RotationFailure:
     # 一个账号轮换失败的通报(交 CLI 打 stderr;不带密钥——失败即未 commit,无钥可泄)。
     name: str  # 登录账号
-    error: str  # 异常摘要(repr;rotate_kuser 入参无秘密,异常文本不触脱敏红线)
+    error: str  # 只记录异常类型，数据库错误的参数中可能含有密钥。
 
 
 async def rotate_one(
@@ -54,13 +58,16 @@ async def rotate_one(
     now: float,
     rotation_days: int,
     grace_days: int,
+    *,
+    only_if_due: bool = False,
 ) -> RotatedKey | None:
     # 轮换单个账号:生成全新钥 → 原子搬移 + 同语句 RETURNING 取回新版本(rotate_kuser)→ 返回新钥供带外下发。
     # commit 即返回、无 commit 后二次往返——「密钥已换但没导出」的窗口收敛为零(0066 自 review 抓修)。
-    # None = 该行不可轮换(k_cur 为 NULL,未发钥——首发走 issue,不走轮换)。
+    # 未发钥或已由其他任务处理的到期账号返回 None。手工指定账号允许提前轮换。
     new_key = generate_kuser()
     new_ver = await rotate_kuser(
-        sessionmaker, uid, new_key, now, rotation_days * SECONDS_PER_DAY, grace_days * SECONDS_PER_DAY
+        sessionmaker, uid, new_key, now, rotation_days * SECONDS_PER_DAY, grace_days * SECONDS_PER_DAY,
+        only_if_due=only_if_due,
     )
     if new_ver is None:
         return None
@@ -77,9 +84,9 @@ async def rotate_due(
     # 真正做到「一个失败不拖累其余」;失败者未 commit、下次 due 仍在,重跑即补。
     for uid, name in await users_due_for_rotation(sessionmaker, now):
         try:
-            result = await rotate_one(sessionmaker, uid, name, now, rotation_days, grace_days)
+            result = await rotate_one(sessionmaker, uid, name, now, rotation_days, grace_days, only_if_due=True)
         except Exception as exc:  # 单账号事务失败(DB 瞬断等):通报并继续,不拖累其余账号
-            yield RotationFailure(name=name, error=repr(exc))
+            yield RotationFailure(name=name, error=type(exc).__name__)
             continue
-        if result is not None:  # None = due 查询后、轮换前 k_cur 被并发清掉(理论窗),视同跳过
+        if result is not None:
             yield result

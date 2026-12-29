@@ -1,14 +1,14 @@
 "use client"
 
 // 管理员的筹码账本(只读):每一笔批准过的申请——谁、什么时候、加了多少、加到了哪;以及每个人累计(对账用)。
-// 加筹码只走「玩家申请 → 管理员批准」(0116),这里不能直接加。
+// 展示审批和直接发放，直接发放的原因供管理员对账。
 
 import { useCallback, useEffect, useState } from "react"
 import { fetchChipGrants, type ChipGrantRow, type ChipGrantTotal } from "@/transport/rest"
 import { formatChips } from "@/utils/poker"
 import type { RoomState } from "@/store/room"
 
-const WHERE: Record<string, string> = { seat: "上桌", after_hand: "手后上桌", account: "账户" }
+const WHERE: Record<string, string> = { seat: "历史桌内发放", after_hand: "历史手后发放", account: "账户" }
 
 export default function ChipLedger({ state }: { state: RoomState }) {
   const [open, setOpen] = useState(false)
@@ -23,14 +23,12 @@ export default function ChipLedger({ state }: { state: RoomState }) {
   useEffect(() => {
     if (open) load()
   }, [open, load])
-  // 有新的加筹码就刷新一下账本(稍等一下,落库是批量的)
-  const lastNotice = state.chipNotices.at(-1)?.at
-  const pendingCount = state.chipRequests.length
+  // 到账推送会更新申请列表，直发也会收到关闭事件。
   useEffect(() => {
     if (!open) return
     const t = setTimeout(load, 1500)
     return () => clearTimeout(t)
-  }, [open, lastNotice, pendingCount, load])
+  }, [open, state.chipRequests, load])
 
   return (
     <>
@@ -43,7 +41,7 @@ export default function ChipLedger({ state }: { state: RoomState }) {
         筹码账本
       </button>
       {open && (
-        <div className="fixed right-4 top-16 z-50 flex max-h-[80vh] w-[380px] flex-col rounded-2xl border border-emerald-500/40 bg-black/95 p-4 text-sm shadow-2xl">
+        <div className="fixed right-4 top-16 z-50 flex max-h-[80vh] w-[min(30rem,calc(100vw-2rem))] flex-col rounded-2xl border border-emerald-500/40 bg-black/95 p-4 text-sm shadow-2xl">
           <div className="mb-3 flex items-center justify-between">
             <p className="font-condensed text-lg font-bold text-emerald-200">筹码账本 · 管理员</p>
             <button type="button" onClick={() => setOpen(false)} className="px-1 text-lg leading-none text-slate-400 hover:text-white" aria-label="关闭账本">
@@ -67,12 +65,16 @@ export default function ChipLedger({ state }: { state: RoomState }) {
               <p className="mb-1 text-xs uppercase tracking-widest text-slate-500">记录(新 → 旧)</p>
               <table className="w-full text-xs">
                 <tbody>
-                  {data.grants.map((g, i) => (
-                    <tr key={i} data-ledger-row={`${g.nickname}:${g.amount}`} className="border-t border-white/5">
+                  {data.grants.map((g) => (
+                    <tr key={g.grant_key} data-ledger-row={`${g.nickname}:${g.amount}`} className="border-t border-white/5">
                       <td className="py-1 pr-2 text-slate-500">
                         {new Date(g.created_at).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                       </td>
-                      <td className="py-1 pr-2 font-semibold text-white">{g.nickname}</td>
+                      <td className="max-w-40 break-all py-1 pr-2 font-semibold text-white">
+                        {g.nickname} · UID {g.target_uid}
+                        <div className="font-normal text-slate-400">{g.admin} · UID {g.admin_uid}</div>
+                        {g.reason && <div className="font-normal text-amber-200">直发 · {g.reason}</div>}
+                      </td>
                       <td className="num py-1 pr-2 text-right font-bold text-emerald-300">+{formatChips(g.amount)}</td>
                       <td className="py-1 text-slate-400">{WHERE[g.applied]}</td>
                     </tr>

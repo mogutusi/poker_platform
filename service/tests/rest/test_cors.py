@@ -27,13 +27,14 @@ def test_cors_middleware_installed_with_explicit_origins():
     # localhost 与 127.0.0.1 是**不同的 origin**,两种写法都要放行,否则换一种写法就连不上。
     assert "http://localhost:3000" in origins
     assert "http://127.0.0.1:3000" in origins
+    assert mw.kwargs["expose_headers"] == ["Retry-After"]
 
 
 def test_cors_allows_only_the_methods_the_frontend_uses():
-    """只放行前端真用到的方法:公开读是 GET,登录与信封端点是 POST。"""
+    """前端的登录和会话接口均使用 POST。"""
     app = create_app()
     mw = _cors_middleware(app)
-    assert set(mw.kwargs["allow_methods"]) == {"GET", "POST"}
+    assert set(mw.kwargs["allow_methods"]) == {"POST"}
 
 
 def test_origins_are_configurable_and_can_be_disabled():

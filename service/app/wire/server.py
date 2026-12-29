@@ -80,6 +80,7 @@ class SeatView(_Frozen):
 
 class HandStarted(ServerMessage):
     type: Literal["hand_started"] = "hand_started"
+    turn_id: str | None  # 与 acting_position 同步，无人行动时为 null
     hand_seq: int  # 本手房内单调标识(= room.hand_seq)
     button_position: int  # 本手庄家座位
     small_blind: int  # 小盲额
@@ -110,6 +111,8 @@ class HandStatusChanged(ServerMessage):
 
 class PlayerActed(ServerMessage):
     type: Literal["player_acted"] = "player_acted"
+    turn_id: str | None  # 动作生效后的下一回合
+    hand_status: HandStatus  # 换街时下一回合必须等对应的公共牌到达
     seat_position: int  # 行动者座位
     nickname: str  # 行动者
     action: PlayerActionType  # FOLD / CHECK / BET
@@ -206,7 +209,7 @@ class SevenDeuceBounty(ServerMessage):
 
 
 class ChipRequestOpened(ServerMessage):
-    # 有人申请加筹码(0116;0117 起申请记在库里,大厅也能申请)。私发给在线的管理员和申请人本人。
+    # 大厅筹码申请。私发给在线的管理员和申请人本人。
     type: Literal["chip_request_opened"] = "chip_request_opened"
     id: int
     nickname: str
@@ -214,7 +217,7 @@ class ChipRequestOpened(ServerMessage):
 
 
 class ChipRequestClosed(ServerMessage):
-    # 申请有了结果(0116):批准(随后有 ChipsAdded)、拒绝、或本人撤回 / 离开了房间。
+    # 已发放、拒绝或本人撤回。批准时只在实际发放事务成功后推送。
     type: Literal["chip_request_closed"] = "chip_request_closed"
     id: int
     nickname: str
@@ -234,6 +237,7 @@ class BustedPrompt(ServerMessage):
     # 你输光了(0125,只发给本人):补筹码 / 观战 / 离开,seconds 秒内不选就自动起身观战。
     type: Literal["busted_prompt"] = "busted_prompt"
     seconds: int
+    adding: bool = False
 
 
 class NextHandCountdown(ServerMessage):
@@ -263,21 +267,16 @@ class CardsShown(ServerMessage):
     right: Card | None = None
 
 
-class ChipsAdded(ServerMessage):
-    # 管理员加了筹码(0115),全房可见,方便对账。
-    type: Literal["chips_added"] = "chips_added"
-    nickname: str  # 加给谁
-    amount: int
-    by: str  # 哪个管理员
-    applied: Literal["seat", "after_hand", "account"]  # 已加到桌上 / 本手结束后加 / 没坐下,加到账户积分
-    seat_position: int | None = None
-    stack: int | None = None  # 加完后的桌上筹码(applied=seat 时)
+class HostChanged(ServerMessage):
+    type: Literal["host_changed"] = "host_changed"
+    host: str
 
 
 class RoomConfigChanged(ServerMessage):
-    # 房间参数被任何在房成员改动后广播给全房(含观战者;无房主,见 changes/0044),客户端据此更新桌面注码/买入默认值。
+    # 主持人改房规后广播给全房，旧准备状态失效。
     # 携完整当前配置快照(不止改动项)——客户端无需累积、单条即对齐;房配不落库(storage.md),重启回 gameconfig 缺省。
     type: Literal["room_config_changed"] = "room_config_changed"
+    config_version: int = 0
     small_blind: int  # 当前小盲额
     big_blind: int  # 当前大盲额(= 2×小盲,派生非存储)
     buy_in: int  # 当前房间默认买入额
@@ -291,6 +290,15 @@ class StateSnapshot(ServerMessage):
     # 进房/重连私发(Personal):一次性对齐整桌当前态。逐收件人构造——your_hole_cards 仅自己的底牌,
     # 在手玩家投影为 players(PlayerView 结构上无 hole_cards ⇒ 他人底牌不泄露,见 wire.md 隐私)。
     type: Literal["state_snapshot"] = "state_snapshot"
+    host: str
+    config_version: int = 0
+    require_manual_start: bool = False
+    turn_id: str | None
+    # shell 发送快照时向 Timer 查询剩余时间，不传机器本地的单调时钟值。
+    remaining_ms: int | None = None  # 行动和发两次共用一个时钟
+    next_hand: NextHandCountdown | None = None
+    bust_remaining_ms: int | None = None  # 只给本人
+    bust_adding: bool = False
     room: str  # 房间名
     max_seats: int  # 座位总数(渲染空位:seats 只列已占座,各带 seat_position)
     button_position: int  # 庄家座位
@@ -315,18 +323,6 @@ class StateSnapshot(ServerMessage):
     auto_next: bool = True  # 两手之间倒计时自动开下一手开着没(0117)
     action_timeout: int = 45  # 行动倒计时秒数(客户端画时钟)
     rit: RitView | None = None  # 进行中的「发两次」征求(0115);没在问为 None
-
-
-class ChatMessage(ServerMessage):
-    type: Literal["chat_message"] = "chat_message"
-    from_nick: str  # 发言者(取连接绑定身份,不信报文自报)
-    text: str  # 聊天正文;不含游戏隐私(hole_cards/deck),结构上无此字段(messaging.md 脱敏红线)
-
-
-class RoomChatHistory(ServerMessage):
-    type: Literal["room_chat_history"] = "room_chat_history"
-    room: str  # 历史所属房名(= 请求的房;客户端据它对号入座)
-    messages: tuple[ChatMessage, ...]  # 该房最近 N 条房聊(旧→新);shell 直发,不进 reduce(见 changes/0036)
 
 
 class DMDelivered(ServerMessage):
@@ -366,13 +362,15 @@ class FreeEntryVoteClosed(ServerMessage):
 
 class ErrorMessage(ServerMessage):
     type: Literal["error"] = "error"
+    rejected_turn_id: str | None = None  # 只解锁对应回合，其他操作被拒不影响待确认的行动
+    rejected_buy_in: bool = False
     code: ErrorCode  # 机器可读码;前端据它映射本地化文案(wire.md 契约 #6:只回 code)
     detail: str = ""  # 开发上下文(谁/哪个座位/什么状态),非面向玩家文案;供日志/调试,前端按 code 渲染
 
     @classmethod
-    def from_err(cls, err: Err) -> "ErrorMessage":
+    def from_err(cls, err: Err, *, rejected_turn_id: str | None = None, rejected_buy_in: bool = False) -> "ErrorMessage":
         # Err(core 内部信封)→ ErrorMessage(wire 报文);转换缝在 wire(见 error.md/wire.md)
-        return cls(code=err.code, detail=err.detail)
+        return cls(code=err.code, detail=err.detail, rejected_turn_id=rejected_turn_id, rejected_buy_in=rejected_buy_in)
 
 
 # codegen 注册表(scripts/gen_wire_ts.py 据此生成 ServerMessage 可辨识联合);新增消息须登记。
@@ -387,10 +385,9 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     UserJoined,
     UserLeft,
     PlayerBoughtIn,
+    HostChanged,
     RoomConfigChanged,
     StateSnapshot,
-    ChatMessage,
-    RoomChatHistory,
     DMDelivered,
     DMUndelivered,
     DMRead,
@@ -400,7 +397,6 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     RitVoted,
     RitResolved,
     SevenDeuceBounty,
-    ChipsAdded,
     ChipRequestOpened,
     ChipRequestClosed,
     CardsShown,

@@ -9,10 +9,12 @@ from datetime import datetime
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import gameconfig
 from app.core.events import PersistPayload
 from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite, ShownCardsWrite
 from app.db.dm_records import DMReadCursorWrite, DMWrite
 from app.db.queries import as_utc
+from app.db.models import HandAudit, HandEmoteCount
 from app.db.models import ChipGrant, DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
 
 log = logging.getLogger(__name__)
@@ -22,7 +24,7 @@ StateKey = tuple[str, ...]
 
 
 class OrmPersister:
-    # delayDB 落库后端:PersistWriter 周期把一批写交本类的 flush。全进程唯一 DB 写者 ⇒ 无行锁、无并发竞争。
+    # PersistWriter 周期提交延迟事件。Ledger 在自己的事务内复用牌谱、发放的写入函数。
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
 
@@ -59,6 +61,9 @@ class OrmPersister:
     async def _apply_state_write(self, session: AsyncSession, payload: PersistPayload) -> None:
         match payload:
             case PointsWrite(uid=uid, points=points):
+                # 生产和试运营的余额只由 Ledger 记账，旧恢复文件不得覆盖已核对的账户。
+                if gameconfig.APP_ENV == "production" or gameconfig.OPERATION_MODE == "trial":
+                    raise ValueError("legacy deferred balance requires manual review")
                 # 定向 UPDATE:只盖 points 列,绝不碰 nickname 等 PointsWrite 不拥有的列(否则 merge 会把 nickname 写 NULL)。
                 # 内存权威 + 载入一次 ⇒ 写积分时 user 行必已存在;行不存在则 0 命中、无害(dev 未种子时如此)。
                 await session.execute(update(User).where(User.id == uid).values(points=points))
@@ -117,12 +122,8 @@ class OrmPersister:
         exists = await session.scalar(select(ChipGrant.id).where(ChipGrant.grant_key == payload.grant_key))
         if exists is not None:
             return
-        if payload.credit:
-            # 人不在桌上(0117):账户积分在库里,和记账同一个事务加上去;上面的幂等检查保证同一张申请只加一次
-            user = await session.get(User, payload.target_uid)
-            if user is None:
-                raise ValueError(f"ChipGrantWrite credit: no user {payload.target_uid}")
-            user.points += payload.amount
+        if payload.credit or gameconfig.OPERATION_MODE == "trial":
+            raise ValueError("legacy grant requires manual review")
         session.add(
             ChipGrant(
                 grant_key=payload.grant_key,
@@ -191,10 +192,13 @@ class OrmPersister:
                     hole_cards=part.hole_cards,
                     vpip=part.vpip,
                     showed=part.showed,
+                    emotes=part.emotes,
                 )
             )
             if part.shown:
                 session.add(HandShown(hand_id=record.id, uid=part.uid, cards=part.shown))
+            for emote, count in part.emote_counts:
+                session.add(HandEmoteCount(hand_id=record.id, uid=part.uid, emote=emote, count=count))
         session.add(
             HandDetail(
                 hand_id=record.id,
@@ -204,6 +208,9 @@ class OrmPersister:
             )
         )
         session.add(HandActionLog(hand_id=record.id, actions=json.dumps([list(a) for a in payload.actions])))
+        if payload.rules is not None:
+            session.add(HandAudit(hand_id=record.id, build=payload.build, rules=json.dumps(payload.rules),
+                                  decisions=json.dumps(payload.decisions), settlement=json.dumps(payload.settlement)))
 
 
 def merge_shown(a: str, b: str) -> str:

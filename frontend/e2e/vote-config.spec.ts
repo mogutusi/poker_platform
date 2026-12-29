@@ -29,6 +29,47 @@ async function seatAndReady(page: Page, seat: number): Promise<void> {
 }
 
 test.describe('房间参数', () => {
+  test('首人主持、跨客户端移交和离场轮换，房规改变后双方重新准备', async ({ browser }) => {
+    test.setTimeout(60_000)
+    const room = `host-${Date.now().toString(36)}`
+    const a = await browser.newPage()
+    const b = await browser.newPage()
+    try {
+      await joinRoom(a, 'alice', room)
+      await expect(a.getByTestId('room-host')).toContainText('我')
+      await joinRoom(b, 'bob', room)
+      await expect(b.getByTestId('room-host')).toContainText('alice')
+      await b.getByRole('button', { name: '房间设置' }).click()
+      await expect(b.locator('#cfg-sb')).toHaveCount(0)
+      await a.getByRole('button', { name: '房间设置' }).click()
+      await a.getByLabel('选择接任主持人').selectOption('bob')
+      await a.getByRole('button', { name: '移交主持' }).click()
+      await expect(a.getByTestId('room-host')).toContainText('bob')
+      await expect(a.locator('#cfg-sb')).toHaveCount(0)
+      await expect(b.locator('#cfg-sb')).toBeVisible()
+      for (const page of [a, b]) await page.getByRole('button', { name: '关闭房间设置' }).click()
+      await seatAndReady(a, 1)
+      await seatAndReady(b, 2)
+      await expect(a.getByRole('button', { name: 'Start Game' })).toBeVisible()
+      await b.getByRole('button', { name: '房间设置' }).click()
+      await b.getByTestId('auto-next-toggle').click()
+      await b.getByRole('button', { name: '关闭房间设置' }).click()
+      await expect(a.getByRole('button', { name: 'Start Game' })).toHaveCount(0)
+      await a.getByRole('button', { name: /^Ready$/ }).click()
+      await expect(a.getByRole('button', { name: 'Start Game' })).toHaveCount(0)
+      await b.getByRole('button', { name: /^Ready$/ }).click()
+      await expect(a.getByRole('button', { name: 'Start Game' })).toBeVisible()
+      await b.getByRole('button', { name: /离开牌桌/ }).click()
+      await expect(b).toHaveURL(/\/lobby/)
+      await expect(a.getByTestId('room-host')).toContainText('我')
+      await a.getByRole('button', { name: /离开牌桌/ }).click()
+      await expect(a).toHaveURL(/\/lobby/)
+    } finally {
+      await a.close()
+      if (!b.isClosed()) await b.close()
+    }
+  })
+
   test('两手之间能改小盲,大盲跟着 2× 变', async ({ page }) => {
     const room = `cfg-${Date.now().toString(36)}`
     const errors: string[] = []
@@ -36,14 +77,14 @@ test.describe('房间参数', () => {
 
     await joinRoom(page, 'alice', room)
 
-    // 任何在房成员都能改,没有房主——观战状态下入口就该在。
+    // 第一位成员主持，即便还没入座也能改规则。
     await page.getByRole('button', { name: '房间设置' }).click()
     await expect(page.getByText(/当前:小盲/)).toBeVisible()
 
     await page.locator('#cfg-sb').fill('7')
     // 大盲由 2×小盲派生,不单独设,界面要先把算出来的值给人看
     await expect(page.getByText('大盲将变成 14')).toBeVisible()
-    await page.getByRole('button', { name: '改' }).first().click()
+    await page.getByRole('button', { name: '改小盲' }).click()
 
     // 服务器广播 room_config_changed 后,面板上的「当前」应更新
     await expect(page.getByText(/小盲 7 \/ 大盲 14/)).toBeVisible({ timeout: 10_000 })
@@ -62,24 +103,36 @@ test.describe('房间参数', () => {
     await joinRoom(page, 'gina', room)
     await page.getByRole('button', { name: '房间设置' }).click()
     const buyInField = page.locator('#cfg-bi')
-    const submitBuyIn = buyInField.locator('xpath=following-sibling::button')  // 默认买入那一行的「改」(0128 之后下面还有买入限制的「改」)
+    const original = Number(await buyInField.getAttribute('placeholder'))
+    const minimum = Number(await page.getByLabel('买入下限').getAttribute('placeholder'))
+    const maximum = Number(await page.getByLabel('买入上限').getAttribute('placeholder'))
+    expect(maximum).toBeGreaterThan(minimum)
+    const next = original === minimum ? maximum : minimum
+    const submitBuyIn = page.getByRole('button', { name: '保存默认额' })
+    const confirmedRange = await page.getByTestId('cfg-active-range').innerText()
+    await buyInField.fill(String(original))
+    await expect(submitBuyIn).toBeDisabled()
 
-    // 越界:上下限归 shell 按 gameconfig 挡(MAX_BUY_IN=100000000),core 不 import 配置。
+    // 取真实房规，开发房与模拟房使用不同的默认买入和范围。
     // 前端**不预判**——照发,让服务器裁决,再把 INVALID_BUY_IN 翻成人话。
-    await buyInField.fill('100000001')
+    await buyInField.fill(String(maximum + 1))
     await submitBuyIn.click()
     await expect(page.getByTestId('action-error')).toHaveText(/买入额超出允许范围/, { timeout: 10_000 })
-    await expect(page.getByText(/买入 100/)).toBeVisible()  // 被拒 ⇒ 当前值一分没动(dev 房默认 100)
+    await expect(buyInField).toHaveAttribute('placeholder', String(original))
+    await expect(buyInField).toHaveValue(String(maximum + 1))
     await page.getByTestId('action-error').click()  // 消掉提示,免得下一条断言看的是旧的
 
     // 合法值:广播回来之后面板跟着变,而且**它就是入座时真的买进去的那个数**
-    await buyInField.fill('250')
+    await buyInField.fill(String(next))
     await submitBuyIn.click()
-    await expect(page.getByText(/买入 250/)).toBeVisible({ timeout: 10_000 })
+    await expect(buyInField).toHaveAttribute('placeholder', String(next), { timeout: 10_000 })
+    await expect(buyInField).toHaveValue('')
+    await expect(page.getByTestId('cfg-active-range')).toHaveText(confirmedRange)
     await expect(page.getByTestId('action-error')).toBeHidden()
+    await page.getByRole('button', { name: '关闭房间设置' }).click()
 
     await seatAndReady(page, 1)
-    expect(await seatPoints(page, 1), '入座买入用的应当是改过的房间默认值').toBe(250)
+    expect(await seatPoints(page, 1), '入座买入用的应当是改过的房间默认值').toBe(next)
 
     expect(errors, `页面抛出未捕获错误:\n${errors.join('\n')}`).toEqual([])
   })
@@ -113,9 +166,13 @@ test.describe('免盲投票', () => {
 
       // 这一条要在两手之间做很多事(开票、掉线重连、再表态),关掉「自动开下一手」的 15 秒倒计时(0117)
       await a.getByRole('button', { name: '房间设置' }).click()
+      const blind = Number(await a.locator('#cfg-sb').getAttribute('placeholder'))
+      expect(blind).toBeGreaterThan(0)
       await a.getByTestId('auto-next-toggle').click()
       await expect(a.getByTestId('auto-next-toggle')).toHaveAttribute('aria-checked', 'false', { timeout: 10_000 })
       await a.getByRole('button', { name: '关闭房间设置' }).click()
+      await a.getByRole('button', { name: /^Ready$/ }).click()
+      await b.getByRole('button', { name: /^Ready$/ }).click()
 
       // 开局前:两人都是新人,座位上应挂「等入局」(值来自服务器的 new_here,不是前端猜的)
       await expect(a.locator('[data-owes-entry]')).toHaveCount(2)
@@ -142,7 +199,8 @@ test.describe('免盲投票', () => {
       }
 
       // C 这时进来入座,他才是 new_here 候选
-      await joinRoom(c, 'carol', room)
+      // 断线重连测试的 carol 可能还在上一桌的手牌里。
+      await joinRoom(c, 'eve', room)
       await seatAndReady(c, 3)  // 要开下一手,C 也得买入 + 准备(他是 new_here,所以仍是候选而不是投票人)
 
       // A 那边应看到 C 挂上「等入局」(sit_down 的 user_status_changed 现在自带 new_here)
@@ -180,7 +238,7 @@ test.describe('免盲投票', () => {
 
       // 面板还在,而且还是同一张票(候选没变)。这就是 BUG-9 的正题:此前重连之后它会凭空消失。
       await expect(panelB).toBeVisible({ timeout: 15_000 })
-      await expect(panelB.getByText(/carol/)).toBeVisible()
+      await expect(panelB.getByText(/eve/)).toBeVisible()
 
       // 但**投票权确实没了**,而且这是对的:重连恢复到 SITTING_IN 而不是 READY_TO_PLAY
       // (见 service/docs/connection.md 重连臂),所以他此刻不是合格投票人。
@@ -202,18 +260,18 @@ test.describe('免盲投票', () => {
         const result = p.getByTestId('free-entry-vote-result')
         await expect(result).toBeVisible({ timeout: 10_000 })
         await expect(result).toContainText('通过')
-        await expect(result).toContainText('carol')
+        await expect(result).toContainText('eve')
       }
 
-      // 免掉的那笔钱真的没收:开一手,底池只有小盲 + 大盲(1+2=3)。
-      // C 若没被免,他入局要**额外**付一个大盲,底池就是 5——除非他这手恰好坐在盲位上
+      // 免掉的那笔钱真的没收，开一手底池只有小盲 + 大盲。
+      // C 若没被免,他入局要额外付一个大盲，除非他这手恰好坐在盲位上
       // (三人桌两个盲位,位置由庄家轮转决定,界面上没有办法指定)。所以这条断言是**必要条件**:
       // 免盲生效时它恒为真,不生效时多数情况下会红。「一分不多收」的穷举在 core 层
       // (tests/core/test_free_entry_vote.py 的 waive 用例)。
       await a.getByRole('button', { name: /Start Game/i }).click()
       await expect(a.locator('text=/In game/i')).toBeVisible({ timeout: 10_000 })
       await expect(c.locator(FACE_UP_CARD)).toHaveCount(2, { timeout: 10_000 })  // C 真的被发牌了
-      await expect(a.getByTestId('pot-amount')).toHaveText('3', { timeout: 10_000 })
+      await expect(a.getByTestId('pot-amount')).toHaveText(String(3 * blind), { timeout: 10_000 })
 
       expect(errors, `页面抛出未捕获错误:\n${errors.join('\n')}`).toEqual([])
     } finally {

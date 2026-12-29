@@ -16,7 +16,7 @@ from app.core.domain import World
 class Presence:
     def __init__(self, world: World) -> None:
         # world 对象稳定(commit 原地替换其 .users/.rooms,见 shell/world.py)⇒ 每次读得最新提交态、不持快照。
-        # 不撕裂:唯一写者 GameLoop.handle 全程无 await(见 gameloop.py),任何协程都无法在 commit 两行赋值间切入,
+        # 入库期间继续读旧状态。GameLoop 对 world 的 commit 全程同步，
         # 故只读消费者要么读到提交前、要么提交后的整份一致态(不变量 2)。
         self._world = world
 

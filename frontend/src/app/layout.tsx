@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import localFont from 'next/font/local'
+import SessionActivity from '@/components/SessionActivity'
 import '@/styles/globals.css'
 
 // Fonts are bundled in src/fonts (SIL OFL, see the OFL-*.txt files there) instead of
@@ -7,6 +8,7 @@ import '@/styles/globals.css'
 // Inter + Orbitron are the original UI fonts; Barlow Condensed is only for the table page's
 // action buttons and chip/stack numbers.
 const inter = localFont({
+  preload: false,
   src: [
     { path: '../fonts/inter-latin-400-normal.woff2', weight: '400' },
     { path: '../fonts/inter-latin-500-normal.woff2', weight: '500' },
@@ -16,6 +18,7 @@ const inter = localFont({
   display: 'swap',
 })
 const orbitron = localFont({
+  preload: false,
   src: [
     { path: '../fonts/orbitron-latin-400-normal.woff2', weight: '400' },
     { path: '../fonts/orbitron-latin-700-normal.woff2', weight: '700' },
@@ -25,6 +28,7 @@ const orbitron = localFont({
   display: 'swap',
 })
 const barlowCondensed = localFont({
+  preload: false,
   src: [
     { path: '../fonts/barlow-condensed-latin-500-normal.woff2', weight: '500' },
     { path: '../fonts/barlow-condensed-latin-600-normal.woff2', weight: '600' },
@@ -47,6 +51,7 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className={`${inter.className} ${orbitron.variable} ${barlowCondensed.variable}`}>
+        <SessionActivity />
         <div className="min-h-screen bg-gradient-to-br from-poker-green to-green-900">
           {children}
         </div>

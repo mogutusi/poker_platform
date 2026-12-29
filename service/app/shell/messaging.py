@@ -30,7 +30,7 @@ async def route_direct_message(
     persist: WriteBuffer,
     sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    # 防护序(同 0033 房聊):空 → 超长 → 自发 → 限速 先拒(廉价、不耗令牌、不读 DB),合法再过桶,过桶才读 DB。
+    # 防护序:空 → 超长 → 自发 → 限速 先拒(廉价、不耗令牌、不读 DB),合法再过桶,过桶才读 DB。
     text = msg.text
     if not text.strip():  # 非空(strip 后判据)
         conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.INVALID_MESSAGE, "私信文本不能为空")))
@@ -65,18 +65,22 @@ async def route_direct_message(
         conn.outbound.put_nowait(DMUndelivered(to_nick=msg.to_nick))
         return
     from_uid = uids.get(sender_nick)
-    if from_uid is None:  # 鉴权说有发件人、DB 无行 = 内部不一致(同 _build_join;dev 握手已拒非种子 nick)
+    if from_uid is None or (conn.uid is not None and conn.uid != from_uid):  # 鉴权说有发件人、DB 无行 = 内部不一致(同 _build_join;dev 握手已拒非种子 nick)
         conn.outbound.put_nowait(
             ErrorMessage.from_err(Err(ErrorCode.INTERNAL, f"用户 {sender_nick} 无 DB 账号行"))
         )
         return
 
+    if conn.session is not None:
+        # 查收件人时可能被顶替、退出或过期。有效私信计活动，自动已读与补收不计。
+        if not conns.is_current(conn) or not conn.session.renew(time.time()):
+            return
     msg_id = uuid.uuid4().hex  # 幂等键(比 from_uid:微秒 稳:免同微秒撞键);shell 生成,DB 权威
     created_at = datetime.now(timezone.utc)  # shell 盖墙钟(core 不读钟;DM 全在 shell,可读)
     persist.put(DMWrite(dedupe_key=msg_id, from_uid=from_uid, to_uid=to_uid, text=text, created_at=created_at))  # 必落=未读
 
     recipient = conns.get(msg.to_nick)  # 在线判断 = ConnectionManager nick 表(presence;离线 None)
-    if recipient is not None:  # 在线 → 实时投递(尽力而为;离线仅落库,0040 登录补收)
+    if recipient is not None and recipient.uid in (None, to_uid):  # 在线 → 实时投递(尽力而为;离线仅落库,0040 登录补收)
         _try_deliver(
             recipient, DMDelivered(msg_id=msg_id, from_nick=sender_nick, text=text, created_at=created_at)
         )  # from_nick 同用快照:与落库的 from_uid 同源,免「库里记旧身份、实时投递显新名」
@@ -92,7 +96,7 @@ async def route_dm_mark_read(
 ) -> None:
     # 标记已读(messaging.md §私信):reader=连接 nick(不信报文)、peer=msg.peer_nick、read_through=客户端回传。
     # 解析 uid → put(DMReadCursorWrite)(状态写,按 (reader,peer) 覆盖)→ peer 在线则 enqueue(DMRead) 回执。
-    # v1 不限速:游标状态写幂等(同键覆盖,刷 N 次只落 1 次)、廉价,同 FetchRoomChat 免限速判据(背压兜洪泛)。
+    # v1 不限速:游标状态写幂等(同键覆盖,刷 N 次只落 1 次)、廉价,不另限速(背压兜洪泛)。
     reader_nick = conn.nick  # 快照:rekey 会就地改写 conn.nick,await 后再读会与建表键不一致(0074·G,同 route_direct_message)
     if msg.peer_nick == reader_nick:  # 无自己↔自己会话(对称 DM 禁自发)
         conn.outbound.put_nowait(ErrorMessage.from_err(Err(ErrorCode.CANNOT_DM_SELF, "不能标记与自己的会话已读")))
@@ -110,7 +114,7 @@ async def route_dm_mark_read(
         )
         return
     reader_uid = uids.get(reader_nick)
-    if reader_uid is None:  # 鉴权说有读者、DB 无行 = 内部不一致(同 route_direct_message)
+    if reader_uid is None or (conn.uid is not None and conn.uid != reader_uid):  # 鉴权说有读者、DB 无行 = 内部不一致(同 route_direct_message)
         conn.outbound.put_nowait(
             ErrorMessage.from_err(Err(ErrorCode.INTERNAL, f"用户 {reader_nick} 无 DB 账号行"))
         )
@@ -124,13 +128,15 @@ async def route_dm_mark_read(
     # 读回来会被当成 UTC —— 凭空变成 8 小时后的未来游标,恰好绕过这里的钳位(自 review 实测,见 changes/0098)。
     # 两步都不能省:`as_utc` 只给 naive 补标签,`astimezone` 才把带别的偏移的值真正换算到 UTC。
     # 只做前者的话,一个 `+08:00` 的合法过去时刻会原样落库 → 丢标签 → 读回当 UTC → 跳到 8 小时后。
+    if conn.session is not None and (not conns.is_current(conn) or conn.session.expired(time.time())):
+        return
     now = datetime.now(timezone.utc)  # shell 盖墙钟(同 route_direct_message)
     read_through = min(as_utc(msg.read_through).astimezone(timezone.utc), now)
     persist.put(
         DMReadCursorWrite(reader_uid=reader_uid, peer_uid=peer_uid, read_through_ts=read_through)
     )  # 状态写:按 (reader,peer) 覆盖只留最新进度;回拨由唯一写者挡(见 orm_persister._upsert_dm_cursor)
     peer = conns.get(msg.peer_nick)  # 发件人(对端)在线判断
-    if peer is not None:  # 在线 → 实时回执(尽力而为,同 DMDelivered)
+    if peer is not None and peer.uid in (None, peer_uid):  # 在线 → 实时回执(尽力而为,同 DMDelivered)
         _try_deliver(peer, DMRead(reader_nick=reader_nick, read_through=read_through))  # 回执报采纳后的值,别报客户端自报的
 
 
@@ -141,8 +147,10 @@ async def deliver_dm_catch_up(
     # 到本连接 outbound。**不进 GameLoop / 不读 world**(纯 DB 读 + outbound)。每次连都跑(幂等:客户端按 msg_id 去重)。
     # best-effort:DB 读失败 → log + return(连接刚建,不回错;下次重连重试)。键用 uid、wire 转 nick(查询里已 JOIN User)。
     try:
-        uids = await load_uids_by_nicks(sessionmaker, (conn.nick,))
-        me_uid = uids.get(conn.nick)
+        me_uid = conn.uid
+        if me_uid is None:  # 仅无会话的测试连接
+            uids = await load_uids_by_nicks(sessionmaker, (conn.nick,))
+            me_uid = uids.get(conn.nick)
         if me_uid is None:
             return  # 无 DB 账号行(dev 握手已拒非种子 nick;防御性早退,无补可发)
         unread = await load_unread_dms(sessionmaker, me_uid)  # (msg_id, from_nick, text, created_at) 旧→新

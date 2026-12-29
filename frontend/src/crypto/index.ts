@@ -116,8 +116,26 @@ export function deriveWsKeys(sessionToken: Uint8Array): ChannelKeys {
   return deriveWith(sessionToken, 0x01, 0x02)
 }
 
+/** 独立握手域。双方随机数和会话句柄共同绑定本次连接，业务序号不参与。 */
+export function createWsProof(
+  token: Uint8Array, sid: string, challenge: Uint8Array, nonce = randomIv(),
+): { response: Uint8Array; ready: Uint8Array } {
+  if (token.length !== 32 || challenge.length !== 32 || nonce.length !== 16) throw new Error('invalid WS handshake')
+  const key = kdfSm3(concatBytes(token, Uint8Array.of(0x09)), 32)
+  const transcript = concatBytes(utf8ToBytes(sid), Uint8Array.of(0), challenge, nonce)
+  function tag(role: 'client' | 'server') {
+    return hmacSm3(key, concatBytes(utf8ToBytes('poker/ws/v1/' + role + '\0'), transcript))
+  }
+  return { response: concatBytes(nonce, tag('client')), ready: tag('server') }
+}
+
 export function deriveRestKeys(sessionToken: Uint8Array): ChannelKeys {
   return deriveWith(sessionToken, 0x03, 0x04)
+}
+
+export function deriveLoginKeys(kUser: Uint8Array, role: 'client' | 'server'): ChannelKeys {
+  if (kUser.length !== 16) throw new Error('invalid login key')
+  return role === 'client' ? deriveWith(kUser, 0x05, 0x06) : deriveWith(kUser, 0x07, 0x08)
 }
 
 /**

@@ -1,14 +1,8 @@
-"""P1:reduce 房间参数配置(0043;0044 放开授权)—— SetSmallBlind / SetBuyIn。
-
-授权 = **任何在房成员**(含观战者;无房主,见 lobby.md / changes/0044);仅留两道非授权门:在房(NOT_IN_ROOM)+
-非局中(HAND_IN_PROGRESS,correctness:改盲污染进行中手牌)。big_blind 派生 = 2×SB;房配不落库(storage.md)→
-只 Broadcast(RoomConfigChanged) 全房对齐、无 Persist。上下限按 gameconfig 由 shell 防护(见
-tests/shell/test_room_config_guard.py),core 兜结构(在房 / 非局中 / 正额)。SB=1、BB=2。
-"""
+"""主持人局间设置、房规广播与筹码守恒。"""
 
 import copy
 
-from app.core.commands import JoinRoom, OpenFreeEntryVote, SetBuyIn, SetSmallBlind
+from app.core.commands import JoinRoom, OpenFreeEntryVote, SetBuyIn, SetSmallBlind, TransferHost, VoteFreeEntry
 from app.core.domain import UserState
 from app.core.enums import HandStatus, UserStatus
 from app.core.errors import ErrorCode
@@ -23,7 +17,7 @@ def _room(world, name="r1"):
 
 
 def _member_world(small_blind=1, buy_in=100):
-    # A 占 0 号位、B 占 1 号位;两手之间(PENDING_START,无 hand)。无房主:A/B 皆普通在房成员。
+    # A 先进入，是初始主持人。
     return make_table(
         {0: seat("A", 100, new_here=False), 1: seat("B", 100, new_here=False)},
         small_blind=small_blind,
@@ -41,7 +35,7 @@ def _config_msg(events):
     return next(e.msg for e in events if isinstance(e.msg, RoomConfigChanged))
 
 
-# ════════ SetSmallBlind:任何在房成员可改 ════════
+# ════════ SetSmallBlind ════════
 def test_set_small_blind_by_member_updates_and_broadcasts_derived_big_blind():
     world = _add_watcher(_member_world(small_blind=1))  # 含观战者 W:验广播全房(派发含观战者)
     world, events, err = run(world, SetSmallBlind(origin="A", amount=5))
@@ -55,34 +49,35 @@ def test_set_small_blind_by_member_updates_and_broadcasts_derived_big_blind():
     assert not any(isinstance(e, Persist) for e in events)  # 房配不落库
 
 
-def test_set_small_blind_by_non_seat0_member_allowed():
-    # 无房主:非 0 号位、非庄的在座成员(B@座1)也能改(0044 放开,原 0043 此处会 NOT_ROOM_OWNER)。
+def test_set_small_blind_by_non_host_rejected():
     world = _member_world()
     world, events, err = run(world, SetSmallBlind(origin="B", amount=7))
-    assert err is None and _room(world).small_blind == 7
+    assert err.code is ErrorCode.NOT_ROOM_HOST and _room(world).small_blind == 1
 
 
-def test_set_small_blind_by_watcher_allowed():
-    # 「每个人」= 在房即可,含观战者(用户明示)。W 观战也能改。
+def test_set_small_blind_by_watcher_after_transfer():
     world = _add_watcher(_member_world())
+    world, _, err = run(world, TransferHost(origin="A", target="W"))
+    assert err is None
     world, events, err = run(world, SetSmallBlind(origin="W", amount=4))
     assert err is None and _room(world).small_blind == 4
 
 
 def test_set_small_blind_seat0_empty_member_allowed():
-    # 0 号位空也不妨碍:授权与座位号无关,任何在房成员可改(钉死「去 seat-0 依赖」)。
+    # 0 号位空也不妨碍，授权与座位号无关。
     world = make_table({1: seat("A", 100, new_here=False)})  # A 在 1 号位,0 号位空
     world, events, err = run(world, SetSmallBlind(origin="A", amount=6))
     assert err is None and _room(world).small_blind == 6
 
 
 def test_set_small_blind_by_sitting_out_non_seat0_member_allowed():
-    # 与就座状态无关 + 非 0 号位:坐出的非 0 号位成员(B@座1,SITTING_OUT)仍可配置。
-    # 必须用非 0 号位的 B(0043 会 NOT_ROOM_OWNER),否则用 A@座0 在 0043 也通过 = 测不到放开(false-green)。
+    # 暂离不等于离开房间，仍可接任主持人。
     world = make_table(
         {0: seat("A", 100, new_here=False), 1: seat("B", 100, new_here=False)},
         statuses={"B": UserStatus.SITTING_OUT},
     )
+    world, _, err = run(world, TransferHost(origin="A", target="B"))
+    assert err is None
     world, events, err = run(world, SetSmallBlind(origin="B", amount=8))
     assert err is None and _room(world).small_blind == 8
 
@@ -116,9 +111,8 @@ def test_set_small_blind_non_positive_rejected():
         assert _room(world).small_blind == before
 
 
-def test_config_allowed_during_open_vote_and_vote_untouched():
-    # 决策 2 双向钉死:免盲投票进行中**不** gate 房配(同处 PENDING_START 窗口);且房配路径**不**碰投票
-    # (不 resolve、不动 candidates/approvals/waive)——防未来误把房配接进 _maybe_resolve_entry_vote。
+def test_config_preserves_open_vote_candidates_but_resets_old_approvals():
+    # 新规则要重新准备，旧赞成票不能在第一位投票人重新准备时自动通过。
     world = make_table(
         {
             0: seat("A", 100, new_here=False),  # 合格投票人
@@ -128,17 +122,17 @@ def test_config_allowed_during_open_vote_and_vote_untouched():
     )
     world, _, err = run(world, OpenFreeEntryVote(origin="A"))
     assert err is None and _room(world).entry_vote is not None
-    before = _room(world).entry_vote
-    cand, appr = frozenset(before.candidates), set(before.approvals)
+    world, _, err = run(world, VoteFreeEntry(origin="A", approve=True))
+    assert err is None and _room(world).entry_vote.approvals == {"A"}
     for cmd in (SetSmallBlind(origin="A", amount=5), SetBuyIn(origin="A", amount=300)):
         world, events, err = run(world, cmd)
         assert err is None and any(isinstance(e.msg, RoomConfigChanged) for e in events)  # 房配未被投票 gate
         vote = _room(world).entry_vote
-        assert vote is not None and vote.candidates == cand and vote.approvals == appr  # 投票原封不动
+        assert vote is not None and vote.candidates == {"C"} and not vote.approvals
         assert vote.rejected is False and _room(world).waive_entry_for == set()  # 未 resolve、未免人
 
 
-# ════════ SetBuyIn:任何在房成员改房间默认买入 ════════
+# ════════ SetBuyIn ════════
 def test_set_buy_in_by_member_updates_and_broadcasts():
     world = _member_world(small_blind=1, buy_in=100)
     world, events, err = run(world, SetBuyIn(origin="A", amount=250))
@@ -149,15 +143,16 @@ def test_set_buy_in_by_member_updates_and_broadcasts():
     assert not any(isinstance(e, Persist) for e in events)
 
 
-def test_set_buy_in_by_watcher_allowed():
+def test_set_buy_in_by_watcher_without_host_role_is_rejected():
     world = _add_watcher(_member_world())
     world, events, err = run(world, SetBuyIn(origin="W", amount=400))
-    assert err is None and _room(world).buy_in == 400
+    assert err.code is ErrorCode.NOT_ROOM_HOST and _room(world).buy_in == 100
 
 
-def test_set_buy_in_by_non_seat0_member_allowed():
-    # 与 SetSmallBlind 对称:非 0 号位在座成员(B@座1)也能改买入(直接钉死 SetBuyIn 路径的放开)。
+def test_set_buy_in_by_non_seat0_host_allowed():
     world = _member_world()
+    world, _, err = run(world, TransferHost(origin="A", target="B"))
+    assert err is None
     world, events, err = run(world, SetBuyIn(origin="B", amount=400))
     assert err is None and _room(world).buy_in == 400
 

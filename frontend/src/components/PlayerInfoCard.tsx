@@ -9,7 +9,6 @@ interface PlayerInfoCardProps {
   player: {
     id: string
     name: string
-    avatar?: string
     points?: number
     isReady?: boolean
   }
@@ -33,7 +32,7 @@ export default function PlayerInfoCard({
   return (
     <div
       className={cn(
-        "relative bg-black/80 backdrop-blur-md border-2 rounded-lg p-2 shadow-2xl transition-all duration-300",
+        "player-plate relative bg-black/80 backdrop-blur-md border-2 rounded-lg p-2 shadow-2xl transition-all duration-300",
         isCurrentPlayer && "ring-2 ring-green-500/70 ring-offset-2 ring-offset-black/50",
         isCurrentPlayer && "border-green-500",
         !isCurrentPlayer && isButton && "border-primary/70",
@@ -82,23 +81,16 @@ export default function PlayerInfoCard({
       {/*  </div>*/}
       {/*)}*/}
 
-      <div className="flex items-center gap-2">
+      <div className="plate-details flex items-center gap-2">
         {/* Avatar */}
-        <div className="relative h-10 w-10 shrink-0 rounded-full border-2 border-primary/70 bg-gradient-to-br from-primary/80 to-accent/60 overflow-hidden">
-          {player.avatar ? (
-            <img
-              src={player.avatar}
-              alt={player.name}
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <Avatar name={player.name} size={40} className="h-full w-full" />
-          )}
+        <div className="plate-avatar relative h-10 w-10 shrink-0 rounded-full border-2 border-primary/70 bg-gradient-to-br from-primary/80 to-accent/60 overflow-hidden">
+          <Avatar name={player.name} size={40} className="h-full w-full" />
         </div>
 
         {/* Player info */}
         <div className="flex-1 min-w-0">
           <p
+            title={player.name}
             className="text-xs font-bold text-primary truncate"
             style={{
               textShadow: "0 0 8px rgba(212, 175, 55, 0.6), 0 1px 2px rgba(0, 0, 0, 0.8)",
@@ -108,7 +100,7 @@ export default function PlayerInfoCard({
             {player.name}
           </p>
           {player.points !== undefined && (
-            <div className="flex items-center gap-1 mt-0.5">
+            <div className="plate-balance flex items-center gap-1 mt-0.5">
               <div className="relative w-3 h-3">
                 <Image
                   src={chipsImg}

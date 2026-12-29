@@ -35,7 +35,7 @@ async def _points(tmp_path, uid: int) -> int:
         await eng.dispose()
 
 
-async def test_stop_drains_inflight_inbox_commands_to_db(tmp_path):
+async def test_stop_drains_inflight_inbox_commands_to_db(tmp_path, dev_accounts):
     # ② + ③:排队在 inbox 的 join/sit/buy(未 start gameloop,未处理)→ stop() 排空处理 + drain 落 DB。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
     await shell.setup()
@@ -43,7 +43,7 @@ async def test_stop_drains_inflight_inbox_commands_to_db(tmp_path):
     shell.inbox.put_nowait(
         JoinRoom(
             origin="alice", room=gameconfig.DEV_ROOM, uid=1, loaded=gameconfig.DEV_START_POINTS,
-            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS, gameconfig.ROOM_CHAT_HISTORY_SIZE),
+            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS),
         )
     )
     shell.inbox.put_nowait(SitDown(origin="alice", seat=0))
@@ -53,7 +53,7 @@ async def test_stop_drains_inflight_inbox_commands_to_db(tmp_path):
     assert await _points(tmp_path, 1) == gameconfig.DEV_START_POINTS - amount  # 买入 PointsWrite 经 drain 落 DB
 
 
-async def test_stop_flushes_already_buffered_writes_to_db(tmp_path):
+async def test_stop_flushes_already_buffered_writes_to_db(tmp_path, dev_accounts):
     # ③ 隔离:写已在缓冲(直接 put)→ stop() drain 落 DB(不依赖 inbox 排空那条路径)。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
     await shell.setup()
@@ -64,7 +64,7 @@ async def test_stop_flushes_already_buffered_writes_to_db(tmp_path):
     assert await _points(tmp_path, 1) == 123  # 状态写落 DB
 
 
-async def test_start_then_stop_completes_without_hang(tmp_path):
+async def test_start_then_stop_completes_without_hang(tmp_path, dev_accounts):
     # 起 gameloop/timer/persistwriter task → stop() 反序 cancel + drain + dispose,不挂死(drain 有界)。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
     await shell.setup()
@@ -73,14 +73,14 @@ async def test_start_then_stop_completes_without_hang(tmp_path):
     await asyncio.wait_for(shell.stop(), timeout=5.0)  # 不挂死
 
 
-async def test_stop_without_start_is_safe(tmp_path):
+async def test_stop_without_start_is_safe(tmp_path, dev_accounts):
     # 未 start(task 引用全 None)直接 stop:cancel None 无碍、空 inbox 排空 0、drain 空缓冲、dispose 正常。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
     await shell.setup()
     await shell.stop()  # 不抛
 
 
-async def test_stop_cancels_registered_senders(tmp_path):
+async def test_stop_cancels_registered_senders(tmp_path, dev_accounts):
     # ④:stop 遍历 conns.online_nicks() cancel 各连接的 sender_task(best-effort 兜底)。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
     await shell.setup()
@@ -95,7 +95,7 @@ async def test_stop_cancels_registered_senders(tmp_path):
     assert conn.sender_task.cancelled()  # 被 stop ④ cancel
 
 
-async def test_stop_drains_concurrently_with_live_gameloop_exactly_once(tmp_path):
+async def test_stop_drains_concurrently_with_live_gameloop_exactly_once(tmp_path, dev_accounts):
     # 并发交接:gameloop task 在跑(start)+ inbox 有排队命令 + stop() 竞 cancel。无论命令由 gameloop 还是
     # drain 处理,每条恰处理一次(Queue 取走即移除)——终态 DB 积分 = 一次买入,既不丢也不重(钉死 0046 交接不变量)。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
@@ -106,7 +106,7 @@ async def test_stop_drains_concurrently_with_live_gameloop_exactly_once(tmp_path
     shell.inbox.put_nowait(
         JoinRoom(
             origin="alice", room=gameconfig.DEV_ROOM, uid=1, loaded=gameconfig.DEV_START_POINTS,
-            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS, gameconfig.ROOM_CHAT_HISTORY_SIZE),
+            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS),
         )
     )
     shell.inbox.put_nowait(SitDown(origin="alice", seat=0))
@@ -118,7 +118,7 @@ async def test_stop_drains_concurrently_with_live_gameloop_exactly_once(tmp_path
 
 # ── 关闭路径的两处失守(changes/0083 / BUG-5)+ 常驻协程 watchdog(BUG-7)──
 
-async def test_cancel_and_await_propagates_cancellation_aimed_at_stop_itself(tmp_path):
+async def test_cancel_and_await_propagates_cancellation_aimed_at_stop_itself(tmp_path, dev_accounts):
     # 此前 `_cancel_and_await` 一律吞 CancelledError,连「取消是冲 stop() 自己来的」也吞:
     # 上层再怎么设关闭超时、强制中止,stop() 都赖着不走。必须区分两种取消。
     shell = DevShell(engine=make_engine(_url(tmp_path)))
@@ -147,7 +147,7 @@ async def test_cancel_and_await_propagates_cancellation_aimed_at_stop_itself(tmp
     await shell.engine.dispose()
 
 
-async def test_lifespan_stops_shell_even_when_shutdown_raises(monkeypatch):
+async def test_lifespan_stops_shell_even_when_shutdown_raises(monkeypatch, dev_accounts):
     # lifespan 的 `yield` 此前裸着:关闭路径上一旦抛异常或被取消,shell.stop() 被整体跳过
     # → drain 不执行,写缓冲里未落库的积分全丢、engine 连接池泄漏。关闭必须无条件跑到 stop()。
     class _StubShell(DevShell):
@@ -186,7 +186,7 @@ async def test_lifespan_stops_shell_even_when_shutdown_raises(monkeypatch):
     assert shell.stopped is True  # 但 stop() 必已跑过
 
 
-async def test_watchdog_reports_dead_resident_task_but_stays_silent_on_cancel(caplog):
+async def test_watchdog_reports_dead_resident_task_but_stays_silent_on_cancel(caplog, dev_accounts):
     # 常驻协程(GameLoop/Timer/PersistWriter)非取消而退出 = 「进程还在、ws 还连着,但状态机哑了」,
     # 是最难察觉的故障,必须留 CRITICAL;正常关闭走 cancel,不该落噪声。
     async def dies():
@@ -210,7 +210,7 @@ async def test_watchdog_reports_dead_resident_task_but_stays_silent_on_cancel(ca
         assert caplog.records == []  # 关闭时的 cancel 不落 CRITICAL
 
 
-async def test_start_attaches_watchdog_to_every_resident_task(monkeypatch, tmp_path):
+async def test_start_attaches_watchdog_to_every_resident_task(monkeypatch, tmp_path, dev_accounts):
     # 接线钉:watchdog 本体正确没用,得真挂上去。三条常驻协程一条都不能漏。
     monkeypatch.setattr(lifespan_mod, "_watchdog", lambda t: None)
     shell = DevShell(engine=make_engine(_url(tmp_path)))

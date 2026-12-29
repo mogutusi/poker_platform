@@ -2,6 +2,8 @@
 
 import asyncio
 
+from starlette.datastructures import Headers
+
 from app.core.commands import Command
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.dispatch import Dispatcher
@@ -20,6 +22,8 @@ class FakeWS:
         self.sent: list[str] = []  # send_text 记录(明文 dev 帧)
         self.sent_bytes: list[bytes] = []  # send_bytes 记录(加密二进制帧)
         self._inbox: "asyncio.Queue" = asyncio.Queue()
+        self.headers = Headers({"host": "localhost:8000"})
+        self.scope = {"scheme": "ws"}
         self.accepted = False
         self.closed = False
         self.close_code: int | None = None
@@ -76,7 +80,7 @@ class Shell:
         self.inbox: "asyncio.Queue[Command]" = asyncio.Queue(maxsize=inbox_maxsize)
         self.conns = ConnectionManager()
         self.persist = WriteBuffer()
-        self.world = world  # 供 Receiver 只读(FetchRoomChat 读房内聊天历史,0071)
+        self.world = world
         self.timer = Timer(self.inbox)
         self.dispatcher = Dispatcher(world, self.conns, self.persist, self.timer, self.inbox)
         self.gameloop = GameLoop(world, self.inbox, self.dispatcher)

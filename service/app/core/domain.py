@@ -1,20 +1,16 @@
-from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 from app.core.cards import Card
 from app.core.enums import HandStatus, PlayerStatus, RoomStatus, UserStatus
-
-if TYPE_CHECKING:  # 仅类型标注引用 wire DTO(core 可 import wire,见 models.md;延迟以避免运行期环:wire.server 亦引 core.enums)
-    from app.wire.server import ChatMessage
+from app.core.room_limits import validate_seat_count
 
 
-@dataclass
+@dataclass(frozen=True)
 class UserState:
     uid: int  # 不可变账号主键(= User.id);落库/记录按它,不按可变的 nickname
     nickname: str  # 可变显示名;也是 world.users 的键(只能在大厅改)
-    points: int  # 全局积分余额,内存权威
+    points: int  # 可用账户余额，资金事务提交后发布
     room: str  # 当前房间;恒有值——大厅用户只活在 ConnectionManager,不进 world.users
 
 
@@ -26,14 +22,14 @@ class Player:
     status: PlayerStatus = PlayerStatus.ACTIVE  # ACTIVE / FOLDED / ALLIN
     bet_amount: int = 0  # 本街已投入;街结束并入 contributed 并清零
     has_acted: bool = False  # 本街是否已自愿行动;街开始/被加注重开时置 False
-    hole_cards: tuple[Card, Card] | None = None  # 隐私:不进广播/日志/落库
+    hole_cards: tuple[Card, Card] | None = None  # 缺省保密，手尾记入个人明细，按亮牌规则公开
 
 
 @dataclass
 class Hand:
     status: HandStatus  # 当前街(PRE_FLOP..ENDING)
     players: list[Player]  # 行动顺序:[0]=小盲、[1]=大盲(两人局 [0]=庄=小盲)
-    seq: int  # = 开局时 room.hand_seq;房间内单调;dedupe_key = f"{room}:{seq}"
+    seq: int  # 等于开局时 room.hand_seq，与开局时间、房名共同确定一手牌
     start_time: datetime  # shell 盖入的墙钟;core 只存不读(不据墙钟分支)
     acting_position: int | None = None  # players[acting_position] = 当前行动者
     last_bet: int = 0  # 本街需跟到的额度
@@ -48,6 +44,11 @@ class Hand:
     showed: set[str] = field(default_factory=set)  # 摊牌时亮了底牌的人;手牌历史里别人能看到的只有这些人的牌
     # 动作流水(0111,只为统计):(街, 昵称, fold/check/call/bet/raise, 本街目标额)。全是桌上公开的信息。
     log: list[tuple[str, str, str, int]] = field(default_factory=list)
+    # 复核资料只进手尾记录，不向其他玩家投影。时间由 shell 传入，规则在开局时冻结。
+    rules: dict[str, int | bool] = field(default_factory=dict)
+    decisions: list[dict[str, int | str]] = field(default_factory=list)
+    emotes: dict[int, int] = field(default_factory=dict)  # 仅参与本手的 UID，记录已接受的表情广播次数
+    emote_counts: dict[int, dict[str, int]] = field(default_factory=dict)  # UID → 表情 ID → 本手次数
     # 发两次(0115):全下后、公共牌没发完时向仍在局的人征求同意。None = 没在问;否则 = 要表态的人。
     rit_pending: set[str] | None = None
     rit_yes: set[str] = field(default_factory=set)  # 已同意的人;等于 rit_pending 即发两次
@@ -87,6 +88,7 @@ class Seat:
     in_game_points: int = 0  # 手牌进行中锁进 Hand 的本金(快照,用于结算/记录)
     new_here: bool = True  # 上一手未参与;入局需付盲即玩 / 等大盲
     wait_for_big_blind: bool = False  # 选「等大盲免费入局」而非「付盲即玩」(wire 标志)
+    offline_sitting_out: bool = False  # 保留断线前已坐出或本手后坐出的选择
 
 
 @dataclass
@@ -96,15 +98,24 @@ class EntryVote:
     rejected: bool = False  # 任一 reject 即失败
 
 
+@dataclass(frozen=True)
+class BustWindow:
+    token: int
+    adding: bool = False  # 已选择补码，不能通过重发或重连再次延长时限
+
+
 @dataclass
 class Room:
-    seats: list[Seat | None]  # 定长 = MAX_SEATS;None = 空座
+    seats: list[Seat | None]  # 按建房配置定长，None 为空座
     small_blind: int  # 小盲额;大盲 = 2 * small_blind
     buy_in: int  # 本房默认买入额
     # 买入限制(0128):空座买入额须在 [min, max];已有筹码再补,补完不能超过 max。shell 建房时从 gameconfig 盖
     buy_in_min: int = 1
     buy_in_max: int = 1_000_000_000
     users_in_room: dict[str, UserStatus] = field(default_factory=dict)  # 在房 nick → 状态机
+    host: str | None = None  # 非空房恰好一位主持人。房内不能改昵称，离房即交接。
+    config_version: int = 0  # Ready 只对玩家看到的那一版房规生效
+    require_manual_start: bool = False  # 改规则后需重新准备并开局一次，才能恢复自动下一手
     hand: Hand | None = None  # 当前手牌;两手之间为 None
     status: RoomStatus = RoomStatus.PENDING_START  # PENDING_START / HAND_STARTED
     button_position: int = 0  # 庄家座位号
@@ -114,19 +125,20 @@ class Room:
     leaving: set[str] = field(default_factory=set)  # 局中 LeaveRoom/Cleanup 已标记、待手尾结算后驱逐
     sitting_out_next: set[str] = field(default_factory=set)  # 局中请求 SITTING_OUT、延到手尾生效(留房、下手不发)
     seven_deuce: bool = False  # 7-2 奖励(0115):拿 7-2 赢下底池,其余每位发到牌的人付 2 个大盲
-    pending_topups: dict[str, int] = field(default_factory=dict)  # 管理员加的筹码,人在手里时先记着,手尾并进座位(0115)
     # 两手之间的倒计时(0117):None = 没在倒计时;否则 token + 已点「下一手」的人。0 秒 = 关掉(测试 / 旧行为)
     next_hand: "NextHand | None" = None
     next_hand_token: int = 0
     next_hand_delay: int = 0  # 每手结束后等几秒开下一手(0 = 关);房间设置「自动开下一手」开关改它
-    # 输光了的人(0125):昵称 → 决定计时的 token(过期的到点不认)。补上筹码 / 起身 / 离开就删掉
-    busted: dict[str, int] = field(default_factory=dict)
+    # 输光了的人。补上筹码 / 起身 / 离开就删掉。
+    busted: dict[str, BustWindow] = field(default_factory=dict)
     bust_token: int = 0
     next_hand_default: int = 0  # 建房时 shell 从 gameconfig 盖的秒数(线上 15):开关打开时用它
     last_hand: "LastHand | None" = None  # 上一手的底牌(0116):两手之间玩家可以选择亮牌;新一手开始清掉
     action_timeout: int = 45  # 行动倒计时秒数(建房时 shell 从 gameconfig 盖;客户端画时钟用)
     rit_timeout: int = 12  # 发两次表态窗口秒数(同上)
-    chat_history: "deque[ChatMessage]" = field(default_factory=deque)  # 房聊环形历史(纯展示,规则不读;随房生灭,0071)。生产房经 _join_room 建,maxlen=RoomCreate.chat_history_size;直接构造默认无界(测试用)
+
+    def __post_init__(self) -> None:
+        validate_seat_count(len(self.seats))
 
 
 @dataclass
@@ -135,10 +147,56 @@ class World:
     users: dict[str, UserState] = field(default_factory=dict)  # nick → UserState(仅在房用户)
 
 
+class UserChanges:
+    """每条命令的用户读写视图。共享不可变的原值，只有写入的用户才创建新值。"""
+
+    def __init__(self, users: dict[str, UserState]) -> None:
+        self._base = users
+        self._changes: dict[str, UserState | None] = {}  # None 表示删除
+
+    def get(self, nick: str) -> UserState | None:
+        if nick in self._changes:
+            return self._changes[nick]
+        return self._base.get(nick)
+
+    def __contains__(self, nick: str) -> bool:
+        return self.get(nick) is not None
+
+    def read(self, nick: str) -> UserState:
+        user = self.get(nick)
+        if user is None:
+            raise KeyError(nick)
+        return user
+
+    def write(self, nick: str, *, points: int) -> UserState:
+        # 在房期间 uid、昵称和房名不变，只有积分可变。
+        user = replace(self.read(nick), points=points)
+        self._changes[nick] = user
+        return user
+
+    def add(self, user: UserState) -> None:
+        if user.nickname in self:
+            raise ValueError("user already present")
+        self._changes[user.nickname] = user
+
+    def remove(self, nick: str) -> None:
+        if nick not in self:
+            raise KeyError(nick)
+        self._changes[nick] = None
+
+    def apply_to(self, users: dict[str, UserState]) -> None:
+        for nick, user in self._changes.items():
+            if user is None:
+                users.pop(nick, None)
+            else:
+                users[nick] = user
+
+
 @dataclass
 class Work:
-    # reduce 的工作副本:目标房 + users 表的深拷贝。reduce 原地改它,成功 commit、失败丢弃。
+    # reduce 的工作副本:目标房深拷贝 + 按用户暂存的变更。成功 commit、失败丢弃。
     # 类型属 core(reduce 的操作面);构造/落定由 shell/world 的 checkout/commit 负责(见 storage.md)。
     room_name: str | None  # 目标房键(None = 纯大厅命令,无房)
     room: Room | None  # 目标房深拷贝;None = world 中无此房(reduce 可新建)
-    users: dict[str, UserState]  # 整份 users 表的深拷贝
+    users: UserChanges
+    processed_at: datetime | None = None  # 本条命令开始处理时的服务器墙钟

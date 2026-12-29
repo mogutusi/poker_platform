@@ -3,16 +3,16 @@
 等大盲者(READY + new_here + wait_for_big_blind)当且仅当本手会成为**大盲**(order[1])才免费入局,
 posting 结构大盲即入局费(不额外 post)。庄位永在 core_dealt(非等大盲发牌集)上定 → waiter 永不持庄/小盲。
 防躲盲:_start_hand 末尾把本手**未被发牌的在座者**置 new_here=True(「上一手没参与即算新人」),
-故换座/退房再进/坐出再回/没 ready 干等/断线跨手都要重新付盲或等大盲。设计见 changes/0023。
+故换座/退房再进/坐出再回/断线跨手都要重新付盲或等大盲。设计见 changes/0023。
 
 SB=1、BB=2。make_table 的 button 是**上一手庄**(_start_hand 会 advance)。
 """
 
-from app.core.commands import PlayerAction, SetUserStatus, SitDown, StartHand
+from app.core.commands import SetUserStatus, SitDown, StartHand
 from app.core.domain import UserState
 from app.core.enums import PlayerActionType, PlayerStatus, UserStatus
 from app.core.errors import ErrorCode
-from tests.builders import DECK, T0, make_table, run, seat
+from tests.builders import act, DECK, T0, make_table, run, seat
 
 SB = 1
 BB = 2
@@ -42,7 +42,7 @@ def _fold_current(world, name="r1"):
     # 驱动当前行动者 FOLD(heads-up 下小盲弃即可收手)
     h = world.rooms[name].hand
     actor = h.players[h.acting_position]
-    return run(world, PlayerAction(origin=actor.nickname, action=PlayerActionType.FOLD))
+    return act(world, origin=actor.nickname, action=PlayerActionType.FOLD)
 
 
 # ── ①.7 等大盲入局:BB 推进到 waiter 座位那手免费入局,下结构大盲即入局费(不双重 post)──
@@ -205,17 +205,17 @@ def test_empty_core_with_ready_waiters_not_enough():
     assert _room(world).hand is None  # 工作副本丢弃,world 不动
 
 
-# ── PART B:本手未被发牌的在座者(坐出 / 没 ready 干等)统一被重标 new_here=True(防躲盲)──
+# ── PART B:本手未被发牌的在座者(坐出 / 断线)统一被重标 new_here=True(防躲盲)──
 def test_remark_not_dealt_seated_become_new_here():
     world = make_table(
         {
             0: seat("A", 100, new_here=False),  # 发牌
             1: seat("B", 100, new_here=False),  # 发牌
             2: seat("C", 100, new_here=False),  # established 坐出 → 未发牌
-            3: seat("D", 100, new_here=False),  # established 仅 SITTING_IN(没 ready 干等)→ 未发牌
+            3: seat("D", 100, new_here=False),  # established 离线 → 未发牌
         },
         button=0,
-        statuses={"C": UserStatus.SITTING_OUT, "D": UserStatus.SITTING_IN},
+        statuses={"C": UserStatus.SITTING_OUT, "D": UserStatus.OFFLINE},
     )
     world, events, err = _start(world, "A", 0)
     assert err is None
@@ -223,7 +223,7 @@ def test_remark_not_dealt_seated_become_new_here():
     assert _seat_indices_in_hand(h) == {0, 1}  # 仅 A、B 发牌
     assert _room(world).seats[0].new_here is False and _room(world).seats[1].new_here is False  # 参与者仍 established
     assert _room(world).seats[2].new_here is True  # 坐出者:上一手没参与 → 重标新人(回来要付盲)
-    assert _room(world).seats[3].new_here is True  # 干等者:同样重标(堵「没 ready 躲盲」)
+    assert _room(world).seats[3].new_here is True  # 离线者同样重标
 
 
 # ── PART B 键于发牌集:本手被发牌、手尾才请求坐出者,本手算参与 → 仍 new_here=False ──

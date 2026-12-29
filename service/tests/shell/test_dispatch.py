@@ -10,7 +10,7 @@ from app.core.enums import UserStatus
 from app.core.domain import UserState
 from app.core.records import PointsWrite
 from app.shell import timer as timer_mod
-from app.wire.server import ChatMessage, HoleCards, UserStatusChanged
+from app.wire.server import HoleCards, UserStatusChanged
 from app.core.cards import Card, CardRank, CardSuit
 from tests.builders import make_world, room_with
 from tests.shell._fakes import Shell, drain, make_conn
@@ -114,9 +114,8 @@ def test_slow_client_dropped_and_disconnect_enqueued():
     assert any(isinstance(c, Disconnect) and c.nick == "alice" for c in fired)
 
 
-def test_drop_connection_inbox_full_logs_critical_not_crash(caplog):
-    # 丢慢客户端时 inbox 已满:_drop_connection 的 inbox.put_nowait 抛 QueueFull,**绝不**冒出去崩 GameLoop
-    # (本调用同步执行于 GameLoop 内)。应吞掉 + 落 CRITICAL(architecture.md「inbox 满」),连接仍被 unregister。
+def test_drop_connection_when_inbox_full_retries_disconnect(caplog):
+    # 踢掉慢客户端时 inbox 已满，断连应保留并重试。
     import logging
 
     world = _world()
@@ -131,6 +130,11 @@ def test_drop_connection_inbox_full_logs_critical_not_crash(caplog):
         sh.dispatcher.dispatch(Broadcast(room="r1", msg=_msg()))  # outbound 满 → drop;inbox 满 → 不崩,落 CRITICAL
     assert sh.conns.get("alice") is None  # 仍 unregister 停路由
     assert any(r.levelno == logging.CRITICAL and "inbox full" in r.message for r in caplog.records)
+    assert sh.inbox_drain() == [Disconnect(origin=None, nick="filler")]
+    sh.timer.tick()
+    assert sh.inbox_drain() == [Disconnect(origin=None, nick="alice")]
+    sh.timer.tick()
+    assert sh.inbox.empty()
 
 
 async def test_dropped_slow_client_has_its_coroutines_cancelled():
@@ -155,3 +159,35 @@ async def test_dropped_slow_client_has_its_coroutines_cancelled():
     for task in (alice.sender_task, alice.receiver_task):
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+def test_grant_push_follows_login_identity_after_nickname_changes(monkeypatch):
+    from app import gameconfig
+    from app.auth.session import SessionStore
+    from app.core.commands import GrantChips
+
+    monkeypatch.setattr(gameconfig.config, "CHIP_ADMIN_NAME", "示例管理员")
+    sh = Shell(make_world(rooms={}, users={}))
+    conns = sh.connect("示例管理员", "changed", "target", "old")
+    store = SessionStore(3600)
+    for uid, (nick, account) in enumerate([("示例管理员", "guest"), ("changed", "示例管理员"), ("target", "alice"), ("old", "bob")], 1):
+        _, conns[nick].session = store.create(account, nick, 1.0, uid=uid)
+    sh.dispatcher.notify_granted(GrantChips(
+        origin=None, target="old", target_uid=3, amount=10,
+        admin="changed", admin_uid=2, request_id=200,
+    ))
+    assert drain(conns["示例管理员"]) == [] and drain(conns["old"]) == []
+    [confirmation] = drain(conns["target"])
+    assert confirmation.nickname == "target" and confirmation.outcome == "approved"
+    assert drain(conns["changed"]) == [confirmation]
+
+
+def test_private_dispatch_does_not_send_cards_to_another_account_with_same_nickname():
+    from app.auth.session import SessionStore
+
+    sh = Shell(_world())
+    conn = sh.connect("alice")["alice"]
+    _, conn.session = SessionStore(3600).create("other", "alice", 1.0, uid=99)
+    cards = HoleCards(cards=(Card(CardRank.ACE, CardSuit.SPADES), Card(CardRank.KING, CardSuit.HEARTS)))
+    sh.dispatcher.dispatch(Personal(nick="alice", msg=cards))
+    assert not drain(conn)

@@ -259,7 +259,7 @@
   caret-color: #fff;
 }
 
-/* ── Table page chrome (top bar, action dock, table chat, hand result) ──
+/* ── Table page chrome (top bar, action dock, hand result) ──
    Named colours for those pieces, all mapped onto the casino palette above so they read as part
    of the same room: brown panels, gold accents, plus the three action colours. */
 @theme inline {

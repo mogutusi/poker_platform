@@ -1,4 +1,9 @@
+"use client"
+
+import { useState } from "react"
 import { type Meme } from "@/utils/memes"
+import { isEmote } from "@/transport/media"
+import { useMediaImage } from "@/store/useMedia"
 import { cn } from "@/lib/utils"
 
 /**
@@ -6,12 +11,16 @@ import { cn } from "@/lib/utils"
  * 方图(不是透明底贴纸)画成圆角卡片,带一圈细边和阴影,放在牌桌上也看得清边界。
  */
 export default function MemeImage({ meme, size, className }: { meme: Meme; size: number; className?: string }) {
-  if (meme.src) {
+  const shared = useMediaImage(isEmote(meme.id) ? meme.id : null)
+  const [failed, setFailed] = useState<string>()
+  const src = meme.src ?? shared
+  if (src && failed !== meme.id) {
     return (
       <span className={cn("flex items-center justify-center", className)} style={{ width: size, height: size }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={meme.src}
+          src={src}
+          onError={() => setFailed(meme.id)}
           alt={meme.label}
           draggable={false}
           loading="lazy"
@@ -23,7 +32,7 @@ export default function MemeImage({ meme, size, className }: { meme: Meme; size:
   }
   return (
     <span role="img" aria-label={meme.label} className={cn("leading-none select-none", className)} style={{ fontSize: size * 0.85 }}>
-      {meme.emoji}
+      {meme.emoji ?? "💬"}
     </span>
   )
 }

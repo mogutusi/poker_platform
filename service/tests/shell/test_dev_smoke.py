@@ -1,6 +1,7 @@
 """端到端冒烟:命令穿过 GameLoop → reduce → commit → dispatch → 各连接 outbound。
 验「整条管线接通 + 广播/私发分流」,不重测牌局规则(core 已覆盖)。"""
 
+from app.core.turn import turn_id
 from app.core.commands import PlayerAction, StartHand
 from app.core.enums import PlayerActionType, RoomStatus
 from app.wire.server import (
@@ -23,13 +24,13 @@ def _heads_up_ready_table():
     )
 
 
-def test_full_pipeline_start_hand_and_action():
+async def test_full_pipeline_start_hand_and_action():
     world = _heads_up_ready_table()
     sh = Shell(world)
     conns = sh.connect("alice", "bob")
 
     # 开局:固定牌堆注入(确定性);经 GameLoop 全程串起。
-    sh.gameloop.handle(StartHand(origin="alice", seat=0, started_at=T0, deck=list(DECK)))
+    await sh.gameloop.handle(StartHand(origin="alice", seat=0, started_at=T0, deck=list(DECK)))
     assert world.rooms["r1"].status is RoomStatus.HAND_STARTED
     hand = world.rooms["r1"].hand
     assert hand is not None
@@ -52,7 +53,7 @@ def test_full_pipeline_start_hand_and_action():
 
     # 当前行动者弃牌 → 只剩一人 → 手结束。验 PlayerActed + HandEnded 广播 + Persist 落缓冲。
     actor = hand.players[hand.acting_position].nickname
-    sh.gameloop.handle(PlayerAction(origin=actor, action=PlayerActionType.FOLD))
+    await sh.gameloop.handle(PlayerAction(origin=actor, turn_id=turn_id("r1", hand), action=PlayerActionType.FOLD))
     after = drain(conns["alice"]) + drain(conns["bob"])
     assert any(isinstance(m, PlayerActed) for m in after)
     assert any(isinstance(m, HandEnded) for m in after)
@@ -60,11 +61,11 @@ def test_full_pipeline_start_hand_and_action():
     assert world.rooms["r1"].status is RoomStatus.PENDING_START  # 手结束,回到待开局
 
 
-def test_unknown_room_command_errors_to_origin():
+async def test_unknown_room_command_errors_to_origin():
     # 不在任何房的发起人:checkout 解析无房 → reduce 回 Err;经 GameLoop 回发本人。
     world = _heads_up_ready_table()
     sh = Shell(world)
     conns = sh.connect("carol")  # carol 不在 world.users(未在房)
-    sh.gameloop.handle(StartHand(origin="carol", seat=0, started_at=T0, deck=list(DECK)))
+    await sh.gameloop.handle(StartHand(origin="carol", seat=0, started_at=T0, deck=list(DECK)))
     msgs = drain(conns["carol"])
     assert len(msgs) == 1 and type(msgs[0]).__name__ == "ErrorMessage"

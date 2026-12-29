@@ -1,10 +1,15 @@
 // 房间状态归并的单测。重点是那些「一旦搞错就会和服务器分叉」的规则:
 // 快照整份替换、街道推进要清本街投入、别人的底牌只在摊牌出现。
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { playerAction, buyIn, setReady, transferHost, connectLobby, sendEmote, sitDown } from './actions'
+import { connect, send } from '@/transport/ws'
+
+vi.mock('@/transport/ws', () => ({ send: vi.fn(), connect: vi.fn() }))
 import type { StateSnapshot } from '@/types/wire.gen'
 import {
   actingPlayer,
+  canStartHand,
   applyServerMessage,
   clearResult,
   getRoomState,
@@ -12,6 +17,7 @@ import {
   myPlayer,
   mySeat,
   resetRoom,
+  retainedSeat,
   setConnection,
   setMe,
 } from './room'
@@ -19,7 +25,7 @@ import { decideJoinMessage } from './joinFlow'
 
 function snapshot(over: Partial<StateSnapshot> = {}): StateSnapshot {
   return {
-    type: 'state_snapshot',
+    type: 'state_snapshot', turn_id: 'turn-1', host: 'alice',
     room: 'dev',
     max_seats: 9,
     button_position: 0,
@@ -54,11 +60,174 @@ function snapshot(over: Partial<StateSnapshot> = {}): StateSnapshot {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   resetRoom()
   setMe('alice')
 })
 
+it('入座只允许房间内的整数座位，最大座位号为 9', () => {
+  applyServerMessage(snapshot())
+  for (const index of [-1, 0.5, 9, NaN]) sitDown(index, false)
+  expect(send).not.toHaveBeenCalled()
+  sitDown(8, false)
+  expect(send).toHaveBeenCalledWith({ type: 'sit_down', seat: 8, wait_for_big_blind: false })
+  applyServerMessage(snapshot({ max_seats: 6 }))
+  sitDown(6, false)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('房间表情只发 ID，收到服务端广播后才在对应座位展示', () => {
+  applyServerMessage(snapshot())
+  sendEmote('poker-face')
+  expect(send).toHaveBeenCalledWith({ type: 'send_emote', emote: 'poker-face' })
+  expect(getRoomState().emotes).toEqual({})
+  applyServerMessage({ type: 'emote_shown', nickname: 'alice', emote: 'poker-face' })
+  expect(getRoomState().emotes.alice.id).toBe('poker-face')
+  const old = getRoomState()
+  for (const type of ['chat_message', 'room_chat_history']) {
+    applyServerMessage({ type, text: 'legacy', messages: [] } as unknown as Parameters<typeof applyServerMessage>[0])
+  }
+  expect(getRoomState()).toBe(old)
+  expect(getRoomState()).not.toHaveProperty('chat')
+})
+
+describe('牌桌主持与准备', () => {
+  it('移交等待服务器确认，重连后以快照为准', () => {
+    applyServerMessage(snapshot())
+    transferHost('carol')
+    expect(send).toHaveBeenCalledWith({ type: 'transfer_host', target: 'carol' })
+    expect(getRoomState().host).toBe('alice')
+    applyServerMessage({ type: 'host_changed', host: 'carol' })
+    expect(getRoomState().host).toBe('carol')
+    applyServerMessage(snapshot({ host: 'bob', config_version: 2, require_manual_start: true }))
+    expect(getRoomState()).toMatchObject({ host: 'bob', configVersion: 2, requireManualStart: true })
+  })
+
+  it('全员指在线且有筹码的参局玩家，改规则后旧准备和倒计时失效', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({
+      hand_status: null, room_status: 'pending_start', turn_id: null, acting_position: null,
+      seats: [
+        { seat_position: 0, nickname: 'alice', status: 'ready_to_play', points: 500, new_here: false },
+        { seat_position: 1, nickname: 'bob', status: 'sitting_in', points: 500, new_here: false },
+        { seat_position: 2, nickname: 'c', status: 'offline', points: 500, new_here: false },
+        { seat_position: 3, nickname: 'd', status: 'sitting_out', points: 500, new_here: false },
+        { seat_position: 4, nickname: 'e', status: 'sitting_in', points: 0, new_here: true },
+      ],
+    }))
+    expect(canStartHand(getRoomState())).toBe(false)
+    applyServerMessage({ type: 'user_status_changed', nickname: 'bob', status: 'ready_to_play', seat_position: 1, new_here: false })
+    expect(canStartHand(getRoomState())).toBe(true)
+    applyServerMessage({ type: 'next_hand_countdown', active: true, remaining_ms: 1000, votes: [], eligible: ['alice', 'bob'] })
+    expect(canStartHand(getRoomState())).toBe(false)
+    applyServerMessage({ type: 'room_config_changed', config_version: 1, small_blind: 20, big_blind: 40, buy_in: 1000 })
+    expect(getRoomState()).toMatchObject({ configVersion: 1, requireManualStart: true, nextHand: null })
+    expect(getRoomState().seats.map(s => s.status)).toEqual(['sitting_in', 'sitting_in', 'offline', 'sitting_out', 'sitting_in'])
+    setReady(true, 0, getRoomState().configVersion)
+    expect(send).toHaveBeenCalledWith({ type: 'set_user_status', seat: 0, status: 'ready_to_play', config_version: 1 })
+  })
+})
+
+describe('回合与确认', () => {
+  it('双击只发一次，换街要等公共牌到达，旧回调不能作用在下一回合', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({ acting_position: 0 }))
+    playerAction('turn-1', 'check')
+    playerAction('turn-1', 'check')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ type: 'player_action', turn_id: 'turn-1', action: 'check' })
+    expect(getRoomState().actionPending).toBe(true)
+    applyServerMessage({ type: 'error', code: 'ILLEGAL_ACTION', rejected_turn_id: 'stale' })
+    expect(getRoomState().actionPending).toBe(true)
+    applyServerMessage({
+      type: 'player_acted', hand_status: 'flop', turn_id: 'turn-2', nickname: 'alice', seat_position: 3,
+      action: 'check', points: 490, bet_amount: 20, last_bet: 0, min_raise_to: 20, status: 'active',
+      pot: 40, acting_position: 0,
+    })
+    expect(getRoomState().actionPending).toBe(true)
+    playerAction('turn-2', 'check')
+    expect(send).toHaveBeenCalledTimes(1)
+    applyServerMessage({
+      type: 'hand_status_changed', status: 'flop', players: getRoomState().players, board: [],
+      last_bet: 0, min_raise_to: 20,
+    })
+    expect(getRoomState().actionPending).toBe(false)
+    playerAction('turn-1', 'check')
+    expect(send).toHaveBeenCalledTimes(1)
+    playerAction('turn-2', 'bet', 100)
+    expect(send).toHaveBeenCalledTimes(2)
+    applyServerMessage({ type: 'error', code: 'ILLEGAL_ACTION', rejected_turn_id: 'turn-2' })
+    expect(getRoomState().actionPending).toBe(false)
+    setConnection('reconnecting')
+    setConnection('open')
+    playerAction('turn-2', 'check')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('重复买入只发一次，其他玩家的回执不能解锁', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({
+      seats: [{ nickname: 'alice', seat_position: 3, points: 0, status: 'sitting_in', new_here: true }],
+    }))
+    buyIn(3, 1000)
+    buyIn(3, 1000)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ type: 'buy_in', seat: 3, amount: 1000, expected_points: 0 })
+    applyServerMessage({ type: 'player_bought_in', nickname: 'bob', seat_position: 5, amount: 10, seat_points: 10 })
+    expect(getRoomState().buyInPending).toBe(true)
+    applyServerMessage({ type: 'error', code: 'INSUFFICIENT_POINTS', rejected_buy_in: true })
+    expect(getRoomState().buyInPending).toBe(false)
+    buyIn(3, 500)
+    expect(send).toHaveBeenCalledTimes(2)
+    applyServerMessage({ type: 'player_bought_in', nickname: 'alice', seat_position: 3, amount: 500, seat_points: 500 })
+    expect(getRoomState().buyInPending).toBe(false)
+  })
+
+  it('重连按剩余时间恢复四个时钟，0 也必须保留', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+    try {
+      applyServerMessage(snapshot({ remaining_ms: 3000, action_timeout: 45 }))
+      expect(getRoomState().turnStartedAt).toBe(58_000)
+      applyServerMessage(snapshot({
+        turn_id: null, acting_position: null, remaining_ms: 0,
+        rit: { agreed: [], players: ['alice', 'bob'], timeout_s: 12 },
+      }))
+      expect(getRoomState().rit?.startedAt).toBe(88_000)
+      expect(getRoomState().turnStartedAt).toBeNull()
+      applyServerMessage(snapshot({
+        hand_status: null, acting_position: null, turn_id: null, bust_remaining_ms: 5000, bust_adding: true,
+        next_hand: { type: 'next_hand_countdown', active: true, remaining_ms: 1500, votes: [], eligible: ['bob'] },
+      }))
+      expect(getRoomState().nextHand?.deadline).toBe(101_500)
+      expect(getRoomState().bustPrompt).toEqual({ deadline: 105_000, adding: true })
+      applyServerMessage(snapshot())
+      expect(getRoomState().nextHand).toBeNull()
+      expect(getRoomState().bustPrompt).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
+
 describe('StateSnapshot', () => {
+  it('大厅先收到留座快照，等待本人身份后提示，暂离回桌不自动发准备命令', () => {
+    resetRoom()
+    connectLobby(vi.fn())
+    const { onMessage } = vi.mocked(connect).mock.calls[0][0]
+    onMessage(snapshot({ room: 'original' }))
+    expect(retainedSeat(getRoomState())).toBeNull()
+    setMe('alice')
+    expect(retainedSeat(getRoomState())).toEqual({ room: 'original', number: 4, activeHand: true, sittingOut: false })
+    onMessage(snapshot({
+      room: 'original', hand_status: null, your_hole_cards: null,
+      seats: [{ seat_position: 3, nickname: 'alice', status: 'sitting_out', points: 300, new_here: false }],
+    }))
+    expect(retainedSeat(getRoomState())).toEqual({ room: 'original', number: 4, activeHand: false, sittingOut: true })
+    onMessage(snapshot({ seats: [], watchers: ['alice'], your_hole_cards: null }))
+    expect(retainedSeat(getRoomState())).toBeNull()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('整份替换,不与旧状态合并', () => {
     applyServerMessage(snapshot())
     applyServerMessage(snapshot({ seats: [], players: [], watchers: [], pot: 0, your_hole_cards: null }))
@@ -140,7 +309,7 @@ describe('加注下限与免盲投票投影(0088)', () => {
     // 60 不等于 lastBet + bigBlind(40),也不等于 callAmount*2 —— 正是前端旧式子会算错的那种局面
     expect(getRoomState().minRaiseTo).toBe(60)
     applyServerMessage({
-      type: 'player_acted',
+      type: 'player_acted', hand_status: 'pre_flop', turn_id: 'turn-2',
       seat_position: 5,
       nickname: 'bob',
       action: 'bet',
@@ -197,7 +366,7 @@ describe('PlayerActed', () => {
   it('只更新该座位,其余座位不动', () => {
     applyServerMessage(snapshot())
     applyServerMessage({
-      type: 'player_acted',
+      type: 'player_acted', hand_status: 'pre_flop', turn_id: 'turn-2',
       seat_position: 5,
       nickname: 'bob',
       action: 'bet',
@@ -270,7 +439,7 @@ describe('隐私', () => {
     expect(getRoomState().reveals).toHaveLength(1) // 结算展示期:牌还留着
 
     applyServerMessage({
-      type: 'hand_started',
+      type: 'hand_started', turn_id: 'turn-1',
       hand_seq: 4,
       button_position: 0,
       small_blind: 10,
@@ -474,7 +643,7 @@ describe('结算面板的生命周期', () => {
     expect(getRoomState().lastResult).not.toBeNull()
 
     applyServerMessage({
-      type: 'hand_started',
+      type: 'hand_started', turn_id: 'turn-1',
       hand_seq: 2,
       button_position: 0,
       small_blind: 10,
@@ -491,7 +660,7 @@ describe('结算面板的生命周期', () => {
   it('开局底池照服务器给的算:盲注已经在池子里,不是 0', () => {
     applyServerMessage(snapshot())
     applyServerMessage({
-      type: 'hand_started',
+      type: 'hand_started', turn_id: 'turn-1',
       hand_seq: 3,
       button_position: 0,
       small_blind: 10,
@@ -526,7 +695,7 @@ describe('lastActions(座位旁的动作气泡)', () => {
   it('按动作前的 last_bet 区分 跟注 / 加注,换街清空', () => {
     resetRoom()
     applyServerMessage({
-      type: 'hand_started', hand_seq: 1, button_position: 0, small_blind: 1, big_blind: 2,
+      type: 'hand_started', turn_id: 'turn-1', hand_seq: 1, button_position: 0, small_blind: 1, big_blind: 2,
       players: [
         { seat_position: 0, nickname: 'a', points: 99, bet_amount: 1, status: 'active' },
         { seat_position: 1, nickname: 'b', points: 98, bet_amount: 2, status: 'active' },
@@ -534,17 +703,17 @@ describe('lastActions(座位旁的动作气泡)', () => {
       acting_position: 0, pot: 3, last_bet: 2, min_raise_to: 4,
     })
     applyServerMessage({
-      type: 'player_acted', seat_position: 0, nickname: 'a', action: 'bet', bet_amount: 2, points: 98,
+      type: 'player_acted', hand_status: 'pre_flop', turn_id: 'turn-2', seat_position: 0, nickname: 'a', action: 'bet', bet_amount: 2, points: 98,
       status: 'active', last_bet: 2, min_raise_to: 4, pot: 4, acting_position: 1,
     })
     expect(getRoomState().lastActions.a).toEqual({ kind: 'call', amount: 2, level: 1 })
     applyServerMessage({
-      type: 'player_acted', seat_position: 1, nickname: 'b', action: 'bet', bet_amount: 8, points: 92,
+      type: 'player_acted', hand_status: 'pre_flop', turn_id: 'turn-2', seat_position: 1, nickname: 'b', action: 'bet', bet_amount: 8, points: 92,
       status: 'active', last_bet: 8, min_raise_to: 14, pot: 10, acting_position: 0,
     })
     expect(getRoomState().lastActions.b).toEqual({ kind: 'raise', amount: 8, level: 2 })
     applyServerMessage({
-      type: 'player_acted', seat_position: 0, nickname: 'a', action: 'bet', bet_amount: 24, points: 76,
+      type: 'player_acted', hand_status: 'pre_flop', turn_id: 'turn-2', seat_position: 0, nickname: 'a', action: 'bet', bet_amount: 24, points: 76,
       status: 'active', last_bet: 24, min_raise_to: 40, pot: 32, acting_position: 1,
     })
     expect(getRoomState().lastActions.a).toEqual({ kind: 'raise', amount: 24, level: 3 })

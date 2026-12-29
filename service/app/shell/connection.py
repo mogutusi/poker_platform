@@ -33,10 +33,18 @@ class Connection:
     session: Session | None = None  # 所属会话引用(exp 兜底强制到活连接:收/发帧前比对 expires_at,0070);同 channel,生产恒非 None
     sender_task: asyncio.Task | None = None  # 本连接 Sender 协程句柄;起 Sender 前为 None,退出/顶替时 cancel
     receiver_task: asyncio.Task | None = None  # 本连接 Receiver(= ws endpoint)协程句柄;run_receiver 进门自填,慢客户端被丢弃时 cancel(见 dispatch._drop_connection,0083)
-    chat_bucket: TokenBucket | None = None  # 房聊发件人维度令牌桶(每连接,见 messaging.md / ratelimit);create 时建满桶
     emote_bucket: TokenBucket | None = None  # 表情令牌桶(0126)
-    dm_bucket: TokenBucket | None = None  # 私信发件人维度令牌桶(每连接,见 messaging.md §私信);与房聊各一桶
+    dm_bucket: TokenBucket | None = None  # 私信发件人维度令牌桶(每连接,见 messaging.md §私信);与表情各一桶
+    blocked_put: asyncio.Task | None = None  # 顶替时撤销仍在等待队列空位的命令
     # 注:用户在哪个房间是 world.users[nick].room,不是连接字段(连接绑 nick、不绑房)。
+
+    @property
+    def uid(self) -> int | None:
+        return self.session.uid if self.session else None
+
+    @property
+    def account(self) -> str | None:
+        return self.session.name if self.session else None
 
     @classmethod
     def create(
@@ -55,9 +63,6 @@ class Connection:
             outbound=asyncio.Queue(maxsize=gameconfig.OUTBOUND_MAX),
             channel=channel,  # 生产必给(加密会话信道);None 只出现在测试
             session=session,  # 会话引用(exp 逐帧兜底,0070)
-            chat_bucket=TokenBucket.create(
-                gameconfig.ROOM_CHAT_RATE_BURST, gameconfig.ROOM_CHAT_RATE_PER_SEC, now
-            ),
             dm_bucket=TokenBucket.create(gameconfig.DM_RATE_BURST, gameconfig.DM_RATE_PER_SEC, now),
             emote_bucket=TokenBucket.create(gameconfig.EMOTE_RATE_BURST, gameconfig.EMOTE_RATE_PER_SEC, now),
         )
@@ -81,6 +86,13 @@ class ConnectionManager:
 
     def get(self, nick: str) -> Connection | None:
         return self._by_nick.get(nick)  # Personal / 广播成员 / 错误回发,全按 nick O(1)
+
+    def by_account(self, name: str) -> Connection | None:
+        # 只在审批等低频操作按账号查。在线十几人无需维护第二份可变索引。
+        return next((c for c in self._by_nick.values() if c.account == name), None)
+
+    def by_uid(self, uid: int) -> Connection | None:
+        return next((c for c in self._by_nick.values() if c.uid == uid), None)
 
     def online_nicks(self) -> set[str]:
         return set(self._by_nick)  # 全体有 live 连接的 nick(新拷贝,调用方可改;presence「在线」源,见 presence.md)

@@ -1,78 +1,68 @@
 // 登录握手(见 docs/transport.md §一 / service/docs/auth.md §登录握手)。
 // 用 K_user 加密一来一回,换回会话凭证;token 只在这一次被 K_user 护着下发,之后绝不上线。
 
-import { bytesToHex, bytesToUtf8, hexToBytes, randomIv, sm4CbcDecrypt, sm4CbcEncrypt, utf8ToBytes } from '@/crypto'
+import { hexToBytes } from '@/crypto'
+import { loginRequest } from './envelopes'
 import { API_BASE_URL } from './config'
-import { loadKUser, startSession, type Session } from './session'
+import { loginKey, updateDevice, type KeyChoice } from './device'
+import { getSession, startSession, type Session } from './session'
 
-interface LoginResponseBody {
-  iv: string
-  blob: string
-}
-
-interface LoginPayload {
-  session_id: string
-  session_token: string
-  exp: number
-  rotate?: boolean
-}
+let latestAttempt: symbol | undefined
 
 export class LoginError extends Error {
   constructor(
     message: string,
-    /** 'no_key' 缺 K_user;'rejected' 服务器 401;'bad_response' 响应解不开;'network' 连不上 */
-    readonly kind: 'no_key' | 'rejected' | 'bad_response' | 'network',
+    readonly kind: 'no_key' | 'rejected' | 'bad_response' | 'network' | 'throttled',
+    readonly retryAfter?: number,
   ) {
     super(message)
   }
 }
 
-/**
- * 登录。成功后会话已就绪(密钥派生好、seq 归零),调用方接着连 ws 即可。
- *
- * 服务器对「账号不存在 / 密码错 / blob 坏」一律回 401 且不区分,所以这里也只能给一个笼统的失败提示。
- */
-export async function login(name: string, password: string): Promise<Session> {
-  const kUser = loadKUser()
-  if (!kUser) throw new LoginError('尚未设置 K_user', 'no_key')
+/** 登录验证通过前，输入的密钥只存在于本次请求的内存中。 */
+export async function login(name: string, password: string, choice: KeyChoice): Promise<Session> {
+  const key = loginKey(name, choice)
+  if (!key) throw new LoginError('请输入管理员发给你的 32 位十六进制 K_user 密钥。', 'no_key')
 
-  const iv = randomIv()
-  // 每次登录都要新的 nonce 和当前 ts:服务器有 freshness + nonce 去重两道重放守卫,
-  // 复用上次的请求体重发必被拒。
-  const payload = {
-    password,
-    client_nonce: bytesToHex(randomIv()),
-    ts: Math.floor(Date.now() / 1000),
-  }
-  const blob = sm4CbcEncrypt(kUser, iv, utf8ToBytes(JSON.stringify(payload)))
+  const previous = getSession()
+  const attempt = Symbol()
+  latestAttempt = attempt
+  const request = loginRequest(name, password, hexToBytes(key))
 
   let res: Response
   try {
     res = await fetch(`${API_BASE_URL}/user/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, iv: bytesToHex(iv), blob: bytesToHex(blob) }),
+      body: JSON.stringify(request.body),
     })
   } catch {
     throw new LoginError('连不上服务器', 'network')
   }
 
-  if (!res.ok) throw new LoginError('账号、密码或密钥不对', 'rejected')
-
-  let decoded: LoginPayload
-  try {
-    const body = (await res.json()) as LoginResponseBody
-    const plain = sm4CbcDecrypt(kUser, hexToBytes(body.iv), hexToBytes(body.blob))
-    decoded = JSON.parse(bytesToUtf8(plain)) as LoginPayload
-  } catch {
-    // 解不开通常意味着本地 K_user 和服务器那把不是同一把。
-    throw new LoginError('响应无法解密,请检查 K_user 是否为最新', 'bad_response')
+  if (res.status === 429) {
+    const value = res.headers.get('Retry-After')?.trim() ?? ''
+    const seconds = /^\d+$/.test(value) ? Math.min(30, Math.max(1, Number(value))) : 5
+    throw new LoginError('登录请求较多，请稍后再试。', 'throttled', seconds)
   }
+  if (res.status === 401) throw new LoginError('账号、密码或密钥不对', 'rejected')
+  if (!res.ok) throw new LoginError('登录服务暂不可用，请稍后重试。', 'network')
 
-  return startSession({
+  let decoded
+  try {
+    decoded = request.open(await res.json())
+  } catch {
+    throw new LoginError('登录响应校验失败，请检查设备时间和登录密钥。', 'bad_response')
+  }
+  if (attempt !== latestAttempt || getSession() !== previous) throw new LoginError('登录请求已失效', 'bad_response')
+
+  const session = startSession({
     sessionId: decoded.session_id,
     sessionToken: hexToBytes(decoded.session_token),
     expiresAt: decoded.exp,
+    policy: decoded.policy,
     rotateHint: decoded.rotate === true,
   })
+  if ('key' in choice || choice.use === 'legacy') session.deviceWarning = updateDevice(name, key)
+  return session
 }

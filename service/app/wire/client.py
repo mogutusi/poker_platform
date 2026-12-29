@@ -7,11 +7,14 @@
 from datetime import datetime
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.core import commands
 from app.core.commands import Command
 from app.core.enums import PlayerActionType, UserStatus
+from app.core.room_name import validate_room_name
+
+RoomName = Annotated[str, AfterValidator(validate_room_name)]
 
 
 class ClientMessage(BaseModel):
@@ -28,6 +31,7 @@ class SitDown(ClientMessage):
 
 class BuyIn(ClientMessage):
     type: Literal["buy_in"] = "buy_in"
+    expected_points: int = Field(default=0, ge=0, strict=True)
     seat: int  # 要充值的座位
     amount: int  # 从全局积分转入座位筹码的额度
 
@@ -36,16 +40,22 @@ class SetUserStatus(ClientMessage):
     type: Literal["set_user_status"] = "set_user_status"
     status: UserStatus  # 请求的新状态
     seat: int | None = None  # 涉及就座时的目标座位
+    config_version: int = Field(default=0, ge=0, strict=True)
+
+
+class TransferHost(ClientMessage):
+    type: Literal["transfer_host"] = "transfer_host"
+    target: str = Field(min_length=1, max_length=50)
 
 
 class SetSmallBlind(ClientMessage):
     type: Literal["set_small_blind"] = "set_small_blind"
-    amount: int  # 新小盲额(任何在房成员配置,无房主;大盲 = 2× 派生;上下限由 shell 按 gameconfig 防护)
+    amount: int  # 新小盲额，主持人在两手之间修改
 
 
 class SetBuyIn(ClientMessage):
     type: Literal["set_buy_in"] = "set_buy_in"
-    amount: int  # 新房间默认买入额(任何在房成员配置,无房主;上下限由 shell 按 gameconfig 防护)
+    amount: int  # 新房间默认买入额
 
 
 class LeaveRoom(ClientMessage):
@@ -60,13 +70,9 @@ class StartHand(ClientMessage):
 
 class PlayerAction(ClientMessage):
     type: Literal["player_action"] = "player_action"
+    turn_id: str = Field(min_length=1)  # 原样回传 hand_started / player_acted / state_snapshot 的值
     action: PlayerActionType  # FOLD / CHECK / BET
     bet_amount: int | None = None  # 本街目标总额(BET 时必填;数值合法性由 core betting 校验)
-
-
-class RoomChat(ClientMessage):
-    type: Literal["room_chat"] = "room_chat"
-    text: str  # 房间聊天正文(目标房由 world.users[origin].room 推定;非空/长度/限速由 shell 防护)
 
 
 class OpenFreeEntryVote(ClientMessage):
@@ -81,12 +87,7 @@ class VoteFreeEntry(ClientMessage):
 
 class JoinRoom(ClientMessage):
     type: Literal["join_room"] = "join_room"
-    room: str  # 目标房名;uid/loaded 不进报文——Receiver 按连接 nick 读 DB 富化(见 changes/0030 决策 1)
-
-
-class FetchRoomChat(ClientMessage):
-    type: Literal["fetch_room_chat"] = "fetch_room_chat"
-    room: str  # 要拉历史的房名;免去读 world 解析「他在哪」,也允许拉任意房的历史(同 JoinRoom),走 shell 直服务(见 changes/0036/0071)
+    room: RoomName  # GameLoop 按入队顺序读取账户。
 
 
 class DirectMessage(ClientMessage):
@@ -108,12 +109,12 @@ class RitVote(ClientMessage):
 
 class SetSevenDeuce(ClientMessage):
     type: Literal["set_seven_deuce"] = "set_seven_deuce"
-    enabled: bool  # 开/关 7-2 奖励(0115;任何在房成员可改,局中不能改)
+    enabled: bool  # 主持人局间设置 7-2 奖励
 
 
 class SetAutoNext(ClientMessage):
     type: Literal["set_auto_next"] = "set_auto_next"
-    enabled: bool  # 开/关「两手之间自动开下一手」(0117;任何在房成员可改)
+    enabled: bool  # 主持人局间设置自动下一手
 
 
 class NextHandVote(ClientMessage):
@@ -134,14 +135,15 @@ class BustChoice(ClientMessage):
 
 class SetBuyInLimits(ClientMessage):
     # 买入限制(0128):房间设置里改。空座买入在 [buy_in_min, buy_in_max];补码后桌上不超过 buy_in_max。
-    # 同盲注:任何在房成员可改、局中不能改;下限 ≤ 上限由 shell 防护,房间默认买入随之夹进新区间。
+    # 主持人局间设置买入范围。下限 ≤ 上限由 shell 防护，房间默认买入随之夹进新区间。
     type: Literal["set_buy_in_limits"] = "set_buy_in_limits"
     buy_in_min: int
     buy_in_max: int
 
 
 class SendEmote(ClientMessage):
-    # 发表情(0126):emote 是表情 id(前端 memes 表里的键;以后加自定义 meme 只加前端资源,服务器不用改)。
+    model_config = ConfigDict(extra="forbid")  # 房内仅发送表情 ID，拒绝附加文本或自报身份。
+    # 发表情(0126):emote 是表情 id(内置白名单或已上传的公共表情，进入牌局队列前检查)。
     type: Literal["send_emote"] = "send_emote"
     emote: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
 
@@ -167,16 +169,15 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     LeaveRoom,
     StartHand,
     PlayerAction,
-    RoomChat,
     OpenFreeEntryVote,
     VoteFreeEntry,
     JoinRoom,
-    FetchRoomChat,
     DirectMessage,
     DMMarkRead,
     RitVote,
     SetSevenDeuce,
     SetAutoNext,
+    TransferHost,
     NextHandVote,
     ExtendNextHand,
     ShowCards,
@@ -188,7 +189,7 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, RoomChat, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, FetchRoomChat, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote, SetBuyInLimits
+        SitDown, BuyIn, SetUserStatus, TransferHost, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote, SetBuyInLimits
     ],
     Field(discriminator="type"),
 ]
@@ -207,12 +208,14 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case SitDown():
             return commands.SitDown(origin=origin, seat=msg.seat, wait_for_big_blind=msg.wait_for_big_blind)
         case BuyIn():
-            return commands.BuyIn(origin=origin, seat=msg.seat, amount=msg.amount)
+            return commands.BuyIn(origin=origin, seat=msg.seat, amount=msg.amount, expected_points=msg.expected_points)
         case SetUserStatus():
-            return commands.SetUserStatus(origin=origin, status=msg.status, seat=msg.seat)
+            return commands.SetUserStatus(origin=origin, status=msg.status, seat=msg.seat, config_version=msg.config_version)
+        case TransferHost():
+            return commands.TransferHost(origin=origin, target=msg.target)
         case SetSmallBlind():
             # 纯映射;实际收发路径里 Receiver 先在 `_guard_room_config` 按 gameconfig 上下限防护(0043),
-            # 不经此分支(同 RoomChat)。保留作通用映射 + 协议直测;reduce `_set_small_blind` 仍兜 ≤0 + 授权/时机。
+            # 不经此分支。保留作通用映射 + 协议直测;reduce `_set_small_blind` 仍兜 ≤0 + 授权/时机。
             return commands.SetSmallBlind(origin=origin, amount=msg.amount)
         case SetBuyIn():
             return commands.SetBuyIn(origin=origin, amount=msg.amount)
@@ -221,11 +224,7 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case StartHand():
             return commands.StartHand(origin=origin, seat=msg.seat, started_at=now)
         case PlayerAction():
-            return commands.PlayerAction(origin=origin, action=msg.action, bet_amount=msg.bet_amount)
-        case RoomChat():
-            # 纯映射;实际收发路径里 Receiver 先在 `_guard_room_chat` 拦 RoomChat 做文本防护 + 限速(0033),
-            # 不经此分支。保留作通用映射 + 协议直测;reduce `_room_chat` 仍只读、不重校验文本(0021)。
-            return commands.RoomChat(origin=origin, text=msg.text)
+            return commands.PlayerAction(origin=origin, turn_id=msg.turn_id, action=msg.action, bet_amount=msg.bet_amount)
         case OpenFreeEntryVote():
             return commands.OpenFreeEntryVote(origin=origin)
         case VoteFreeEntry():
@@ -233,9 +232,6 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case JoinRoom():
             # JoinRoom 需 DB 富化 uid/loaded(身份/积分不进报文),由 Receiver 异步读 DB 构造,不经此(见 changes/0030 决策 1)。
             raise AssertionError("JoinRoom 须由 Receiver 经 DB 富化构造,不走 to_command")
-        case FetchRoomChat():
-            # FetchRoomChat 走 shell 直服务(读房聊环形缓冲回 outbound),不映射 Command、不进 reduce(见 changes/0036)。
-            raise AssertionError("FetchRoomChat 走 shell 路由,不走 to_command")
         case DirectMessage():
             # 私信走 shell 路由(messaging.md §私信):解析 uid + 落库 DMWrite + 在线投 DMDelivered,不进 reduce(见 changes/0038)。
             raise AssertionError("DirectMessage 走 shell 路由,不走 to_command")
@@ -258,7 +254,7 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             # 真实路径先过 Receiver 的 _guard_room_config(下限 ≤ 上限、正数);这里是通用映射
             return commands.SetBuyInLimits(origin=origin, buy_in_min=msg.buy_in_min, buy_in_max=msg.buy_in_max)
         case SendEmote():
-            # 真实路径先过 Receiver 的 _guard_emote 限速;这里是通用映射
+            # 真实路径先过 Receiver 的表情限速和目录检查;这里是通用映射
             return commands.SendEmote(origin=origin, emote=msg.emote)
         case RabbitHunt():
             return commands.RabbitHunt(origin=origin)

@@ -4,6 +4,8 @@
 全局积分守恒(转账两端等额)重点核。SB=1、BB=2。
 """
 
+from dataclasses import replace
+
 from app.core.commands import BuyIn, Disconnect, PlayerAction, SetUserStatus, SitDown, StartHand
 from app.core.domain import UserState
 from app.core.enums import HandStatus, PlayerStatus, UserStatus
@@ -34,7 +36,7 @@ def _watching_world(points=100):
 def _seated_world(seat_chips=0, global_points=100, status=UserStatus.SITTING_IN):
     # A 已就座(seat 0),可设座位筹码 + 全局积分(make_table 默认全局积分 0,这里覆盖)
     world = make_table({0: seat("A", seat_chips, new_here=False)}, statuses={"A": status})
-    world.users["A"].points = global_points
+    world.users["A"] = replace(world.users["A"], points=global_points)
     return world
 
 
@@ -94,10 +96,23 @@ def test_buy_in_transfers_global_to_seat():
 
 def test_buy_in_adds_to_existing_stack():
     world = _seated_world(seat_chips=20, global_points=100)
-    world, _, err = run(world, BuyIn(origin="A", seat=0, amount=30))
+    world, _, err = run(world, BuyIn(origin="A", seat=0, amount=30, expected_points=20))
     assert err is None
     room = _room(world)
     assert room.seats[0].points == 50 and world.users["A"].points == 70  # 叠加到已有筹码
+
+
+def test_repeated_buy_in_needs_fresh_seat_balance():
+    world = _seated_world(global_points=100)
+    buy = BuyIn(origin="A", seat=0, amount=25)
+    _, _, err = run(world, buy)
+    assert err is None
+    _, events, err = run(world, buy)
+    assert err.code is ErrorCode.STALE_STACK and events == []
+    assert world.users["A"].points == 75 and _room(world).seats[0].points == 25
+    _, _, err = run(world, BuyIn(origin="A", seat=0, amount=25, expected_points=25))
+    assert err is None
+    assert world.users["A"].points == 50 and _room(world).seats[0].points == 50
 
 
 def test_buy_in_insufficient_points():
@@ -134,7 +149,7 @@ def test_buy_in_during_hand_rejected():
         [player("A", 100, seat=0), player("B", 100, seat=1)],
         status=HandStatus.FLOP, last_bet=0, acting_position=0, contributed={"A": 2, "B": 2},
     )
-    world.users["A"].points = 100  # 给点全局积分,确保拒绝不是因积分不足
+    world.users["A"] = replace(world.users["A"], points=100)  # 确保拒绝不是因积分不足
     world, events, err = run(world, BuyIn(origin="A", seat=0, amount=10))
     assert err is not None and err.code is ErrorCode.HAND_IN_PROGRESS and events == []
 
@@ -176,7 +191,7 @@ def test_buy_in_rejected_for_offline_player_still_in_hand():
     r = world.rooms["r1"]
     for n in ("alice", "bob"):
         r.users_in_room[n] = UserStatus.READY_TO_PLAY
-    world.users["alice"].points = 500
+    world.users["alice"] = replace(world.users["alice"], points=500)
     world, _, err = run(world, StartHand(origin="alice", seat=0, started_at=T0, deck=list(DECK)))
     assert err is None
     world, _, err = run(world, Disconnect(origin=None, nick="alice"))  # 手内掉线 → OFFLINE,仍在 hand.players

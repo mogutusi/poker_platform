@@ -147,6 +147,7 @@ class Bot {
     switch (m.type) {
       case 'state_snapshot':
         this.room = m.room
+        this.configVersion = m.config_version ?? 0
         this.bigBlind = m.big_blind
         this.buyIn = m.buy_in
         this.seats = m.seats
@@ -244,6 +245,7 @@ class Bot {
         }
         break
       case 'room_config_changed':
+        this.configVersion = m.config_version ?? 0
         this.bigBlind = m.big_blind
         this.buyIn = m.buy_in
         break
@@ -276,11 +278,13 @@ class Bot {
   maybeAct() {
     if (!this.isMyTurn() || this.thinking || this.pending) return
     this.thinking = true
+    const turnId = this.c.turnId
     // 思考一下再出手:像人,也让你看得清桌上发生了什么。刚发完牌的话再多等一会儿。
     const sinceDeal = Date.now() - (this.dealtAt ?? 0)
     const dealPause = Math.max(0, 1800 - sinceDeal)
     setTimeout(() => {
       this.thinking = false
+      if (this.c.turnId !== turnId) return this.maybeAct()
       if (this.isMyTurn() && !this.pending) this.decide()
     }, dealPause + 700 + Math.random() * 1300)
   }
@@ -329,7 +333,7 @@ class Bot {
     if (this.seat === null) return
     const mine = this.seats.find((s) => s.nickname === this.name)
     if (mine && (mine.status === 'ready_to_play' || mine.status === 'playing')) return // 已准备,再发会被拒
-    this.c.send({ type: 'set_user_status', status: 'ready_to_play', seat: this.seat })
+    this.c.send({ type: 'set_user_status', status: 'ready_to_play', seat: this.seat, config_version: this.configVersion })
   }
 
   async afterHand() {
@@ -404,7 +408,7 @@ async function main() {
   const roomMeta = rooms.find((r) => r.id === ROOM)
   const seatedNames = new Set((roomMeta?.seats ?? []).map((s) => s.nickname))
   const names = candidates.filter((n) => !seatedNames.has(n))
-  const maxSeats = roomMeta?.max_seats ?? 9
+  const maxSeats = Math.min(roomMeta?.max_seats ?? 9, 9)
   const free = Array.from({ length: maxSeats }, (_, i) => i).filter((i) => !(roomMeta?.seats ?? []).some((s) => s.seat_position === i))
   const want = Math.min(COUNT, free.length, names.length)
   if (want === 0) {

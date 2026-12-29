@@ -1,4 +1,4 @@
-"""/hands 的牌面明细与隐私边界 + /leaderboard/stats 统计(0110)。"""
+"""/hands 的牌面明细与隐私边界 + 余额榜隐私与离线统计。"""
 
 from datetime import datetime, timedelta, timezone
 
@@ -46,7 +46,7 @@ async def _seeded():
 
 def _hands_endpoint(sm, nickname: str):
     store = SessionStore(TTL)
-    sid, session = store.create(nickname, nickname, T0)
+    sid, session = store.create(nickname, nickname, T0, uid={"alice": 1, "bob": 2, "carol": 3}[nickname])
     router = make_hands_router(lambda: sm, store, now=lambda: T0)
     return next(r.endpoint for r in router.routes if r.path == "/hands"), sid, session
 
@@ -54,7 +54,7 @@ def _hands_endpoint(sm, nickname: str):
 async def test_own_cards_visible_others_hidden_unless_shown():
     sm = await _seeded()
     endpoint, sid, session = _hands_endpoint(sm, "alice")
-    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {"limit": 10}))["hands"]}
     h1 = {p["nickname"]: p for p in hands[1]["participants"]}
     assert h1["alice"]["hole_cards"] == ["As", "Ad"]  # 自己的牌
     assert h1["bob"]["hole_cards"] is None  # bob 没亮牌 → 别人看不到
@@ -65,21 +65,19 @@ async def test_own_cards_visible_others_hidden_unless_shown():
     assert h2["bob"]["seat_position"] == 1
 
 
-async def test_stats_endpoint_ranks_by_net():
+async def test_public_leaderboard_only_exposes_balances():
     sm = await _seeded()
     store = SessionStore(TTL)
-    sid, session = store.create("alice", "alice", T0)
+    sid, session = store.create("alice", "alice", T0, uid=1)
     router = make_leaderboard_router(lambda: sm, store, now=lambda: T0)
-    endpoint = next(r.endpoint for r in router.routes if r.path == "/leaderboard/stats")
-    entries = (await call(endpoint, sid, session, {}))["entries"]
-    assert [(e["nickname"], e["net"], e["hands"]) for e in entries] == [
-        ("bob", 10, 2), ("alice", 10, 1), ("carol", -20, 1),
+    endpoint = next(r.endpoint for r in router.routes if r.path == "/leaderboard")
+    result = await call("/leaderboard", endpoint, sid, session, {})
+    assert result["total_points"] == 600
+    assert [(row["rank"], row["nickname"], row["total_points"]) for row in result["entries"]] == [
+        (1, "carol", 300), (2, "bob", 200), (3, "alice", 100),
     ]
-    bob = entries[0]
-    assert bob["vpip"] == 0.5 and bob["win_rate"] == 0.5
-    assert bob["most_won_from"] == {"nickname": "carol", "amount": 20}
-    assert bob["most_lost_to"] == {"nickname": "alice", "amount": 10}
-    assert bob["bb_per_100"] == 250.0  # (+20/2 − 10/2) = 5bb / 2 手 × 100
+    for row in result["entries"]:
+        assert set(row) == {"rank", "nickname", "points", "table_points", "total_points", "credit_amount", "credit_count"}
 
 
 def _row(hid, nick, net, *, when=_T, bb=2, vpip=True):
@@ -116,7 +114,7 @@ async def test_mucked_and_one_card_shows_in_history():
         async with s.begin():
             s.add_all([HandShown(hand_id=2, uid=2, cards="KcKs"), HandShown(hand_id=2, uid=3, cards="??4d")])
     endpoint, sid, session = _hands_endpoint(sm, "alice")
-    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {"limit": 10}))["hands"]}
     h2 = {p["nickname"]: p for p in hands[2]["participants"]}
     assert h2["bob"]["hole_cards"] == ["Kc", "Ks"]
     assert h2["carol"]["hole_cards"] == [None, "4d"]
@@ -131,10 +129,31 @@ async def test_mucked_loser_stays_hidden():
         async with s.begin():
             s.add(HandShown(hand_id=2, uid=2, cards="KcKs"))  # 只有赢家 bob 亮;carol 盖牌
     endpoint, sid, session = _hands_endpoint(sm, "alice")
-    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {"limit": 10}))["hands"]}
     h2 = {p["nickname"]: p for p in hands[2]["participants"]}
     assert h2["carol"]["hole_cards"] is None
     # carol 自己看得到自己的牌
     endpoint, sid, session = _hands_endpoint(sm, "carol")
-    hands = {h["id"]: h for h in (await call(endpoint, sid, session, {"limit": 10}))["hands"]}
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {"limit": 10}))["hands"]}
     assert {p["nickname"]: p for p in hands[2]["participants"]}["carol"]["hole_cards"] == ["3c", "4d"]
+
+
+async def test_audited_cards_stay_private_without_an_explicit_show_even_after_rename():
+    from app.db.models import HandAudit, HandShown
+
+    sm = await _seeded()
+    async with sm.begin() as db:
+        db.add(HandAudit(hand_id=2, build="test", rules="{}", decisions="[]", settlement="{}"))
+    endpoint, sid, session = _hands_endpoint(sm, "alice")
+    session.nickname = "bob"  # 昵称已被另一账号占用，底牌权限按 uid
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {}, seq=1))["hands"]}
+    assert all(p["hole_cards"] is None for p in hands[2]["participants"])
+    assert {p["nickname"]: p["hole_cards"] for p in hands[1]["participants"]} == {
+        "alice": ["As", "Ad"], "bob": None
+    }
+    async with sm.begin() as db:
+        db.add(HandShown(hand_id=2, uid=2, cards="Kc??"))
+    hands = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {}, seq=2))["hands"]}
+    assert {p["nickname"]: p["hole_cards"] for p in hands[2]["participants"]} == {
+        "bob": ["Kc", None], "carol": None
+    }

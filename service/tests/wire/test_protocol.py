@@ -32,9 +32,9 @@ def _all_strings(obj):
 def _broadcast_samples() -> list[S.ServerMessage]:
     view = S.PlayerView(seat_position=0, nickname="A", points=98, bet_amount=2, status=PlayerStatus.ACTIVE)
     return [
-        S.HandStarted(hand_seq=1, button_position=0, small_blind=1, big_blind=2, players=(view,), acting_position=0, pot=3, last_bet=2, min_raise_to=4),
+        S.HandStarted(turn_id="t1", hand_seq=1, button_position=0, small_blind=1, big_blind=2, players=(view,), acting_position=0, pot=3, last_bet=2, min_raise_to=4),
         S.HandStatusChanged(status=HandStatus.FLOP, board=(_A,), last_bet=0, min_raise_to=2, players=(view,)),
-        S.PlayerActed(seat_position=0, nickname="A", action=PlayerActionType.BET, bet_amount=2, points=98,
+        S.PlayerActed(turn_id="t2", hand_status=HandStatus.FLOP, seat_position=0, nickname="A", action=PlayerActionType.BET, bet_amount=2, points=98,
                       status=PlayerStatus.ACTIVE, last_bet=2, min_raise_to=4, pot=3, acting_position=1),
         S.HandEnded(winnings=(S.NickAmount(nickname="A", amount=3),), refunds=(),
                     stacks=(S.SeatStack(seat_position=0, nickname="A", points=101),)),
@@ -45,8 +45,7 @@ def _broadcast_samples() -> list[S.ServerMessage]:
         S.RoomConfigChanged(small_blind=5, big_blind=10, buy_in=200),
         S.FreeEntryVoteUpdated(candidates=("D",), voters=("A", "B"), approvals=("A",)),
         S.FreeEntryVoteClosed(passed=True, waived=("D",)),
-        S.ChatMessage(from_nick="A", text="nh"),
-        S.RoomChatHistory(room="r1", messages=(S.ChatMessage(from_nick="A", text="nh"),)),
+        S.EmoteShown(nickname="A", emote="poker-face"),
         S.DMDelivered(msg_id="m1", from_nick="A", text="hey", created_at=_NOW),
         S.DMUndelivered(to_nick="ghost"),
         S.DMRead(reader_nick="B", read_through=_NOW),
@@ -77,6 +76,8 @@ def test_reveal_dtos_carry_cards():
 def test_state_snapshot_carries_only_own_cards_not_others_or_deck():
     # StateSnapshot 私发收件人:含 your_hole_cards(自己的),但 players 结构上无 hole_cards、无 deck。
     snap = S.StateSnapshot(
+        host="A",
+        turn_id="t1",
         room="r1", max_seats=6, button_position=0, small_blind=1, big_blind=2, buy_in=100,
         room_status=RoomStatus.HAND_STARTED,
         seats=(S.SeatView(seat_position=0, nickname="A", status=UserStatus.PLAYING, points=50, new_here=False),),
@@ -100,7 +101,10 @@ def test_error_message_from_err_preserves_code_and_detail():
     em = S.ErrorMessage.from_err(Err(ErrorCode.SEAT_TAKEN, "seat 3"))
     assert em.code is ErrorCode.SEAT_TAKEN
     assert em.detail == "seat 3"
-    assert em.model_dump(mode="json") == {"type": "error", "code": "SEAT_TAKEN", "detail": "seat 3"}
+    assert em.model_dump(mode="json") == {
+        "type": "error", "code": "SEAT_TAKEN", "detail": "seat 3",
+        "rejected_turn_id": None, "rejected_buy_in": False,
+    }
 
 
 def test_parse_and_to_command_maps_every_client_message():
@@ -116,11 +120,11 @@ def test_parse_and_to_command_maps_every_client_message():
         ('{"type":"set_buy_in","amount":200}', commands.SetBuyIn(origin="A", amount=200)),
         ('{"type":"leave_room"}', commands.LeaveRoom(origin="A")),
         ('{"type":"start_hand","seat":0}', commands.StartHand(origin="A", seat=0, started_at=_NOW, deck=None)),
-        ('{"type":"player_action","action":"bet","bet_amount":10}',
-         commands.PlayerAction(origin="A", action=PlayerActionType.BET, bet_amount=10)),
-        ('{"type":"player_action","action":"check"}',
-         commands.PlayerAction(origin="A", action=PlayerActionType.CHECK, bet_amount=None)),
-        ('{"type":"room_chat","text":"nice hand"}', commands.RoomChat(origin="A", text="nice hand")),
+        ('{"type":"player_action","turn_id":"t1","action":"bet","bet_amount":10}',
+         commands.PlayerAction(turn_id="t1", origin="A", action=PlayerActionType.BET, bet_amount=10)),
+        ('{"type":"player_action","turn_id":"t1","action":"check"}',
+         commands.PlayerAction(turn_id="t1", origin="A", action=PlayerActionType.CHECK, bet_amount=None)),
+        ('{"type":"send_emote","emote":"poker-face"}', commands.SendEmote(origin="A", emote="poker-face")),
         ('{"type":"open_free_entry_vote"}', commands.OpenFreeEntryVote(origin="A")),
         ('{"type":"vote_free_entry","approve":true}', commands.VoteFreeEntry(origin="A", approve=True)),
         ('{"type":"vote_free_entry","approve":false}', commands.VoteFreeEntry(origin="A", approve=False)),
@@ -133,7 +137,7 @@ def test_parse_and_to_command_maps_every_client_message():
 def test_parse_rejects_unknown_and_missing_type():
     import pydantic
 
-    for bad in ('{"type":"nope"}', '{"seat":1}', '{"type":"sit_down"}'):  # 未知 type / 缺判别量 / 缺必填字段
+    for bad in ('{"type":"player_action","action":"check"}', '{"type":"nope"}', '{"seat":1}', '{"type":"sit_down"}'):  # 未知 type / 缺判别量 / 缺必填字段
         try:
             C.parse(bad)
         except pydantic.ValidationError:
@@ -154,12 +158,10 @@ def test_client_registry_covered_by_to_command():
         C.SetBuyIn: C.SetBuyIn(amount=200),
         C.LeaveRoom: C.LeaveRoom(),
         C.StartHand: C.StartHand(seat=0),
-        C.PlayerAction: C.PlayerAction(action=PlayerActionType.CHECK),
-        C.RoomChat: C.RoomChat(text="hi"),
+        C.PlayerAction: C.PlayerAction(turn_id="t1", action=PlayerActionType.CHECK),
         C.OpenFreeEntryVote: C.OpenFreeEntryVote(),
         C.VoteFreeEntry: C.VoteFreeEntry(approve=True),
         C.JoinRoom: C.JoinRoom(room="dev"),
-        C.FetchRoomChat: C.FetchRoomChat(room="dev"),
         C.DirectMessage: C.DirectMessage(to_nick="bob", text="hi"),
         C.DMMarkRead: C.DMMarkRead(peer_nick="bob", read_through=_NOW),
         C.RitVote: C.RitVote(agree=True),
@@ -167,17 +169,18 @@ def test_client_registry_covered_by_to_command():
         C.NextHandVote: C.NextHandVote(),
         C.RabbitHunt: C.RabbitHunt(),
         C.BustChoice: C.BustChoice(choice="add"),
-        C.SendEmote: C.SendEmote(emote="angry"),
+        C.SendEmote: C.SendEmote(emote="poker-face"),
         C.SetBuyInLimits: C.SetBuyInLimits(buy_in_min=2000, buy_in_max=10000),
         C.SetAutoNext: C.SetAutoNext(enabled=False),
+        C.TransferHost: C.TransferHost(target="B"),
         C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),
     }
     assert set(samples) == set(C.CLIENT_MESSAGES)  # 防新增报文漏测
     assert C.parse('{"type":"join_room","room":"dev"}') == C.JoinRoom(room="dev")  # parse 往返
     for cls, msg in samples.items():
-        if cls in (C.JoinRoom, C.FetchRoomChat, C.DirectMessage, C.DMMarkRead):
-            with pytest.raises(AssertionError):  # JoinRoom 走 DB 富化 / FetchRoomChat·DirectMessage·DMMarkRead 走 shell 路由,均不走 to_command(契约)
+        if cls in (C.JoinRoom, C.DirectMessage, C.DMMarkRead):
+            with pytest.raises(AssertionError):  # JoinRoom 走 DB 富化 / DirectMessage·DMMarkRead 走 shell 路由,均不走 to_command(契约)
                 C.to_command(msg, origin="A", now=_NOW)
             continue
         cmd = C.to_command(msg, origin="A", now=_NOW)

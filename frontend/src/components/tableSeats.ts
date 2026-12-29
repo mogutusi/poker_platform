@@ -23,6 +23,19 @@ export const TABLE_SEAT_SPOTS: Record<number, { left: number; top: number }> = {
   9: { left: 12, top: 33 },
 }
 
+// 竖屏的长边在两侧。保留顺时针座次、下方的本人和中间的公共牌空间。
+export const PORTRAIT_SEAT_SPOTS: typeof TABLE_SEAT_SPOTS = {
+  1: { left: 33, top: 9 },
+  2: { left: 67, top: 9 },
+  3: { left: 86, top: 27 },
+  4: { left: 86, top: 49 },
+  5: { left: 86, top: 71 },
+  6: { left: 50, top: 91 },
+  7: { left: 14, top: 71 },
+  8: { left: 14, top: 49 },
+  9: { left: 14, top: 27 },
+}
+
 /** Bottom-row seats draw their hole cards above the name plate (toward the table), not below. */
 export function cardsAbove(spot: { top: number }): boolean {
   return spot.top > 75

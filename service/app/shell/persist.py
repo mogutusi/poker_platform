@@ -1,7 +1,7 @@
 # delayDB 写缓冲 + 写回协程(db.md):
 # - WriteBuffer:双缓冲,状态写按键覆盖(同键只留最新)、事件写逐条追加;两个生产者(GameLoop.dispatch +
 #   未来私信路由)同步 put(无 await,守不变量 3)。
-# - PersistWriter:唯一消费者,周期「先 swap 同步取走清空,再 await 落库」;失败回灌(更新者优先)、毒丸、优雅 drain。
+# - PersistWriter:唯一消费者,周期「先 swap 同步取走清空,再 await 落库」;失败回灌(更新者优先)、恢复文件、优雅 drain。
 #   落库后端抽象在 Persister 协议之后:真实现是 db/orm_persister.OrmPersister(0028 落地,dev 与生产都用它);
 #   NullPersister 是协议的空实现,**只给测试用**(生产路径自 0029 起无条件接 OrmPersister)。
 
@@ -9,14 +9,17 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from itertools import batched, chain
 from typing import Callable, Protocol
 
 from app import gameconfig
+from app.shell.recovery import RecoveryFile
 from app.core.events import PersistPayload
 from app.core.records import ChipGrantWrite, HandRecordWrite, PointsWrite, ShownCardsWrite
 from app.db.dm_records import DMReadCursorWrite, DMWrite
 
 log = logging.getLogger(__name__)
+_CHUNK_SIZE = 64
 
 StateKey = tuple[str, ...]  # 状态写覆盖键 = (table, pk...),如 ("user", uid);同键后写盖前写
 
@@ -111,12 +114,13 @@ class NullPersister:
 
 
 class PersistWriter:
-    # delayDB 写回协程(全进程唯一 DB 写者):周期 swap → 落库,失败回灌、毒丸、优雅 drain(见 db.md)。
+    # 延迟事件的唯一写者。余额事务由 BalanceWriter 负责。
     def __init__(
         self,
         buf: WriteBuffer,
         persister: Persister,
         *,
+        recovery: RecoveryFile | None = None,
         flush_interval_s: float | None = None,
         max_retry: int | None = None,
         drain_timeout_s: float | None = None,
@@ -124,6 +128,7 @@ class PersistWriter:
         retention_s: float | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
+        self.recovery = recovery
         self._buf = buf
         self._persister = persister
         # 可调参数缺省取 gameconfig;测试传小值直驱(同 timer 的 timeout_s 覆盖法,免 monkeypatch 模块常量)。
@@ -132,7 +137,7 @@ class PersistWriter:
         self._drain_timeout = (
             gameconfig.DB_DRAIN_TIMEOUT_MS / 1000 if drain_timeout_s is None else drain_timeout_s
         )
-        self._fail_streak = 0  # 同批连续失败计数;达 max_retry 触发毒丸
+        self._fail_streak = 0  # 达到阈值报警，继续保留并重试
         # 私信保留清理(0041):周期门控 + 保留期 + 注入墙钟(算 cutoff;shell 可读钟,core 才禁)。
         self._cleanup_interval = (
             gameconfig.DM_CLEANUP_INTERVAL_SECONDS if cleanup_interval_s is None else cleanup_interval_s
@@ -144,14 +149,39 @@ class PersistWriter:
         # 等待者在 flush_once「swap 前」被取走,本批 commit 成功即 resolve(登记时刻的待写必在本批或更早)。
         self._wake = asyncio.Event()  # barrier → run 的提前唤醒信号
         self._waiters: list["asyncio.Future[bool]"] = []  # 待「登记后首轮成功 flush」的屏障等待者
+        self.wait_settlements = None
         self._in_flight = False  # 一批已 swap 出、commit 未落的在飞窗口(barrier 快路径须看它,缓冲空≠已持久)
+
+    @property
+    def failures(self) -> int:
+        return self._fail_streak
+
+    async def recover(self) -> None:
+        if self.recovery and self.recovery.pending:
+            payloads = await asyncio.to_thread(self.recovery.read)
+            if not isinstance(payloads, list):
+                raise ValueError("invalid delayed recovery file")
+            for payload in payloads:
+                self._buf.put(payload)
+            await self.flush_once()
+            if self._fail_streak:
+                log.critical("deferred records await replay, continuing retries")
+
+    async def _backup(self) -> None:
+        if self.recovery and not self._buf.is_empty():
+            try:
+                await self.recovery.save(self._buf.snapshot())
+            except Exception:
+                log.critical("recovery file unavailable, retaining batch in memory", exc_info=True)
 
     async def run(self) -> None:
         # 主循环:唯一让出点 = 等待(可被 barrier 提前唤醒)+ flush/cleanup 内 await。绝不在此直改 world / 旁路 ws。
         try:
             while True:
                 try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=self._interval)  # barrier 唤醒或到周期
+                    # 持续故障时延长重试周期，避免反复重写整份恢复文件。
+                    delay = self._interval * 2 ** min(5, self._fail_streak)
+                    await asyncio.wait_for(self._wake.wait(), timeout=min(delay, max(10.0, self._interval)))
                 except TimeoutError:
                     pass  # 自然周期到点
                 self._wake.clear()
@@ -167,8 +197,8 @@ class PersistWriter:
 
     async def barrier(self, timeout_s: float | None = None) -> bool:
         # 运行期落库屏障(0073,见 db.md):等「调用时刻已在缓冲/在飞的写」全部落库。
-        # True = 已落或本就无待写;False = 超时 / 毒丸丢批 / 写者停止——调用方 fail-closed
-        # (如 JoinRoom 载入回 INTERNAL),绝不拿可能陈旧的 DB 值继续。缺省超时与 drain 共用
+        # True 表示已落库或本就无待写。超时、连续失败或写者停止返回 False，保留未落库数据。
+        # 进房已按队列顺序单独读取账户。缺省超时与 drain 共用
         # DB_DRAIN_TIMEOUT_MS(同为「等落库上限」;正常路径 ≤1 个 commit,超时仅 DB 异常时触发)。
         if self._buf.is_empty() and not self._in_flight:
             return True  # 无待写且无在飞批:DB 已追平
@@ -200,9 +230,9 @@ class PersistWriter:
 
     async def flush_once(self) -> bool:
         # 取走一批落库(先 swap 同步取走清空、再 await,绝不持缓冲跨 await,守 db.md 双缓冲)。
-        # 成功清失败计数;失败整批回灌(更新者优先)+ 失败计数 +1,达 max_retry 丢批(毒丸)。返回是否处理了非空批。
+        # 成功清失败计数，失败整批回灌并备份。返回是否处理了非空批。
         # 屏障等待者(0073)在 swap **前**取走:其登记时刻的待写必在本批或更早 → 本批 commit 成功即达成;
-        # 缓冲空 = 无待写即达成;失败回灌 = 放回继续等重试;毒丸 = 批已灭,resolve False(fail-closed)。
+        # 连续失败达到阈值后唤醒等待方，后台继续重试。
         waiters, self._waiters = self._waiters, []
         if self._buf.is_empty():
             self._resolve(waiters, True)  # 无待写:屏障即达成(单协程写者 ⇒ 此刻必无在飞批)
@@ -210,7 +240,21 @@ class PersistWriter:
         dirty, appends = self._buf.swap()
         self._in_flight = True  # 在飞窗口:缓冲已空但未持久,barrier 快路径据此不放行
         try:
-            await self._persister.flush(dirty, appends)
+            # 长时间故障可能积压大量私信。每次只在一个短事务内写一小段，
+            # 让出前释放连接和写锁，余额事务可以插入。重试时已完成的部分按幂等键去重。
+            items = chain(dirty.items(), ((None, event) for event in appends))
+            for index, chunk in enumerate(batched(items, _CHUNK_SIZE)):
+                if index:
+                    await asyncio.sleep(0)
+                states = {key: value for key, value in chunk if key is not None}
+                events = [value for key, value in chunk if key is None]
+                async with asyncio.timeout(max(1.0, self._drain_timeout)):
+                    # 补亮依赖对应的牌谱已存在，其他延迟写无需等资金日志。
+                    if self.wait_settlements and any(isinstance(e, ShownCardsWrite) for e in (*events, *states.values())):
+                        await self.wait_settlements()
+                    await self._persister.flush(states, events)
+            if self.recovery:
+                await self.recovery.clear()
         except asyncio.CancelledError:
             # 关闭取消落在 flush 半途(批已 swap 出、未落库):先回灌再 re-raise,使后续 drain 能补落,
             # 否则这批「已对玩家生效、未落库」的写静默丢失(db.md drain 红线)。drain 在写者 task 收割后单线
@@ -221,24 +265,17 @@ class PersistWriter:
             raise
         except Exception:
             self._fail_streak += 1
+            self._buf.requeue(dirty, appends)
+            self._waiters = waiters + self._waiters
             if self._fail_streak >= self._max_retry:
-                # 毒丸:同批连续失败超阈值 → 丢批 + CRITICAL,别卡死后续(留人工介入);清计数继续下批。
-                # 等待者 resolve False:其等的数据已随批丢弃,继续等永不可达——如实报失败(0073)。
-                # 须连同 self._waiters(**在飞期间**经 barrier 慢路径新登记者)一并 False:否则它们
-                # 会被下一轮空缓冲 flush 误 resolve True(数据已灭而 DB 未追平,复活 N1 陈旧读);
-                # 过杀安全——若其目标写恰在毒丸后的新缓冲,fail-closed 只多一次 INTERNAL 重试(0073 复审抓修)。
-                log.critical(
-                    "delayDB poison batch: %d state writes + %d event writes failed %d times in a row, dropped",
-                    len(dirty), len(appends), self._fail_streak,
-                )
-                self._fail_streak = 0
-                in_flight_waiters, self._waiters = self._waiters, []
-                self._resolve(waiters, False)
-                self._resolve(in_flight_waiters, False)
+                self._resolve(self._waiters, False)
+                self._waiters.clear()
+                if self._fail_streak % self._max_retry == 0:
+                    log.critical("delayed writes retained after %d failures, pending=%d",
+                                 self._fail_streak, len(self._buf))
             else:
-                self._buf.requeue(dirty, appends)  # 整批回灌,下周期重试
-                self._waiters = waiters + self._waiters  # 等待者随批继续等下一轮
-                log.error("delayDB flush failed, batch requeued (streak=%d)", self._fail_streak, exc_info=True)
+                log.error("delayDB flush failed, batch requeued (streak=%d)", self._fail_streak)
+            await self._backup()
             return True
         finally:
             self._in_flight = False
@@ -255,13 +292,19 @@ class PersistWriter:
                 fut.set_result(ok)
 
     async def drain(self) -> None:
-        # 优雅关闭终结 flush:循环 flush 直到缓冲空或超 DB_DRAIN_TIMEOUT_MS;超时 CRITICAL + 放弃(进程要退)。
+        try:
+            await self._drain()
+        finally:
+            await self._backup()
+
+    async def _drain(self) -> None:
+        # 优雅关闭终结 flush:循环 flush 直到缓冲空或超 DB_DRAIN_TIMEOUT_MS;超时将未完成批次留给下一次启动。
         # swap 一次取走整批 ⇒ 成功的 flush_once 一轮即清空;只有失败回灌才使缓冲仍非空、需重试。
         deadline = time.monotonic() + self._drain_timeout
         while not self._buf.is_empty():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                log.critical("delayDB drain timed out, %d unwritten records dropped (process exiting)", len(self._buf))
+                log.critical("delayDB drain timed out, %d unwritten records awaiting recovery", len(self._buf))
                 return
             try:
                 # deadline 必须罩住 flush 本身(0074·D):只在循环顶部判时刻,遇「DB 无响应/锁等待致单次 commit
@@ -271,7 +314,7 @@ class PersistWriter:
                 await asyncio.wait_for(self.flush_once(), timeout=remaining)
             except TimeoutError:
                 log.critical(
-                    "delayDB drain timed out mid-flush, %d unwritten records dropped (process exiting)",
+                    "delayDB drain timed out mid-flush, %d unwritten records awaiting recovery",
                     len(self._buf),
                 )
                 return

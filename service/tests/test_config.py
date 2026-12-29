@@ -1,7 +1,18 @@
 # 基础设施配置收编(0045):app/config.Settings —— DATABASE_URL env 驱动 + 安全 dev 默认。
 # 不验真实值(随本地 .env / 环境漂移),只验机制:缺省 None、env 覆盖、engine 方言回落。
 
+from contextlib import nullcontext
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+
+import pytest
+import sqlalchemy
+from alembic import context
+from alembic.config import Config
+
 import app.config
+from app import gameconfig
 from app.config import Settings
 from app.db import engine
 
@@ -22,6 +33,7 @@ def test_engine_url_falls_back_to_async_sqlite(monkeypatch):
     monkeypatch.setattr(app.config.settings, "DATABASE_URL", None)
     assert engine.database_url() == engine.DEFAULT_DATABASE_URL
     assert engine.database_url().startswith("sqlite+aiosqlite")
+    assert engine.database_url(migration=True) == "sqlite:///./poker.db"
 
 
 def test_engine_url_uses_configured(monkeypatch):
@@ -33,6 +45,93 @@ def test_engine_url_empty_string_falls_back(monkeypatch):
     # 空串(如 .env 里 `DATABASE_URL=`)falsy → 回落默认(`or` 兜 None 与 "")。
     monkeypatch.setattr(app.config.settings, "DATABASE_URL", "")
     assert engine.database_url() == engine.DEFAULT_DATABASE_URL
+
+
+@pytest.fixture
+def production(monkeypatch):
+    monkeypatch.setattr(gameconfig.config, "APP_ENV", "production")
+    monkeypatch.setattr(app.config.settings, "DATABASE_URL", None)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("database validation must precede engine creation")
+
+    monkeypatch.setattr(engine, "create_async_engine", unexpected)
+    monkeypatch.setattr(sqlalchemy, "engine_from_config", unexpected)
+
+
+@pytest.mark.parametrize("raw", [
+    None, "", "   ", "sqlite:///wrong.db", "sqlite+aiosqlite://", "mysql://db/unit",
+    "postgresql://db/unit", "postgresql+asyncpg://db/unit", "postgresql+psycopg://",
+    "postgresql+psycopg://db/", "postgresql+psycopg://db:bad/unit",
+    "postgresql+psycopg://db:70000/unit", "postgresql+psycopg://db/unit name",
+    "invalid-connection-marker",
+])
+def test_production_rejects_invalid_target_before_engine_creation(production, monkeypatch, raw):
+    monkeypatch.setattr(app.config.settings, "DATABASE_URL", raw)
+    with pytest.raises(ValueError, match="DATABASE_URL") as exc:
+        engine.make_engine()
+    assert "invalid-connection-marker" not in str(exc.value) and exc.value.__context__ is None
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        engine.database_url(migration=True)
+
+
+def test_production_checks_explicit_overrides_and_hides_sql_parameters(production, monkeypatch):
+    raw = "postgresql+psycopg://db.invalid/unit"
+    monkeypatch.setattr(app.config.settings, "DATABASE_URL", raw)
+    for override in ("", "sqlite+aiosqlite://"):
+        with pytest.raises(ValueError, match="DATABASE_URL"):
+            engine.make_engine(override)
+
+    def capture(url, **kwargs):
+        assert url == raw and kwargs["hide_parameters"]
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    monkeypatch.setattr(engine, "create_async_engine", capture)
+    engine.make_engine()
+    assert engine.database_url("postgresql+psycopg:///unit") == "postgresql+psycopg:///unit"
+
+
+async def test_storage_cli_refuses_missing_production_database(production):
+    from scripts.storage_report import main
+
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        await main()
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_alembic_production_uses_the_same_database_guard(production, monkeypatch, offline):
+    from app.db.deployment import InstanceLock
+
+    connection = SimpleNamespace(engine=SimpleNamespace(url=object()))
+    acquired = []
+    monkeypatch.setattr(InstanceLock, "acquire", lambda self, url: acquired.append(url))
+    monkeypatch.setattr(sqlalchemy, "inspect", lambda conn: SimpleNamespace(has_table=lambda name: False))
+    path = Path(__file__).parents[1] / "alembic" / "env.py"
+    monkeypatch.setattr(context, "config", Config(), raising=False)
+    monkeypatch.setattr(context, "is_offline_mode", lambda: offline)
+    monkeypatch.setattr(context, "begin_transaction", nullcontext)
+    monkeypatch.setattr(context, "run_migrations", lambda: None)
+    observed = []
+    monkeypatch.setattr(context, "configure", lambda **kw: observed.append(kw))
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        runpy.run_path(str(path))
+    assert not observed
+
+    raw = "postgresql+psycopg://db.invalid/unit?application_name=unit%20test"
+    monkeypatch.setattr(app.config.settings, "DATABASE_URL", raw)
+
+    def capture(section, **kwargs):
+        assert section["sqlalchemy.url"] == raw and kwargs["hide_parameters"]
+        return SimpleNamespace(connect=lambda: nullcontext(connection))
+
+    monkeypatch.setattr(sqlalchemy, "engine_from_config", capture)
+    runpy.run_path(str(path))
+    if offline:
+        assert observed[0]["url"] == raw
+        assert not acquired
+    else:
+        assert observed[0]["connection"] is connection
+        assert acquired == [connection.engine.url]
 
 
 def test_env_file_read_when_no_env_var(tmp_path, monkeypatch):

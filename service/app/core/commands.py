@@ -3,6 +3,7 @@ from datetime import datetime
 
 from app.core.cards import Card
 from app.core.enums import PlayerActionType, UserStatus
+from app.core.room_limits import validate_seat_count
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,16 +14,18 @@ class Command:
 @dataclass(frozen=True, slots=True)
 class RoomCreate:
     # 建房配置:JoinRoom 到不存在的房时用它建房(见 core.md 房间生命周期)。由 shell 从 gameconfig 盖(core 不 import config);
-    # 边界(seats≥2 / 正额)由 gameconfig Field 兜。加入已存在房时忽略此配置。
+    # 在分配座位前也校验内部建房配置。加入已存在房时忽略此配置。
     small_blind: int  # 新房小盲(大盲 = 2× 派生)
     buy_in: int  # 新房默认买入额(Room.buy_in)
     seats: int  # 新房座位数(Room.seats 长度)
-    chat_history_size: int  # 新房房聊环形历史条数(Room.chat_history 的 maxlen;shell 从 ROOM_CHAT_HISTORY_SIZE 盖,0071)
     action_timeout: int = 45  # 行动倒计时秒数(只给客户端画时钟;真正的计时在 shell Timer)
     rit_timeout: int = 12  # 发两次表态窗口秒数(core 用它排 Timer)
     next_hand_delay: int = 0  # 两手之间等几秒自动开下一手(0117;0 = 不自动,旧行为)
     buy_in_min: int = 1  # 买入下限(0128;MIN_BUY_IN)
     buy_in_max: int = 1_000_000_000  # 买入上限 / 桌上筹码上限(0128;MAX_BUY_IN)
+
+    def __post_init__(self) -> None:
+        validate_seat_count(self.seats)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,22 +51,29 @@ class SitDown(Command):
 class BuyIn(Command):
     seat: int  # 要充值的座位
     amount: int  # 从全局积分转入座位筹码的额度
+    expected_points: int = 0  # 默认首次买入。补码需带用户确认时看到的座位筹码
 
 
 @dataclass(frozen=True, slots=True)
 class SetUserStatus(Command):
     status: UserStatus  # 请求的新状态
     seat: int | None = None  # 涉及就座时的目标座位
+    config_version: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TransferHost(Command):
+    target: str
 
 
 @dataclass(frozen=True, slots=True)
 class SetSmallBlind(Command):
-    amount: int  # 新小盲额(任何在房成员配置,无房主;见 changes/0044)
+    amount: int  # 新小盲额，限主持人在两手之间修改
 
 
 @dataclass(frozen=True, slots=True)
 class SetBuyIn(Command):
-    amount: int  # 新房间买入额(任何在房成员配置,无房主;见 changes/0044)
+    amount: int  # 新房间默认买入额
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,13 +85,9 @@ class StartHand(Command):
 
 @dataclass(frozen=True, slots=True)
 class PlayerAction(Command):
+    turn_id: str  # 操作时看到的回合标识，禁止接收方事后补盖
     action: PlayerActionType  # FOLD / CHECK / BET
     bet_amount: int | None = None  # 本街目标总额(BET 时必填)
-
-
-@dataclass(frozen=True, slots=True)
-class RoomChat(Command):
-    text: str  # 聊天内容;只读命令,产出 Broadcast(ChatMessage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,24 +133,24 @@ class RitVote(Command):
 
 @dataclass(frozen=True, slots=True)
 class SetSevenDeuce(Command):
-    enabled: bool  # 开/关 7-2 奖励(任何在房成员可改,同盲注;局中不能改)
+    enabled: bool  # 7-2 奖励
 
 
 @dataclass(frozen=True, slots=True)
 class SetAutoNext(Command):
-    enabled: bool  # 开/关「两手之间倒计时自动开下一手」(0117;关 = 各自 Ready + Start,同盲注任何人可改)
+    enabled: bool  # 自动下一手，关闭后每手都要重新准备再开局
 
 
 @dataclass(frozen=True, slots=True)
 class GrantChips(Command):
-    # 管理员批准了一张加筹码申请(0117):shell 的 REST 批准后投进来(系统命令,origin=None)。
-    # 申请记在库里(chiprequest 表),人可能在桌上、也可能在大厅;在桌上的按 0115 的规则加,不在的直接进账户。
-    target: str  # 加给谁(昵称)
+    # 大厅发放只入账户。直发或审批共用请求号，昵称只用于通知。
+    target: str
     target_uid: int
     amount: int
     admin: str  # 谁批的
     admin_uid: int
     request_id: int  # 申请号:记账的幂等键 req:<id>,同一张申请绝不加两次
+    target_account: str | None = None  # 仅供提交后通知，避免排队期间改名后发给同昵称的其他人
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,20 +167,20 @@ class ExtendNextHand(Command):
 
 @dataclass(frozen=True, slots=True)
 class SetBuyInLimits(Command):
-    # 买入限制(0128):同 SetBuyIn,任何在房成员可改、局中不能改
+    # 主持人在两手之间修改买入限制
     buy_in_min: int
     buy_in_max: int
 
 
 @dataclass(frozen=True, slots=True)
 class SendEmote(Command):
-    # 发表情(0126):只读命令,只有坐着的人能发,产 Broadcast(EmoteShown)。
+    # 仅坐着的人能发。参与本手时随广播累计一次，不持久化图片或内容。
     emote: str
 
 
 @dataclass(frozen=True, slots=True)
 class BustChoice(Command):
-    # 输光了的人怎么选(0125):add = 要补筹码(决定时间延到 3 分钟,等买入 / 管理员批);watch = 现在就起身观战。
+    # 输光后的选择。add 留出 3 分钟从账户买入，watch 现在就起身观战。
     # 离开牌桌不走这里(LeaveRoom)。
     choice: str
 

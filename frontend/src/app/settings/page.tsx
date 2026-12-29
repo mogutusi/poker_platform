@@ -6,19 +6,22 @@ import { useRouter } from "next/navigation"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import AppNav from "@/components/AppNav"
+import AvatarEditor from "@/components/media/AvatarEditor"
+import MemeLibrary from "@/components/media/MemeLibrary"
+import { mediaStore } from "@/store/media"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { changeNickname, changePassword, fetchProfile, RestError, type Profile } from "@/transport/rest"
-import { getSession, saveKUser } from "@/transport/session"
+import { availableKey, forgetDevice } from "@/transport/device"
+import { getSession } from "@/transport/session"
 import { setMe } from "@/store/room"
+import { NEW_PASSWORD_HINT, validNewPassword } from "@/utils/newPassword"
 
 /** 一个区块的操作结果:成功和失败共用一条提示条,免得三个表单各写两套。 */
 type Feedback = { ok: boolean; text: string } | null
 
 /** 昵称长度上限对齐后端 profile.py 的 _NICKNAME_MAX_LEN(超了后端只回笼统的 400)。 */
 const NICKNAME_MAX_LEN = 50
-/** K_user 是 16 字节 = 32 个十六进制字符,见 docs/transport.md §六。 */
-const K_USER_HEX_RE = /^[0-9a-fA-F]{32}$/
 
 /**
  * 两个信封端点共有的错误分层(service/docs/rest.md):401 是信封/会话的事,与业务无关;
@@ -48,7 +51,7 @@ export default function SettingsPage() {
   const [passwordBusy, setPasswordBusy] = useState(false)
   const [passwordMsg, setPasswordMsg] = useState<Feedback>(null)
 
-  const [kUser, setKUser] = useState("")
+  const [remembered, setRemembered] = useState(false)
   const [kUserMsg, setKUserMsg] = useState<Feedback>(null)
   // 会话是内存态,服务端预渲染时必然为空;放 state 里等挂载后再读,免得 SSR 与首帧对不上。
   const [rotateHint, setRotateHint] = useState(false)
@@ -95,6 +98,7 @@ export default function SettingsPage() {
       // 「我是谁」也要跟着改:昵称是判断哪个座位是我、哪条私信是我发的的键,
       // 不同步的话回牌桌会认不出自己的座位,私聊也会把自己当成别人。
       setMe(res.nickname)
+      void mediaStore()?.refresh(true)
       setNicknameMsg({ ok: true, text: `昵称已改为「${res.nickname}」。` })
     } catch (err) {
       const common = describeCommon(err)
@@ -113,7 +117,7 @@ export default function SettingsPage() {
   const handlePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     setPasswordMsg(null)
-    if (!newPassword) return setPasswordMsg({ ok: false, text: "新密码不能为空。" })
+    if (!validNewPassword(newPassword)) return setPasswordMsg({ ok: false, text: NEW_PASSWORD_HINT })
 
     setPasswordBusy(true)
     try {
@@ -128,26 +132,29 @@ export default function SettingsPage() {
       if (common) setPasswordMsg({ ok: false, text: common })
       else if (err instanceof RestError && err.status === 403)
         setPasswordMsg({ ok: false, text: "旧密码不对(或这个账号没有启用密码登录)。" })
+      else if (err instanceof RestError && err.status === 400)
+        setPasswordMsg({ ok: false, text: "请选择更难猜的新密码，避免使用常见密码或账号名加数字。" })
       else setPasswordMsg({ ok: false, text: "请求被拒,检查两个密码框再试。" })
     } finally {
       setPasswordBusy(false)
     }
   }
 
-  const handleKUser = (e: React.FormEvent) => {
-    e.preventDefault()
-    setKUserMsg(null)
-    const hex = kUser.trim()
-    // saveKUser 自己也会校验长度,但它的报错是给开发者看的;这里先自查一遍好给人话。
-    if (!K_USER_HEX_RE.test(hex)) return setKUserMsg({ ok: false, text: "要 32 个十六进制字符(0-9 a-f)。" })
-    try {
-      saveKUser(hex)
-      setKUser("")
-      // K_user 只在登录握手时用,换钥不影响手上这个会话——说清楚,免得用户以为要立刻重登。
-      setKUserMsg({ ok: true, text: "新钥匙已存到本机。当前会话不受影响,下次登录起生效。" })
-    } catch {
-      setKUserMsg({ ok: false, text: "这把钥匙存不下,确认是管理员发的那 32 位十六进制。" })
+  useEffect(() => {
+    if (!profile) return
+    const sync = () => setRemembered(availableKey(profile.name) === "remembered")
+    sync()
+    window.addEventListener("storage", sync)
+    return () => window.removeEventListener("storage", sync)
+  }, [profile])
+
+  const handleForget = () => {
+    if (!profile || !forgetDevice(profile.name, "remembered")) {
+      setKUserMsg({ ok: false, text: "无法清除登录密钥，请清除此站点的浏览器存储。" })
+      return
     }
+    setRemembered(false)
+    setKUserMsg({ ok: true, text: "已忘记此设备。当前会话仍有效，下次登录请重新输入密钥。" })
   }
 
   return (
@@ -185,12 +192,17 @@ export default function SettingsPage() {
         <Card className="border-2 border-primary/30 bg-card/95 p-5 shadow-xl">
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Profile</p>
           <p className="mb-4 text-lg font-semibold text-primary">我的资料</p>
+          {profile && <AvatarEditor nickname={profile.nickname} />}
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="昵称" value={profile?.nickname} />
             <Field label="账号名" value={profile?.name} />
             {/* 这是结算后的全局积分,不是桌上筹码——桌上那份只在 StateSnapshot 里 */}
             <Field label="结算积分" value={profile ? profile.points.toLocaleString() : undefined} />
           </div>
+        </Card>
+
+        <Card className="border-2 border-primary/30 bg-card/95 p-5 shadow-xl">
+          <MemeLibrary />
         </Card>
 
         {/* 改昵称 */}
@@ -229,8 +241,8 @@ export default function SettingsPage() {
         <Card className="border-2 border-primary/30 bg-card/95 p-5 shadow-xl">
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Password</p>
           <p className="text-lg font-semibold text-primary">修改密码</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            要填旧密码:光有会话改不动密码,盗到会话的人也就锁不死你。改完会把你在其它设备上的登录一并退出。
+          <p id="new-password-hint" className="mt-1 text-xs text-muted-foreground">
+            {NEW_PASSWORD_HINT} 请避开常见密码。修改后，其它设备会退出登录。
           </p>
           <form onSubmit={handlePassword} className="mt-4 grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
@@ -240,6 +252,7 @@ export default function SettingsPage() {
               <Input
                 id="old-password"
                 type="password"
+                required
                 autoComplete="current-password"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
@@ -254,6 +267,8 @@ export default function SettingsPage() {
               <Input
                 id="new-password"
                 type="password"
+                required
+                aria-describedby="new-password-hint"
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -279,8 +294,8 @@ export default function SettingsPage() {
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">K_user</p>
           <p className="text-lg font-semibold text-primary">更换 K_user 密钥</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            K_user 是管理员带外发给你的 32 位十六进制密钥,登录握手要用它,与密码是两回事。
-            管理员每周轮换一次;换过之后不在这里更新本地这把,下次登录就登不进去。
+            管理员通常每 90 天更换一次密钥。下次登录时输入账号，选择“换一把 K_user 密钥”，
+            再输入新的 32 位十六进制密钥。登录成功后，浏览器才会替换此账号的旧密钥。
           </p>
           {rotateHint && (
             // 登录时服务器是用宽限期内的旧钥认出你的,宽限期一过这把就废了。
@@ -288,27 +303,12 @@ export default function SettingsPage() {
               你这次登录用的是旧钥匙,请尽快向管理员要新的换上。
             </p>
           )}
-          <form onSubmit={handleKUser} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex-1 space-y-2">
-              <Label htmlFor="kuser" className="text-xs uppercase tracking-[0.18em] text-muted-foreground">
-                新 K_user
-              </Label>
-              <Input
-                id="kuser"
-                type="password"
-                value={kUser}
-                onChange={(e) => setKUser(e.target.value)}
-                placeholder="32 位十六进制"
-                className="h-10 border-primary/40 bg-black/30 font-mono"
-              />
+          {remembered && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">浏览器已记住此账号的密钥，退出后仍保留。</p>
+              <Button type="button" variant="outline" onClick={handleForget}>忘记此设备</Button>
             </div>
-            <Button
-              type="submit"
-              className="h-10 bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
-            >
-              保存密钥
-            </Button>
-          </form>
+          )}
           <Notice msg={kUserMsg} />
         </Card>
       </div>

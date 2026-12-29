@@ -5,12 +5,16 @@
 import asyncio
 import secrets
 import time
+from unittest.mock import AsyncMock
+
+import pytest
+from starlette.datastructures import Headers
 
 from sqlalchemy.pool import StaticPool
 
 from app import gameconfig
 from app.auth.channel import SecureChannel
-from app.auth.session import Session
+from app.auth.session import SessionStore
 from app.core.commands import Connect, Disconnect
 from app.core.domain import UserState
 from app.core.enums import UserStatus
@@ -22,9 +26,9 @@ from app.shell.sender import sender_loop
 from app.wire.server import StateSnapshot, UserStatusChanged
 from tests.builders import make_world, room_with
 from tests.shell._fakes import FakeWS, Shell
+from tests.shell._ws_auth import ProvingWS, make_proof
 
 _MAX = gameconfig.WS_FRAME_MAX_BYTES
-_FAR_FUTURE = 1e12  # 会话 exp:测试期不过期
 
 
 def _world():
@@ -96,19 +100,22 @@ async def test_sender_seals_outbound_and_client_opens_in_order():
 
 
 async def test_encrypted_frame_flows_through_pipeline():
-    token = secrets.token_bytes(32)
-    server_ch = SecureChannel.derive(token, _MAX)
-    client_ch = _client_channel(token)
+    sid, session = SessionStore(3600).create("alice", "alice", time.time() - 120, uid=1)
+    original_expiry = session.expires_at
+    server_ch = _channel_for(session)
+    client_ch = _client_channel(session.token)
     world = _world()
     sh = Shell(world)
     gl = asyncio.create_task(sh.gameloop.run())
-    conn = Connection.create(nick="alice", session_id="s1", ws=FakeWS(), channel=server_ch)
+    conn = Connection.create(nick="alice", session_id=sid, ws=FakeWS(), channel=server_ch, session=session)
     rx = asyncio.create_task(run_receiver(conn, sh.conns, sh.inbox, sh.timer, _sm(), world, sh.persist))
     try:
         # 初始 Connect(alice 预置在房在线)→ 顶替快照;等它先 seal 出去(sent_bytes[0])
         await _settle(lambda: len(conn.ws.sent_bytes) >= 1)
+        assert session.expires_at == original_expiry
         conn.ws.feed_bytes(client_ch.seal(b'{"type":"sit_down","seat":0}'))  # 客户端加密一帧
         await _settle(lambda: len(conn.ws.sent_bytes) >= 2)
+        assert session.expires_at > original_expiry and session.channel is server_ch
         assert world.rooms["r1"].users_in_room["alice"] is UserStatus.SITTING_IN  # reduce 真改 world(帧被正确解密)
         decoded = _open_ordered(client_ch, conn.ws.sent_bytes)  # 按序解密两帧
         StateSnapshot.model_validate_json(decoded[0])  # 首帧 = 顶替快照
@@ -145,8 +152,8 @@ async def test_forged_frame_closes_connection_and_posts_disconnect():
 
 def test_channel_for_caches_on_session():
     # _channel_for 首次派生并缓存在 Session 上,再取复用同一实例(seq 逐会话连续,不逐连接重置)。
-    token = secrets.token_bytes(32)
-    session = Session(name="alice", nickname="alice", token=token, expires_at=_FAR_FUTURE)
+    _, session = SessionStore(gameconfig.SESSION_TTL_SECONDS).create("alice", "alice", time.time(), uid=1)
+    token = session.token
     assert session.channel is None
     ch1 = _channel_for(session)
     assert session.channel is ch1  # 缓存
@@ -158,8 +165,8 @@ def test_channel_for_caches_on_session():
 
 def test_replay_across_reconnect_blocked_by_session_seq():
     # 逐会话 seq 的价值:重连复用同一会话信道 ⇒ 旧帧 seq 不新被 stale_seq 挡(若逐连接重置则可重放)。
-    token = secrets.token_bytes(32)
-    session = Session(name="alice", nickname="alice", token=token, expires_at=_FAR_FUTURE)
+    _, session = SessionStore(gameconfig.SESSION_TTL_SECONDS).create("alice", "alice", time.time(), uid=1)
+    token = session.token
     client = _client_channel(token)
     server_ch = _channel_for(session)  # 首连
     frame1 = client.seal(b'{"type":"leave_room"}')
@@ -204,19 +211,193 @@ async def test_secure_ws_unknown_sid_rejected():
     assert shell.conns.online_nicks() == set()  # 未建/登记任何连接
 
 
-async def test_secure_ws_valid_sid_builds_encrypted_connection():
+async def test_secure_ws_valid_sid_builds_encrypted_connection(monkeypatch):
+    async def identity(_sm, name):
+        return (1, name)
+
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", identity)
     # 有效 sid → 查会话 → get-or-derive 会话信道 → 建 Connection(channel 非 None)→ run_receiver 登记。
     app = create_app()
     shell = app.state.shell
-    sid, session = shell.session_store.create("alice", "alice", time.time())  # 铸一条会话
-    ws = FakeWS()
+    sid, session = shell.session_store.create("alice", "alice", time.time(), uid=1, confirmed=False)
+    ws = ProvingWS(sid, session)
     task = asyncio.create_task(_ws_endpoint(app)(ws, sid=sid))
     try:
         await _settle(lambda: shell.conns.get("alice") is not None)  # 连接已登记
         conn = shell.conns.get("alice")
         assert conn is not None and conn.channel is not None  # 加密连接(非明文)
+        assert conn.uid == 1 and conn.account == "alice"
+        assert session.confirmed and ws.sent_bytes[1] == ws.expected_ready
         assert conn.channel is session.channel  # 引用会话信道(_channel_for 缓存,跨重连复用)
         assert ws.accepted and not ws.closed  # 已 accept、未被拒
     finally:
         await ws.close()  # 唤醒 receive_bytes → run_receiver 干净退出
+        await _shutdown(task)
+
+
+async def test_ws_rejects_stale_identity_before_displacing_any_connection(monkeypatch):
+    app = create_app()
+    shell = app.state.shell
+    sid, session = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    _, live = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    original = Connection.create("seat", "other", FakeWS(), session=live)
+    shell.conns.register(original)
+
+    async def identity(_sm, name):
+        assert name == "alice"
+        return 2, "seat"
+
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", identity)
+    ws = ProvingWS(sid, session)
+    await _ws_endpoint(app)(ws, sid=sid)
+    assert ws.closed and ws.close_code == 4401
+    assert shell.conns.get("seat") is original and shell.inbox.empty()
+
+
+@pytest.mark.parametrize("case", ["bad-tag", "truncated", "business", "wrong-sid", "stale-challenge", "timeout", "text"])
+async def test_sid_without_valid_proof_never_touches_live_connection_or_sequence(case, monkeypatch):
+    identity = AsyncMock()
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", identity)
+    app = create_app()
+    shell = app.state.shell
+    sid, session = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    original = Connection.create("seat", sid, FakeWS(), session=session, channel=_channel_for(session))
+    shell.conns.register(original)
+    ws = FakeWS()
+    if case == "timeout":
+        monkeypatch.setattr(gameconfig.config, "WS_HANDSHAKE_SECONDS", 0.05)
+    task = asyncio.create_task(_ws_endpoint(app)(ws, sid=sid))
+    business = _client_channel(session.token).seal(b'{"type":"leave_room"}')
+    try:
+        assert await _settle(lambda: ws.sent_bytes)
+        challenge, = ws.sent_bytes
+        assert len(challenge) == 32
+        assert shell.conns.is_current(original) and shell.inbox.empty()
+        if case == "text":
+            ws.feed("hello")
+        elif case != "timeout":
+            proof, _ = make_proof(session, sid, challenge)
+            ws.feed_bytes({
+                "bad-tag": proof[:-1] + bytes([proof[-1] ^ 1]),
+                "truncated": proof[:-1],
+                "business": business,
+                "wrong-sid": make_proof(session, sid + "x", challenge)[0],
+                "stale-challenge": make_proof(session, sid, bytes(32))[0],
+            }[case])
+        await asyncio.wait_for(task, 1)
+        assert ws.close_code == 4401 and len(ws.sent_bytes) == 1
+        assert shell.conns.is_current(original) and not original.ws.closed
+        assert original.outbound.empty() and shell.inbox.empty()
+        assert original.channel.open(business) == b'{"type":"leave_room"}'
+        identity.assert_not_awaited()
+    finally:
+        await _shutdown(task)
+
+
+@pytest.mark.parametrize("origin, allowed", [
+    ("http://localhost:8000", True),
+    ("http://localhost:3000", True),
+    ("null", False),
+    ("http://localhost:3001", False),
+])
+async def test_origin_before_sending_challenge(origin, allowed, monkeypatch):
+    monkeypatch.setattr("app.config.settings.CORS_ORIGINS", "http://localhost:3000")
+    app = create_app()
+    sid, _ = app.state.shell.session_store.create("alice", "seat", time.time(), uid=1)
+    ws = FakeWS()
+    ws.headers = Headers({"origin": origin, "host": "localhost:8000"})
+    ws.feed_bytes(b"bad")
+    await _ws_endpoint(app)(ws, sid=sid)
+    assert ws.close_code == 4401
+    assert bool(ws.sent_bytes) is allowed
+
+
+@pytest.mark.parametrize("stage", ["challenge", "database", "ready"])
+async def test_revoked_mid_handshake_cannot_activate_or_displace(stage, monkeypatch):
+    app = create_app()
+    shell = app.state.shell
+    sid, session = shell.session_store.create("alice", "seat", time.time(), uid=1, confirmed=False)
+    _, live = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    original = Connection.create("seat", "other", FakeWS(), session=live)
+    shell.conns.register(original)
+
+    class RevokingWS(ProvingWS):
+        async def send_bytes(self, data):
+            await super().send_bytes(data)
+            if stage == ("challenge" if len(self.sent_bytes) == 1 else "ready"):
+                shell.session_store.revoke(sid)
+
+    async def identity(_sm, name):
+        if stage == "database":
+            shell.session_store.revoke(sid)
+        return (1, "seat")
+
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", identity)
+    ws = RevokingWS(sid, session)
+    await _ws_endpoint(app)(ws, sid=sid)
+    assert ws.close_code == 4401 and session.channel is None and not session.confirmed
+    assert shell.conns.is_current(original) and not original.ws.closed and shell.inbox.empty()
+
+
+async def test_invalid_input_and_reconnect_join_do_not_extend_session(monkeypatch):
+    monkeypatch.setattr(gameconfig.config, "ONLY_ROOM", "")
+    sid, session = SessionStore(3600).create("alice", "alice", time.time() - 120, uid=1)
+    expiry = session.expires_at
+    conn = Connection.create(nick="alice", session_id=sid, ws=FakeWS(), channel=_channel_for(session), session=session)
+    client = _client_channel(session.token)
+    world = _world()
+    sh = Shell(world)
+    rx = asyncio.create_task(run_receiver(conn, sh.conns, sh.inbox, sh.timer, _sm(), world, sh.persist))
+    try:
+        conn.ws.feed_bytes(client.seal(b'{"type":"unknown"}'))
+        conn.ws.feed_bytes(client.seal(b'{"type":"join_room","room":"r1"}'))
+        assert await _settle(lambda: sh.inbox.qsize() == 2)  # Connect 和 LoadRoom
+        assert session.expires_at == expiry
+    finally:
+        await _shutdown(rx)
+
+
+async def test_idle_socket_rechecks_renewed_deadline_and_eventually_expires(monkeypatch):
+    from tests.rest._sealed import seal_req
+
+    app = create_app()
+    shell = app.state.shell
+    sid, session = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    session.expires_at = time.time() + 0.25
+    session.absolute_expires_at = time.time() + 0.8
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", AsyncMock(return_value=(1, "seat")))
+    ws = ProvingWS(sid, session)
+    task = asyncio.create_task(_ws_endpoint(app)(ws, sid=sid))
+    try:
+        assert await _settle(lambda: shell.conns.get("seat") is not None)
+        original = session.expires_at
+        renew = next(route.endpoint for route in app.routes if route.path == "/user/renew")
+        await renew(seal_req("/user/renew", sid, session, 1, {}))
+        assert session.expires_at == session.absolute_expires_at
+        await asyncio.sleep(max(0, original - time.time()) + 0.05)
+        assert not ws.closed
+        await asyncio.wait_for(task, 2)
+        assert ws.close_code == 4401 and shell.conns.get("seat") is None
+    finally:
+        await _shutdown(task)
+
+
+@pytest.mark.parametrize("reason", ["revoke", "expiry"])
+async def test_idle_socket_closes_even_without_inbound_or_outbound_frames(reason, monkeypatch):
+    app = create_app()
+    shell = app.state.shell
+    sid, session = shell.session_store.create("alice", "seat", time.time(), uid=1)
+    if reason == "expiry":
+        session.expires_at = time.time() + 0.1
+    monkeypatch.setattr("app.shell.lifespan.load_identity_by_name", AsyncMock(return_value=(1, "seat")))
+    ws = ProvingWS(sid, session)
+    task = asyncio.create_task(_ws_endpoint(app)(ws, sid=sid))
+    try:
+        assert await _settle(lambda: shell.conns.get("seat") is not None)
+        if reason == "revoke":
+            assert shell.session_store.revoke(sid)
+        await asyncio.wait_for(task, 1)
+        assert ws.close_code == 4401
+        assert shell.conns.get("seat") is None
+    finally:
         await _shutdown(task)

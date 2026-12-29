@@ -33,7 +33,7 @@ export default function ShowCardsBar({
   const [mucked, setMucked] = useState(false)
   const cardText = (i: 0 | 1) => <b className={red(hole[i]) ? "text-red-400" : "text-white"}>{label(hole[i])}</b>
   const btn =
-    "h-10 shrink-0 whitespace-nowrap rounded-lg border px-2.5 text-sm transition-colors disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-white/[0.02] disabled:text-slate-500 disabled:opacity-60"
+    "h-10 shrink-0 whitespace-nowrap rounded-lg border px-2 text-sm transition-colors disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-white/[0.02] disabled:text-slate-500 disabled:opacity-60 sm:px-2.5"
 
   if (midHand) {
     const showing: 0 | 1 | null = shown[0] ? 0 : shown[1] ? 1 : null
@@ -43,7 +43,7 @@ export default function ShowCardsBar({
         title={
           enabled ? "单挑中:可以亮一张给对面看,再点收回(收回后只能再亮同一张)" : "只有单挑(只剩两个人)时才能亮牌"
         }
-        className="flex shrink-0 flex-nowrap items-center gap-1.5 rounded-xl border border-amber-400/30 bg-black/70 p-1.5"
+        className="flex max-w-full items-center gap-1 rounded-xl border border-amber-400/30 bg-black/70 p-0.5 lg:gap-1.5 lg:p-1.5"
       >
         {([0, 1] as const).map((i) =>
           showing === i ? (
@@ -90,13 +90,13 @@ export default function ShowCardsBar({
   return (
     <div
       data-testid="show-cards-bar"
-      className="flex shrink-0 flex-nowrap items-center gap-1.5 rounded-xl border border-amber-400/40 bg-black/70 p-1.5"
+      className="flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-amber-400/40 bg-black/70 p-1 sm:gap-1.5 sm:p-1.5"
     >
       <button
         type="button"
         data-show-card="both"
         onClick={() => showCards([0, 1])}
-        className="h-10 shrink-0 whitespace-nowrap rounded-lg bg-amber-400 px-3 font-condensed text-base font-bold text-black hover:brightness-110"
+        className="h-10 shrink-0 whitespace-nowrap rounded-lg bg-amber-400 px-2 font-condensed text-base font-bold text-black hover:brightness-110 sm:px-3"
       >
         亮牌
       </button>
@@ -106,7 +106,7 @@ export default function ShowCardsBar({
         type="button"
         data-show-card="muck"
         onClick={() => setMucked(true)}
-        className="h-10 rounded-lg px-2 text-xs text-slate-400 hover:text-slate-200"
+        className="h-10 whitespace-nowrap rounded-lg px-2 text-xs text-slate-400 hover:text-slate-200"
       >
         盖牌
       </button>

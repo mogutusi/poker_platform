@@ -6,11 +6,13 @@ aiosqlite 内存库(StaticPool 共享单连接 + make_engine 装 PRAGMA foreign_
 """
 
 import asyncio
+from dataclasses import replace
 
 from sqlalchemy import func, select
 from sqlalchemy.pool import StaticPool
 
 from app import gameconfig
+from app.core.turn import turn_id
 from app.core.commands import BuyIn, JoinRoom, PlayerAction, RoomCreate, SitDown, StartHand
 from app.core.enums import PlayerActionType
 from app.db.engine import create_all, make_engine, make_sessionmaker
@@ -50,7 +52,7 @@ async def _dev_shell(engine=None):
 
 
 # ── DevShell.setup:种子 dev 用户进 DB,world 起步为空(连接 join_room 才载入,见 0030)──
-async def test_setup_seeds_db_with_empty_world():
+async def test_setup_seeds_db_with_empty_world(dev_accounts):
     shell = await _dev_shell()
     assert shell.world.users == {}  # 无预置用户
     assert shell.world.rooms == {}  # 无静态预置房(动态房:join 才建 / 空则消失,见 0049)
@@ -61,7 +63,7 @@ async def test_setup_seeds_db_with_empty_world():
 
 
 # ── 种子幂等:同 engine 再 setup 不重置 DB 积分(模拟重启承接上次落库)──
-async def test_setup_idempotent_preserves_points():
+async def test_setup_idempotent_preserves_points(dev_accounts):
     eng = _mem_engine()
     await _dev_shell(engine=eng)
     sm = make_sessionmaker(eng)
@@ -74,26 +76,26 @@ async def test_setup_idempotent_preserves_points():
 
 
 # ── 端到端状态写:join_room 载入 → 买入 → PointsWrite → DB User.points UPDATE ──
-async def test_e2e_buyin_persists_points_to_db():
+async def test_e2e_buyin_persists_points_to_db(dev_accounts):
     shell = await _dev_shell()
     amount = 100
     # alice 连接进大厅 → join_room 载入(直接驱动 JoinRoom 命令,等价 Receiver 读 DB 富化 + 盖建房配置后的产物)。
     # 房不存在 → 用 create 建房(动态房,0049)。
-    shell.gameloop.handle(
+    await shell.gameloop.handle(
         JoinRoom(
             origin="alice", room=gameconfig.DEV_ROOM, uid=1, loaded=gameconfig.DEV_START_POINTS,
-            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS, gameconfig.ROOM_CHAT_HISTORY_SIZE),
+            create=RoomCreate(gameconfig.DEV_SMALL_BLIND, gameconfig.DEV_BUY_IN, gameconfig.DEV_SEATS),
         )
     )
-    shell.gameloop.handle(SitDown(origin="alice", seat=0))
-    shell.gameloop.handle(BuyIn(origin="alice", seat=0, amount=amount))
+    await shell.gameloop.handle(SitDown(origin="alice", seat=0))
+    await shell.gameloop.handle(BuyIn(origin="alice", seat=0, amount=amount))
     await shell.persistwriter.flush_once()
     async with shell.sessionmaker() as s:
         assert (await s.get(User, 1)).points == gameconfig.DEV_START_POINTS - amount
 
 
 # ── 全链:真 dev shell + Receiver,connect → join_room(读 DB)→ sit → buy → 内存先生效 + 落 DB ──
-async def test_e2e_connect_join_buy_through_dev_shell():
+async def test_e2e_connect_join_buy_through_dev_shell(dev_accounts):
     shell = await _dev_shell()
     gl = asyncio.create_task(shell.gameloop.run())  # 只起 gameloop(persistwriter 手动 flush 求确定性)
     conn = Connection.create(nick="alice", session_id="alice", ws=FakeWS())
@@ -123,19 +125,19 @@ async def test_e2e_connect_join_buy_through_dev_shell():
 
 
 # ── 端到端事件写:一手牌经 gameloop(dispatch 盖 end_time)→ HandRecord+participants 落 DB ──
-async def test_e2e_hand_record_persists_to_db():
+async def test_e2e_hand_record_persists_to_db(dev_accounts):
     world = make_table(
         {0: seat("alice", 100, new_here=False), 1: seat("bob", 100, new_here=False)},
         room_name="r1",
     )
-    world.users["alice"].uid = 1  # 真账号 id 自 1 起(非 make_table 的 enumerate 0);DB 种子由下方从 world 派生,二者同源
-    world.users["bob"].uid = 2
+    world.users["alice"] = replace(world.users["alice"], uid=1)  # DB 账号 id 从 1 开始
+    world.users["bob"] = replace(world.users["bob"], uid=2)
     sm = await _seed_users_from_world(world)  # DB 种子 uid 取自 world——不会与参与者 uid 悄悄漂移
     gameloop, writer = _harness(world, sm)
-    gameloop.handle(StartHand(origin="alice", seat=0, started_at=T0, deck=list(DECK)))
+    await gameloop.handle(StartHand(origin="alice", seat=0, started_at=T0, deck=list(DECK)))
     hand = world.rooms["r1"].hand
     actor = hand.players[hand.acting_position].nickname
-    gameloop.handle(PlayerAction(origin=actor, action=PlayerActionType.FOLD))  # 弃牌 → 只剩一人 → 手结束
+    await gameloop.handle(PlayerAction(origin=actor, turn_id=turn_id("r1", hand), action=PlayerActionType.FOLD))  # 弃牌 → 只剩一人 → 手结束
     await writer.flush_once()
     expected_uids = {world.users["alice"].uid, world.users["bob"].uid}
     async with sm() as s:

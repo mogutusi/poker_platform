@@ -32,3 +32,10 @@ count.py
 
 # 注:曾有一揽子 `*.json`(原型期遗留)——会把合法的生成产物(如 frontend/crypto-test-vectors.json)
 # 静默挡在 git 外,0069 移除;要忽略的 json 逐个点名。
+
+# Local recovery queue. Never commit game or message payloads.
+.poker-recovery/
+
+# 仅发布与核验清单配套的 Windows 启动器包。
+/dist/*
+!/dist/PokerVerify-windows-amd64.zip

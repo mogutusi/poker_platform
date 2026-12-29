@@ -3,13 +3,18 @@
 # QueueHandler 兜尾留待实测尾延迟再上,届时只动 setup_logging,业务 log.*() 不变)。
 
 import contextvars
+import time
+from threading import Lock
+
+from app import gameconfig
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 from typing import Any
 
 # GameLoop 边界绑定的关联字段(room/nick/cmd_type/hand_seq/hand_epoch),该命令处理期间所有日志自动带上。
-# 单线程 asyncio:GameLoop.handle 全程无 await,bind→reset 不与他协程上下文交错(contextvars 本就按上下文隔离)。
+# contextvars 按任务隔离，GameLoop 等待余额事务时不会把关联字段带进其他请求。
 _log_context: "contextvars.ContextVar[dict[str, Any]]" = contextvars.ContextVar("log_context", default={})
 
 
@@ -67,6 +72,38 @@ class _ConsoleFormatter(logging.Formatter):
         return line
 
 
+class _LogBudget(logging.Filter):
+    """给整个应用日志处理器限流。资金流水和恢复日志不经过这里。"""
+    def __init__(self):
+        super().__init__()
+        self.lock = Lock()
+        self.start = time.monotonic()
+        self.count = 0
+        self.suppressed = 0
+
+    def filter(self, record):
+        now = time.monotonic()
+        with self.lock:
+            if now - self.start >= 60:
+                self.count = self.suppressed = 0
+                self.start = now
+            self.count += 1
+            if self.count <= gameconfig.LOG_MAX_PER_MINUTE:
+                return True
+            self.suppressed += 1
+            if self.suppressed == 1:
+                # Python 3.12 允许只替换当前 handler 的记录。不要递归记录限流警告。
+                return logging.LogRecord("app.log", logging.CRITICAL, "", 0,
+                                         "application log rate limit reached, suppressing until next minute",
+                                         (), None)
+            return False
+
+
+def log_suppressed() -> int:
+    return sum(f.suppressed for handler in logging.getLogger().handlers for f in handler.filters
+               if isinstance(f, _LogBudget) and time.monotonic() - f.start < 60)
+
+
 def setup_logging(level: str, fmt: str, file: str = "") -> None:
     # 进程启动配一次(lifespan 启动序,见 connection.md「配置日志」):root 级别 + 单 handler(file 或 stderr)+ 格式
     # + 关联字段 filter。幂等:重配前清旧 handler(避免重复叠加)。失败降级不在此——配置失败应启动即报错。
@@ -75,8 +112,10 @@ def setup_logging(level: str, fmt: str, file: str = "") -> None:
     for old in list(root.handlers):
         root.removeHandler(old)
     handler: logging.Handler = (
-        logging.FileHandler(file, encoding="utf-8") if file else logging.StreamHandler(sys.stderr)
+        RotatingFileHandler(file, maxBytes=gameconfig.LOG_FILE_MAX_BYTES, backupCount=gameconfig.LOG_FILE_BACKUPS, encoding="utf-8")
+        if file else logging.StreamHandler(sys.stderr)
     )
     handler.setFormatter(_JsonFormatter() if fmt == "json" else _ConsoleFormatter())
+    handler.addFilter(_LogBudget())
     handler.addFilter(_ContextFilter())  # handler 级:本 handler 处理的所有 record(含子 logger 传播来的)都拍字段
     root.addHandler(handler)

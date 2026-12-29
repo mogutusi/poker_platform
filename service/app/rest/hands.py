@@ -1,7 +1,5 @@
-# REST 手牌历史(rest.md §手牌历史)。GET /hands?user=&limit=&before= → [HandRecordView],新→旧游标分页。
-#
-# 读 DB 的手牌记录(delayDB 事件写追加);**隐私内建**:HandRecord/HandParticipant 只存结果(uid + 初/末筹码 + 池额),
-# hole_cards/deck 从不落库(core.md 不变量 3 / models.py)——历史看输赢、看不到底牌。游标 = HandRecord.id(单调唯一);
+# REST 手牌历史。每手与余额事务一起提交。HandParticipantDetail 的底牌按本人和已公开牌过滤。
+# 新到旧游标分页，游标为 HandRecord.id。
 # user 过滤按参与者;room 过滤按 HandRecord.room 列(0052 加列,健壮免 dedupe_key LIKE)。
 # **走加密信封**(0094 收编):POST + `{sid, frame}`,内层参数 `{room?, user?, before?, limit?}`,响应 `{"hands": [...]}`。
 # 「解密即认证」⇒ 未登录者读不到任何人的手牌流水——登录是唯一暴露在外的入口(auth.md §加密信道)。
@@ -18,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import gameconfig
 from app.auth.session import SessionStore
 from app.db.queries import list_hands, load_hand_details, load_shown_cards, load_user_by_nick
-from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_response
+from app.rest.cpu import run_cpu
+from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_for_token, seal_response
 
 
 class HandParticipantView(BaseModel):
@@ -30,7 +29,7 @@ class HandParticipantView(BaseModel):
     seat_position: int | None = None  # 本手座位(前端据此和 button_position 推 BTN/SB/BB…)
     # 底牌,如 ["As","Kd"];**只给本人,或别人亮给大家看过的**(0116 起可以只亮一张:没亮的那张为 None),其余恒为 None
     hole_cards: list[str | None] | None = None
-    showed: bool = False  # 摊牌时亮了牌
+    showed: bool = False  # 本手打到摊牌，包括盖牌。可见底牌由 hole_cards 给出。
 
 
 class HandRecordView(BaseModel):
@@ -79,7 +78,7 @@ def make_hands_router(
 
     @router.post("/hands", response_model=SecureResponse)
     async def get_hands(req: SecureRequest) -> SecureResponse:
-        session, seq, params = open_request(session_store, req, now())  # 信封不过 → 统一 401
+        session, context, params = open_request(session_store, req, now(), "/hands")  # 信封不过 → 统一 401
         room = _opt_str(params, "room")  # 按房名过滤(精确匹配 HandRecord.room 列)
         user = _opt_str(params, "user")  # 按昵称过滤:只返回该玩家参与过的手(仍含对手)
         before = _opt_positive_int(params, "before")  # 游标:只取 id < before(下一页)
@@ -92,7 +91,7 @@ def make_hands_router(
         if user is not None:
             row = await load_user_by_nick(sessionmaker, user)
             if row is None:
-                return seal_response(session, seq, {"hands": []})  # 无此用户 = 无手牌历史
+                return seal_response(session, context, {"hands": []})  # 无此用户 = 无手牌历史
             participant_uid = row[0]
         rows = await list_hands(
             sessionmaker, room=room, participant_uid=participant_uid, before_id=before, limit=limit
@@ -106,10 +105,10 @@ def make_hands_router(
             # 0116 起「亮没亮」记在 HandShown(输家可以盖牌、可以只亮一张);更早的手没有这张表的行,沿用「打到摊牌就亮」。
             hole: list[str | None] | None = None
             if d is not None and d.hole_cards:
-                if n == session.nickname:
+                if d.uid == session.uid:
                     hole = list(_split_cards(d.hole_cards))
                 elif hid in shown_cards:
-                    seen = shown_cards[hid].get(n, "")
+                    seen = shown_cards[hid].get(d.uid, "")
                     if seen:
                         hole = [None if seen[i : i + 2] == "??" else seen[i : i + 2] for i in (0, 2)]
                 elif d.showed:
@@ -139,6 +138,6 @@ def make_hands_router(
             for hid, dk, st, et, pot, ps in rows
         ]
         # mode="json" 让 datetime 变 ISO 串:信封内层是 json.dumps,原样丢 datetime 会 TypeError。
-        return seal_response(session, seq, {"hands": [v.model_dump(mode="json") for v in views]})
+        return await run_cpu(seal_for_token, session.token, context, {"hands": [v.model_dump(mode="json") for v in views]})
 
     return router

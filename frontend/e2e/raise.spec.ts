@@ -31,8 +31,8 @@ test.describe('界面上加注', () => {
       // 底池在加注前的值,用来断言服务器真的收了这一注(而不是界面自己画大了)
       const potBefore = await a.getByTestId('pot-amount').innerText()
 
-      // 输入一个明确合法的目标总额(BB=2,加到 10 远高于任何下限),然后点 Raise
-      const RAISE_TO = 10
+      // 默认 10/20 盲注，本街加到 100，最小再加注到 180。
+      const RAISE_TO = 100
       await actor!.locator('input[type="number"]').first().fill(String(RAISE_TO))
       await actor!.getByRole('button', { name: /^Raise$/ }).click()
 
@@ -44,16 +44,16 @@ test.describe('界面上加注', () => {
       await expect(a.getByTestId('action-error')).toBeHidden()
 
       // ── BUG-19 的正面用例(0088)──
-      // 别人刚大额加注(2 → 10 ⇒ last_raise_size=8),此刻合法下限是 10+8=18。**不手动填金额**
-      // 直接点 Raise:0085 之前前端会自编一个 10+BB=12 发出去,被 ILLEGAL_ACTION 拒;现在用的是
+      // 别人刚大额加注(20 → 100 ⇒ last_raise_size=80)，此刻合法下限是 100+80=180。**不手动填金额**
+      // 直接点 Raise，旧前端会自编一个 100+BB=120 发出去，被 ILLEGAL_ACTION 拒。现在用的是
       // 服务器广播的 min_raise_to。输入框的 min 也应当是这个数,而不是 callAmount*2。
       const responder = await whoActs([a, b])
       expect(responder, '加注后对手应该可以行动').not.toBeNull()
       const amountBox = responder!.locator('input[type="number"]').first()
       expect(
         await amountBox.getAttribute('min'),
-        '输入框的 min 应当是服务器给的下限(last_bet + last_raise_size = 18)',
-      ).toBe('18')
+        '输入框的 min 应当是服务器给的下限(last_bet + last_raise_size = 180)',
+      ).toBe('180')
 
       const potBeforeReraise = await a.getByTestId('pot-amount').innerText()
       await responder!.getByRole('button', { name: /^Raise$/ }).click()  // 不填金额,走服务器给的下限

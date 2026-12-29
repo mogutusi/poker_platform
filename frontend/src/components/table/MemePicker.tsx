@@ -5,10 +5,9 @@
 // 底下的「屏蔽表情」只管自己这台浏览器看不看别人的表情。
 
 import { useEffect, useRef, useState } from "react"
-import MemeImage from "@/components/table/MemeImage"
+import MemeLibrary from "@/components/media/MemeLibrary"
 import { sendEmote } from "@/store/actions"
-import { MEMES, memesHidden, setMemesHidden } from "@/utils/memes"
-import { cn } from "@/lib/utils"
+import { memesHidden, setMemesHidden } from "@/utils/memes"
 
 const COOLDOWN_MS = 1000
 
@@ -17,6 +16,7 @@ export default function MemePicker({ onHiddenChange }: { onHiddenChange?: (hidde
   const [hidden, setHidden] = useState(false)
   const [cool, setCool] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const [left, setLeft] = useState(0)
   useEffect(() => {
     const h = memesHidden()
     setHidden(h)
@@ -27,8 +27,19 @@ export default function MemePicker({ onHiddenChange }: { onHiddenChange?: (hidde
     const close = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
     }
+    const position = () => {
+      if (!box.current) return
+      const rect = box.current.getBoundingClientRect()
+      const width = Math.min(384, window.innerWidth - 24)
+      setLeft(Math.max(12, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - 12 - width)) - rect.left)
+    }
+    position()
+    window.addEventListener("resize", position)
     document.addEventListener("mousedown", close)
-    return () => document.removeEventListener("mousedown", close)
+    return () => {
+      document.removeEventListener("mousedown", close)
+      window.removeEventListener("resize", position)
+    }
   }, [open])
 
   const pick = (id: string) => {
@@ -54,27 +65,10 @@ export default function MemePicker({ onHiddenChange }: { onHiddenChange?: (hidde
       {open && (
         <div
           data-testid="meme-panel"
-          className="absolute bottom-12 left-1/2 z-50 w-[23rem] max-w-[90vw] -translate-x-1/2 rounded-xl border border-line bg-black/95 p-2 shadow-2xl"
+          style={{ left }}
+          className="absolute bottom-12 z-50 max-h-[70dvh] w-[384px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-line bg-black/95 p-3 shadow-2xl"
         >
-          <div className="grid max-h-[19rem] grid-cols-5 gap-1 overflow-y-auto pr-1">
-            {MEMES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                data-meme={m.id}
-                disabled={cool}
-                onClick={() => pick(m.id)}
-                title={m.label}
-                className={cn(
-                  "flex min-w-0 flex-col items-center gap-1 rounded-lg p-1 text-[10px] leading-tight text-slate-300 hover:bg-white/10",
-                  cool && "opacity-40",
-                )}
-              >
-                <MemeImage meme={m} size={48} />
-                <span className="line-clamp-2 w-full break-all text-center">{m.label}</span>
-              </button>
-            ))}
-          </div>
+          <MemeLibrary onSend={pick} cool={cool} />
           <label className="mt-2 flex cursor-pointer items-center gap-2 border-t border-white/10 px-1 pt-2 text-xs text-slate-300">
             <input
               type="checkbox"

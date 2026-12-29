@@ -1,15 +1,14 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { useRouter } from "next/navigation"
 import { Card } from "@/components/ui/card"
 import AppNav from "@/components/AppNav"
 import Avatar from "@/components/Avatar"
 import MiniCard from "@/components/MiniCard"
 import { HandDetailCard, formatNet, formatTime, netClass } from "@/components/HandDetailCard"
 import { cn } from "@/lib/utils"
-import { fetchHands, fetchLeaderboardStats, fetchMyStats, type HandRecord, type PlayerStats, type Ratio } from "@/transport/rest"
-import { getSession } from "@/transport/session"
+import { fetchHands, fetchMyStats, type HandRecord, type PlayerStats, type Ratio } from "@/transport/rest"
+import SessionView from "@/components/SessionView"
 
 type Period = "all" | "today"
 type Combo = PlayerStats["combos"][number]
@@ -36,46 +35,35 @@ function comboAt(i: number, j: number): string {
  * 所有数字都是服务器算的(POST /stats/me),这一页只画。
  */
 export default function StatsPage() {
-  const router = useRouter()
+  return <SessionView><MyStats /></SessionView>
+}
+
+function MyStats() {
   const [period, setPeriod] = useState<Period>("all")
-  /** 看谁的数据:null = 自己。只有后端开了本地测试开关(can_view_others)才给切换。 */
-  const [viewing, setViewing] = useState<string | null>(null)
-  const [players, setPlayers] = useState<string[]>([])
-  const [selfName, setSelfName] = useState<string | null>(null)
   const [stats, setStats] = useState<PlayerStats | null>(null)
   const [loading, setLoading] = useState(true)
+  const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!getSession()) {
-      router.replace("/")
-      return
-    }
     let alive = true
     setLoading(true)
+    setStats(null)
+    setSelected(null)
     setError(null)
-    fetchMyStats({ since: period === "today" ? startOfToday() : undefined, user: viewing ?? undefined })
+    setProgress(null)
+    fetchMyStats({ since: period === "today" ? startOfToday() : undefined }, percent => {
+      if (alive) setProgress(percent)
+      return alive
+    })
       .then((s) => alive && setStats(s))
       .catch(() => alive && setError("数据加载失败,请确认后端已启动。"))
       .finally(() => alive && setLoading(false))
     return () => {
       alive = false
     }
-  }, [period, viewing, router])
-
-  // 本地测试开关开着时,列出打过牌的人(排行榜里有的就是打过的)供切换
-  const canViewOthers = stats?.can_view_others ?? false
-  useEffect(() => {
-    if (!canViewOthers) return
-    fetchLeaderboardStats({ limit: 100 })
-      .then((rows) => setPlayers(rows.map((r) => r.nickname).sort()))
-      .catch(() => undefined)
-  }, [canViewOthers])
-  useEffect(() => setSelected(null), [viewing])
-  useEffect(() => {
-    if (stats && viewing === null) setSelfName(stats.nickname)
-  }, [stats, viewing])
+  }, [period])
 
   const cells = useMemo(() => new Map((stats?.combos ?? []).map((c) => [c.combo, c])), [stats])
   const s = stats?.summary
@@ -104,31 +92,11 @@ export default function StatsPage() {
             <div>
               <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Stats</p>
               <p className="text-lg font-semibold text-primary">
-                {viewing ? "玩家数据" : "我的数据"}
+                我的数据
                 {stats ? ` · ${stats.nickname}` : ""}
               </p>
             </div>
           </div>
-          {canViewOthers && (
-            // 本地测试用:看 AI 对手的统计。后端 DEV_STATS_ANY_USER 关掉之后这一栏自己消失。
-            <label className="flex items-center gap-2 text-xs text-muted-foreground" title="本地测试开关 DEV_STATS_ANY_USER 开着才有">
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">DEV</span>
-              查看玩家
-              <select
-                data-testid="stats-player"
-                value={viewing ?? ""}
-                onChange={(e) => setViewing(e.target.value || null)}
-                className="rounded-md border border-primary/40 bg-card px-2 py-1 text-xs text-card-foreground"
-              >
-                <option value="">我自己</option>
-                {players.filter((p) => p !== selfName).map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <div className="flex overflow-hidden rounded-md border border-primary/40" role="tablist">
             {(["all", "today"] as const).map((p) => (
               <button
@@ -154,9 +122,9 @@ export default function StatsPage() {
           </Card>
         )}
 
-        {loading && !stats ? (
+        {error ? null : loading ? (
           <Card className="border-2 border-primary/20 bg-card/95 p-10 text-center text-sm text-muted-foreground shadow-xl">
-            正在加载数据…
+            {progress == null ? "正在加载数据…" : `正在汇总历史牌局，已完成约 ${progress}%`}
           </Card>
         ) : !s || s.hands === 0 ? (
           <Card className="flex flex-col items-center gap-2 border-2 border-primary/20 bg-card/95 p-10 text-center shadow-xl">
@@ -205,6 +173,11 @@ export default function StatsPage() {
 
             <Card className="border-2 border-primary/20 bg-card/95 p-4 shadow-xl">
               <SectionTitle en="Profit" zh="盈亏曲线" />
+              {stats.graph.length < s.hands && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  按全部 {s.hands} 手累计，图中展示 {stats.graph.length} 个采样点。
+                </p>
+              )}
               <ProfitGraph points={stats.graph} />
             </Card>
 
@@ -222,7 +195,7 @@ export default function StatsPage() {
               </div>
             </div>
 
-            <HistoryList recent={stats.recent} me={stats.nickname} combo={selected} onClearCombo={() => setSelected(null)} />
+            <HistoryList recent={stats.recent} total={s.hands} me={stats.nickname} combo={selected} onClearCombo={() => setSelected(null)} />
           </>
         )}
       </main>
@@ -428,7 +401,7 @@ function ComboPanel({ combo, cell, onClear }: { combo: string | null; cell?: Com
           <Mini label="盈亏" value={formatNet(cell.net)} tone={cell.net} />
           <Mini label="平均每手" value={formatNet(Math.round(cell.net / cell.hands))} tone={cell.net} />
           <Mini label="赢的比例" value={pct(cell.won / cell.hands)} />
-          <Mini label="入池" value={`${cell.vpip}/${cell.hands}`} />
+          <Mini label="入池 / 有记录" value={cell.vpip_chances === 0 ? "—" : `${cell.vpip}/${cell.vpip_chances ?? cell.hands}`} />
         </div>
       )}
     </Card>
@@ -484,7 +457,7 @@ function PositionTable({ rows }: { rows: PlayerStats["positions"] }) {
 
 const PAGE = 30
 
-function HistoryList({ recent, me, combo, onClearCombo }: { recent: Recent[]; me: string; combo: string | null; onClearCombo: () => void }) {
+function HistoryList({ recent, total, me, combo, onClearCombo }: { recent: Recent[]; total: number; me: string; combo: string | null; onClearCombo: () => void }) {
   const [open, setOpen] = useState<number | null>(null)
   const [shown, setShown] = useState(PAGE)
   const list = combo ? recent.filter((h) => h.combo === combo) : recent
@@ -504,6 +477,11 @@ function HistoryList({ recent, me, combo, onClearCombo }: { recent: Recent[]; me
           </button>
         )}
       </div>
+      {recent.length < total && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          下方记录与筛选仅覆盖最近 {recent.length} 手，热力图和统计覆盖所选时段全部 {total} 手。
+        </p>
+      )}
       {list.length === 0 ? (
         <p className="mt-3 text-xs text-muted-foreground">{combo ? `没有 ${combo} 的手牌记录。` : "还没有手牌记录。"}</p>
       ) : (
@@ -561,13 +539,13 @@ function HandDetail({ id, me }: { id: number; me: string }) {
   const [hand, setHand] = useState<HandRecord | null | "error">(null)
   useEffect(() => {
     let alive = true
-    fetchHands({ user: me, before: id + 1, limit: 1 })
+    fetchHands({ before: id + 1, limit: 1 })
       .then((list) => alive && setHand(list.find((h) => h.id === id) ?? "error"))
       .catch(() => alive && setHand("error"))
     return () => {
       alive = false
     }
-  }, [id, me])
+  }, [id])
   if (hand === null) return <p className="px-3 py-2 text-xs text-muted-foreground">加载中…</p>
   if (hand === "error") return <p className="px-3 py-2 text-xs text-destructive">这手牌加载失败。</p>
   return (

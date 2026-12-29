@@ -8,6 +8,7 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "anyio (>=4.0,<5)",
     "fastapi (>=0.118.2,<0.119.0)",
     "uvicorn (>=0.37.0,<0.38.0)",
     "dotenv (>=0.9.9,<0.10.0)",
@@ -21,6 +22,7 @@ dependencies = [
     "websockets (>=15.0.1,<16.0.0)",
     "treys (>=0.1.8,<0.2.0)",
     "aiosqlite (>=0.22.1,<0.23.0)",
+    "pillow (>=12.2,<13)",
 ]
 
 
@@ -43,6 +45,7 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
     # 仅忽略 **aiosqlite 连接 worker 线程**(线程名 `_connection_worker_thread`)在 teardown 抛出的未处理异常告警:
     # 测试事件循环关闭后、内存 sqlite 引擎未 dispose 即被 GC,worker 线程触 "Event loop is closed"。纯测试期噪声

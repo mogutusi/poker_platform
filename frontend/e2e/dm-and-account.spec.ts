@@ -1,5 +1,4 @@
-// 历史页有真实记录 + 改密真执行(0081·C)。私信的两条用例已随私信界面一起移除(只保留房聊,
-// 房聊用例见 chat.spec.ts)。
+// 历史页有真实记录 + 改密真执行(0081·C)。
 //
 // 为什么单开一个 spec:hub.spec 里那条历史页用例「空态或列表都算过」,空态永远绿。这里补的是真正会失败的那部分。
 //
@@ -39,14 +38,16 @@ test.describe('数据页的手牌记录(有真实记录时)', () => {
 })
 
 test.describe('设置页(改密码真执行)', () => {
-  test('把密码改成同一个值:整条链跑通,并如实提示其它设备已被登出', async ({ page }) => {
-    // 改成**同一个值**,所以幂等、可重复跑、也不弄脏共享的 dev 账号状态。
-    // 验的是「表单 → 加密信封 → 后端 → 成功提示」这条链真的通,以及 0097 之后的成功文案。
-    await login(page, 'frank')
+  test('既有弱密码仍可登录，改密需符合新规则，并如实提示其它设备已被登出', async ({ page }) => {
+    // 仅用于独立浏览器测试库，使用单独的演示账号，不改其它用例的凭据。
+    await login(page, 'smoke3')
     await page.getByTestId('profile-card').click()  // 同上:点进去,不 goto
 
     await page.getByLabel('旧密码').fill(PASSWORD)
     await page.getByLabel('新密码').fill(PASSWORD)
+    await page.getByRole('button', { name: '保存密码' }).click()
+    await expect(page.getByText(/请选择更难猜的新密码/)).toBeVisible()
+    await page.getByLabel('新密码').fill('Browser-test-' + Date.now())
     await page.getByRole('button', { name: '保存密码' }).click()
 
     await expect(page.getByText(/密码已更新/)).toBeVisible({ timeout: 10_000 })

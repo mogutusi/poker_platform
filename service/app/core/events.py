@@ -4,7 +4,7 @@ from app.wire.server import ServerMessage  # core 可 import wire DTO(models.md)
 
 
 class PersistPayload:
-    """delayDB 写入项基类(P4 落地)。"""
+    """声明持久化意图，由 shell 区分余额事务和延迟事件。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,4 +62,4 @@ class ClearAction(Event):
 
 @dataclass(frozen=True, slots=True)
 class Persist(Event):
-    payload: PersistPayload  # 交 delayDB 的快照值(状态写 / 事件写)
+    payload: PersistPayload  # 只传快照值，不能持有 Work 的可变引用

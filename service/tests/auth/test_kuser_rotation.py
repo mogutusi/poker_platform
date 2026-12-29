@@ -1,9 +1,12 @@
-# K_user 双钥轮换穷举(P5,见 docs/auth.md §K_user 每周轮换 / changes/0066)。
+# K_user 双钥轮换，见 docs/auth.md 的 K_user 定期轮换。
 # 内存 sqlite + create_all;覆盖:rotate_kuser 原子搬移(cur→prev + 版本 +1 + 重排到期 + RETURNING 回版本)、
 # 未发钥不可轮换、due 查询三分(到期/未到期/不排程)、rotate_due 批量幂等 + 单账号失败隔离(边轮边出)、
 # issue_login 各臂(新建/复用 pre-P5 行/已启用拒/--reset 换代/nickname 属他人拒)、生成器形制(16B hex / 全新随机)。
 
+from pathlib import Path
+
 import pytest
+from dotenv import dotenv_values
 from sqlalchemy.pool import StaticPool
 
 from app.auth import kuser
@@ -17,12 +20,13 @@ from app.auth.kuser import (
     rotate_one,
 )
 from app.db.engine import create_all, make_engine, make_sessionmaker
+from app.db.reconciliation import initialize_supply, reconcile
 from app.db.models import User
 from app.db.queries import list_login_users, users_due_for_rotation
 from app.db.user_writes import issue_login, rotate_kuser
 
 _T0 = 1_000_000.0
-_ROT_S = 7 * SECONDS_PER_DAY  # 轮换周期(秒;=KUSER_ROTATION_DAYS 基线 7 天)
+_ROT_S = 90 * SECONDS_PER_DAY
 _GRACE_S = 3 * SECONDS_PER_DAY  # 宽限期(秒;=KUSER_GRACE_DAYS 基线 3 天)
 
 
@@ -36,6 +40,7 @@ async def _setup(*users: User):
         async with s.begin():
             for u in users:
                 s.add(u)
+    await initialize_supply(sm)
     return sm
 
 
@@ -78,6 +83,28 @@ async def test_rotate_unissued_account_refused():
     assert await rotate_kuser(sm, 1, "ff" * 16, _T0, _ROT_S, _GRACE_S) is None
     u = await _row(sm, 1)
     assert u.k_cur is None and u.k_prev is None and u.k_cur_ver is None
+
+
+async def test_rotation_baseline_and_stale_due_list(monkeypatch):
+    cfg = dotenv_values(Path(kuser.__file__).resolve().parents[1] / "poker.env.example")
+    days, grace = int(cfg["KUSER_ROTATION_DAYS"]), int(cfg["KUSER_GRACE_DAYS"])
+    assert (days, grace) == (90, 3)
+    sm = await _setup(_issued(1, "alice", until=_T0))
+    first = [result async for result in rotate_due(sm, _T0, days, grace)]
+    assert len(first) == 1 and first[0].version == 2
+    assert not await users_due_for_rotation(sm, _T0 + _ROT_S - 1)
+    assert await users_due_for_rotation(sm, _T0 + _ROT_S) == [(1, "alice")]
+
+    # 模拟另一轮任务拿到了过期名单，不能再把仍在宽限期内的密钥挤掉。
+    async def stale(*_):
+        return [(1, "alice")]
+
+    monkeypatch.setattr(kuser, "users_due_for_rotation", stale)
+    assert [result async for result in rotate_due(sm, _T0 + 1, days, grace)] == []
+    user = await _row(sm, 1)
+    assert (user.k_cur_ver, user.k_prev_ver, user.k_prev_until) == (2, 1, _T0 + _GRACE_S)
+    manual = await rotate_one(sm, 1, "alice", _T0 + 2, days, grace)
+    assert manual is not None and manual.version == 3
 
 
 async def test_rotate_one_returns_key_and_version():
@@ -134,13 +161,13 @@ async def test_rotate_due_isolates_per_account_failure(monkeypatch):
 
     async def _flaky(sessionmaker, uid, *args, **kwargs):
         if uid == 1:
-            raise RuntimeError("db hiccup")  # 模拟单账号事务瞬断(未 commit)
+            raise RuntimeError("db hiccup with private parameters")  # 原始异常不得输出
         return await real(sessionmaker, uid, *args, **kwargs)
 
     monkeypatch.setattr(kuser, "rotate_kuser", _flaky)
     items = [it async for it in rotate_due(sm, _T0, 7, 3)]
     assert [type(it) for it in items] == [RotationFailure, RotatedKey]
-    assert items[0].name == "adue" and "db hiccup" in items[0].error
+    assert items[0].name == "adue" and items[0].error == "RuntimeError"
     assert items[1].name == "bdue" and items[1].version == 2  # 后续账号不被拖累
     assert (await _row(sm, 1)).k_cur_ver == 1  # 失败者未 commit,原封 → 下次 due 仍在,重跑即补
     assert (1, "adue") in await users_due_for_rotation(sm, _T0)
@@ -148,16 +175,29 @@ async def test_rotate_due_isolates_per_account_failure(monkeypatch):
 
 # ── issue_login:首发/补发 ──
 
-async def test_issue_creates_new_row():
+@pytest.mark.parametrize("mode, expected", [("live", 0), ("trial", 20_000)])
+async def test_issue_creates_new_row(monkeypatch, mode, expected):
+    from app import gameconfig
+    monkeypatch.setattr(gameconfig.config, "OPERATION_MODE", mode)
+    monkeypatch.setattr(gameconfig.config, "TRIAL_INITIAL_POINTS", 20_000)
     sm = await _setup()
     assert await issue_login(sm, name="carol", nickname="Carol", password_hash="s$1$d",
-                             key_hex="aa" * 16, now=_T0, rotation_seconds=_ROT_S, points=100,
+                             key_hex="aa" * 16, now=_T0, rotation_seconds=_ROT_S, points=0,
                              reset=False) == (1, None)  # (新版本, 无拒因)
     users = await list_login_users(sm)
     assert len(users) == 1 and users[0].name == "carol" and users[0].k_cur_ver == 1
     u = await _row(sm, users[0].uid)
-    assert (u.k_cur, u.k_cur_until, u.points) == ("aa" * 16, _T0 + _ROT_S, 100)
+    assert (u.k_cur, u.k_cur_until, u.points) == ("aa" * 16, _T0 + _ROT_S, expected)
     assert u.k_prev is None
+    from app.db.models import WalletEntry
+    from sqlalchemy import select
+    async with sm() as db:
+        entries = (await db.scalars(select(WalletEntry))).all()
+        assert [(e.uid, e.kind, e.points) for e in entries] == (
+            [(u.id, "initial_credit", expected)] if expected else []
+        )
+    totals = await reconcile(sm)
+    assert totals.ok and totals.actual == totals.issued == expected
 
 
 async def test_issue_enables_pre_p5_row_by_nickname():

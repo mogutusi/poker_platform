@@ -205,7 +205,7 @@ def generate() -> str:
     blocks.append("// ── discriminated unions ──")
     blocks.append(_emit_union("ServerMessage", SERVER_MESSAGES))
     blocks.append(_emit_union("ClientMessage", CLIENT_MESSAGES))
-    blocks.append("// ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──")
+    blocks.append("// ── emoji catalog (private messages; backend passthrough, see messaging.md / changes/0034) ──")
     blocks.append(_emit_emoji_catalog())
     return "\n\n".join(blocks) + "\n"
 

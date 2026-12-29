@@ -6,12 +6,13 @@ const nextConfig = {
   // The floating "N" dev badge sat on top of the table's bottom-left dock (buy-in / Ready).
   // Build and runtime errors still show in the dev overlay without it.
   devIndicators: false,
+  // 首次渲染不再等待独立样式表跨网下载。构建后连同 HTML 一起核验。
+  experimental: { inlineCss: true },
   images: {
+    // 静态部署没有 Next 图片服务，直接请求已列入核验清单的原图。
+    unoptimized: true,
     // 页面里用了 quality={90} 的图;Next 16 起未在此声明的质量档会报错,提前配好。
     qualities: [75, 90],
-  },
-  env: {
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000',
   },
 };
 

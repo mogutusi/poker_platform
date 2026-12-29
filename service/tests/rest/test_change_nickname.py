@@ -3,13 +3,14 @@
 # 覆盖:happy 三处联动(DB/会话表/连接键)、无连接仍成、在房 403、撞名 409、同名/空/超长/非串 400、
 # 未知 sid 401、DB 错 500、会话 name 无行 500、presence 未接线 500、路由注册。
 
-import json
+import asyncio
+import time
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.pool import StaticPool
 
-from app.auth.channel import derive_rest_keys, open_envelope, seal_envelope
+from tests.rest._sealed import open_resp, seal_req
 from app.auth.session import SessionStore
 from app.core.domain import UserState
 from app.core.enums import UserStatus
@@ -24,7 +25,6 @@ from tests.shell._fakes import FakeWS
 
 _T0 = 1_000_000.0
 _TTL = 3600
-_MAX = 65536
 
 
 async def _setup():
@@ -53,15 +53,12 @@ def _endpoint(router):
     return routes[0].endpoint
 
 
-def _seal_req(session, seq: int, params: dict) -> str:
-    enc, mac = derive_rest_keys(session.token)
-    return seal_envelope(enc, mac, seq, json.dumps(params).encode()).hex()
+def _seal_req(sid, session, seq, params=None, **kwargs):
+    return seal_req("/user/nickname", sid, session, seq, params or {}, **kwargs).frame
 
 
-def _open_resp(session, resp) -> tuple[int, dict]:
-    enc, mac = derive_rest_keys(session.token)
-    seq, plaintext = open_envelope(enc, mac, bytes.fromhex(resp.frame), _MAX)
-    return seq, json.loads(plaintext)
+def _open_resp(sid, session, resp):
+    return open_resp("/user/nickname", sid, session, resp)
 
 
 async def _rename(store, sm, presence, conns, sid: str, frame_hex: str):
@@ -78,12 +75,12 @@ async def test_happy_path_renames_db_sessions_and_connection():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
-    sid2, session2 = store.create("alice", "Alice", _T0)  # 同账号第二会话(另一设备)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
+    sid2, session2 = store.create("alice", "Alice", _T0, uid=1)  # 同账号第二会话(另一设备)
     conn = Connection.create(nick="Alice", session_id=sid, ws=FakeWS(), session=session)
     conns.register(conn)  # 大厅 live 连接(加密路:带会话)
-    resp = await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
-    seq, data = _open_resp(session, resp)
+    resp = await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
+    seq, data = _open_resp(sid, session, resp)
     assert (seq, data) == (1, {"status": "ok", "nickname": "Neo"})
     assert await _db_nick(sm, 1) == "Neo"  # ① DB 已改
     assert session.nickname == "Neo" and session2.nickname == "Neo"  # ② 该账号全部会话联动
@@ -95,8 +92,8 @@ async def test_rename_without_live_connection_succeeds():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
-    await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
+    await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert await _db_nick(sm, 1) == "Neo" and session.nickname == "Neo"
 
 
@@ -109,9 +106,9 @@ async def test_in_room_403_no_change():
     )
     store = SessionStore(_TTL)
     presence, conns = _wiring(world)
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert ei.value.status_code == 403
     assert await _db_nick(sm, 1) == "Alice" and session.nickname == "Alice"  # 未动
 
@@ -120,9 +117,9 @@ async def test_taken_nickname_409():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Bob"}))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Bob"}))
     assert ei.value.status_code == 409
     assert await _db_nick(sm, 1) == "Alice"
 
@@ -135,7 +132,7 @@ async def test_race_integrity_error_maps_409(monkeypatch):
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
 
     async def _blind_precheck(sessionmaker, nickname):
         return False  # 预查看不见占用 → 放行到写
@@ -144,7 +141,7 @@ async def test_race_integrity_error_maps_409(monkeypatch):
     conn = Connection.create(nick="Alice", session_id=sid, ws=FakeWS(), session=session)
     conns.register(conn)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Bob"}))  # Bob 已占
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Bob"}))  # Bob 已占
     assert ei.value.status_code == 409
     assert await _db_nick(sm, 1) == "Alice"  # 事务回滚,未改
     # DB 写失败 ⇒ 内存联动未执行(无半改,0065 决策 2):会话表与连接键都原封
@@ -168,10 +165,10 @@ async def test_bad_new_nickname_400(bad):
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     params = {} if bad is None else {"new_nickname": bad}
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, params))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, params))
     assert ei.value.status_code == 400
 
 
@@ -179,23 +176,23 @@ async def test_unknown_sid_401():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    _, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, "bogus", _seal_req(session, 1, {"new_nickname": "Neo"}))
+        await _rename(store, sm, presence, conns, "bogus", _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert ei.value.status_code == 401
 
 
 async def test_db_error_500():
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
 
     def _raising():
         raise RuntimeError("db down")
 
     router = make_nickname_router(_raising, store, lambda: presence, conns, now=lambda: _T0)
     with pytest.raises(HTTPException) as ei:
-        await _endpoint(router)(SecureRequest(sid=sid, frame=_seal_req(session, 1, {"new_nickname": "Neo"})))
+        await _endpoint(router)(SecureRequest(sid=sid, frame=_seal_req(sid, session, 1, {"new_nickname": "Neo"})))
     assert ei.value.status_code == 500
 
 
@@ -203,9 +200,9 @@ async def test_session_name_without_db_row_500():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("ghost", "Ghost", _T0)
+    sid, session = store.create("ghost", "Ghost", _T0, uid=999)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert ei.value.status_code == 500
 
 
@@ -214,10 +211,10 @@ async def test_presence_not_wired_500():
     sm = await _setup()
     store = SessionStore(_TTL)
     _, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     router = make_nickname_router(lambda: sm, store, lambda: None, conns, now=lambda: _T0)
     with pytest.raises(HTTPException) as ei:
-        await _endpoint(router)(SecureRequest(sid=sid, frame=_seal_req(session, 1, {"new_nickname": "Neo"})))
+        await _endpoint(router)(SecureRequest(sid=sid, frame=_seal_req(sid, session, 1, {"new_nickname": "Neo"})))
     assert ei.value.status_code == 500
 
 
@@ -238,14 +235,14 @@ async def test_cas_loser_409_no_memory_update(monkeypatch):
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
 
     async def _stale_identity(sessionmaker, name):
         return (1, "Stale")  # DB 实际是 "Alice":CAS WHERE nickname='Stale' 必 0 命中
 
     monkeypatch.setattr(profile_mod, "load_identity_by_name", _stale_identity)
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert ei.value.status_code == 409
     assert await _db_nick(sm, 1) == "Alice"  # DB 未被输者动
     assert session.nickname == "Alice"  # 内存联动被跳过
@@ -263,16 +260,16 @@ async def test_lobby_check_and_rekey_use_db_nickname_not_session(monkeypatch=Non
         users={"Alice": UserState(uid=1, nickname="Alice", points=100, room="r1")},
     )
     presence, conns = _wiring(world)
-    sid, session = store.create("alice", "OldAlice", _T0)  # 陈旧会话昵称
+    sid, session = store.create("alice", "OldAlice", _T0, uid=1)  # 陈旧会话昵称
     with pytest.raises(HTTPException) as ei:
-        await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+        await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert ei.value.status_code == 403  # 按 DB 名查到在房
     # ② 大厅:live 连接键于 DB 名 "Alice",会话昵称仍陈旧 → rekey 命中
     presence2, conns2 = _wiring()
-    sid2, session2 = store.create("alice", "OldAlice", _T0)
+    sid2, session2 = store.create("alice", "OldAlice", _T0, uid=1)
     conn = Connection.create(nick="Alice", session_id=sid2, ws=FakeWS(), session=session2)
     conns2.register(conn)
-    await _rename(store, sm, presence2, conns2, sid2, _seal_req(session2, 1, {"new_nickname": "Neo"}))
+    await _rename(store, sm, presence2, conns2, sid2, _seal_req(sid2, session2, 1, {"new_nickname": "Neo"}))
     assert conns2.get("Neo") is conn and conn.nick == "Neo"  # 按 DB 名捕获重挂,非按会话名 miss
 
 
@@ -286,7 +283,7 @@ async def test_join_room_during_await_window_reverts_and_403():
     world = make_world(rooms={}, users={})  # 起初在大厅:窗前检查放行
     store = SessionStore(_TTL)
     presence, conns = _wiring(world)
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     conn = Connection.create(nick="Alice", session_id=sid, ws=FakeWS(), session=session)
     conns.register(conn)
 
@@ -302,7 +299,7 @@ async def test_join_room_during_await_window_reverts_and_403():
     router = make_nickname_router(sm_getter, store, lambda: presence, conns, now=lambda: _T0)
     with pytest.raises(HTTPException) as ei:
         await _endpoint(router)(
-            SecureRequest(sid=sid, frame=_seal_req(session, 1, {"new_nickname": "Neo"}))
+            SecureRequest(sid=sid, frame=_seal_req(sid, session, 1, {"new_nickname": "Neo"}))
         )
     assert ei.value.status_code == 403  # 与「窗前就在房」同码
     assert await _db_nick(sm, 1) == "Alice"  # DB 已回滚(修复前会停在 Neo)
@@ -320,7 +317,7 @@ async def test_ws_takeover_inside_db_window_rekeys_the_live_connection(monkeypat
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     dead = Connection.create(nick="Alice", session_id=sid, ws=FakeWS(), session=session)
     conns.register(dead)
     live = Connection.create(nick="Alice", session_id="sid2", ws=FakeWS(), session=session)
@@ -332,7 +329,7 @@ async def test_ws_takeover_inside_db_window_rekeys_the_live_connection(monkeypat
         return await real_taken(*args, **kwargs)
 
     monkeypatch.setattr(profile_mod, "nickname_taken", taken_then_takeover)
-    await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+    await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert await _db_nick(sm, 1) == "Neo"
     assert conns.get("Neo") is live  # 重挂的是**活**连接
     assert conns.get("Alice") is None  # 旧键不留残挂
@@ -347,10 +344,10 @@ async def test_rename_does_not_rekey_another_accounts_connection(monkeypatch):
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     mine = Connection.create(nick="Alice", session_id=sid, ws=FakeWS(), session=session)
     conns.register(mine)
-    _, other_session = store.create("bob", "Alice", _T0)  # 另一账号,窗内改名占走了 "Alice" 这个键
+    _, other_session = store.create("bob", "Alice", _T0, uid=2)  # 另一账号,窗内改名占走了 "Alice" 这个键
     intruder = Connection.create(nick="Alice", session_id="sid-bob", ws=FakeWS(), session=other_session)
 
     real_taken = profile_mod.nickname_taken
@@ -361,7 +358,7 @@ async def test_rename_does_not_rekey_another_accounts_connection(monkeypatch):
         return await real_taken(*args, **kwargs)
 
     monkeypatch.setattr(profile_mod, "nickname_taken", taken_then_intrude)
-    await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+    await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert await _db_nick(sm, 1) == "Neo"  # 我的改名照常完成
     assert conns.get("Alice") is intruder and intruder.nick == "Alice"  # 他人连接一动不动
     assert conns.get("Neo") is None  # 没把别人的连接挂到我的新昵称上
@@ -374,10 +371,10 @@ async def test_dev_plaintext_connection_is_matched_by_its_handshake_nick():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     dev_conn = Connection.create(nick="Alice", session_id="Alice", ws=FakeWS())  # dev:session_id = 握手 nick
     conns.register(dev_conn)
-    await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+    await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert conns.get("Neo") is dev_conn and conns.get("Alice") is None
 
 
@@ -386,8 +383,105 @@ async def test_sessionless_connection_on_a_foreign_key_is_not_claimed():
     sm = await _setup()
     store = SessionStore(_TTL)
     presence, conns = _wiring()
-    sid, session = store.create("alice", "Alice", _T0)
+    sid, session = store.create("alice", "Alice", _T0, uid=1)
     stranded = Connection.create(nick="Alice", session_id="somebody-else", ws=FakeWS())
     conns.register(stranded)
-    await _rename(store, sm, presence, conns, sid, _seal_req(session, 1, {"new_nickname": "Neo"}))
+    await _rename(store, sm, presence, conns, sid, _seal_req(sid, session, 1, {"new_nickname": "Neo"}))
     assert conns.get("Alice") is stranded and conns.get("Neo") is None
+
+@pytest.fixture
+async def nickname_app(monkeypatch, dev_accounts):
+    from app.shell import lifespan
+    from app.shell.finance import LoadRoom
+    from app.core.commands import RoomCreate
+
+    engine = make_engine("sqlite+aiosqlite://")
+    monkeypatch.setattr(lifespan, "make_engine", lambda: engine)
+    app = lifespan.create_app()
+    shell = app.state.shell
+    try:
+        await shell.setup()
+        sid, session = shell.session_store.create("alice", "alice", time.time(), uid=1)
+        conn = Connection.create("alice", sid, FakeWS(), session=session)
+        shell.conns.register(conn)
+        join = LoadRoom("alice", "r1", RoomCreate(10, 5000, 9), shell.sessionmaker, account="alice", uid=1)
+        request = SecureRequest(sid=sid, frame=_seal_req(sid, session, 1, {"new_nickname": "Neo"}))
+        yield shell, conn, join, _endpoint(app), request
+    finally:
+        await shell.stop()
+
+
+async def test_rename_waits_for_pending_join_to_publish(monkeypatch, nickname_app):
+    # 入桌已读出旧账号及资金状态，但还没发布到 world。在这里改名必须先等待。
+    from app.rest import profile
+    from app.shell import gameloop
+
+    shell, conn, join, rename, request = nickname_app
+    load, lookup = gameloop.room_account, profile.load_identity_by_name
+    loaded, release, checked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def pause_after_load(*args):
+        cmd = await load(*args)
+        loaded.set()
+        await release.wait()
+        return cmd
+
+    async def checked_identity(*args):
+        checked.set()
+        return await lookup(*args)
+
+    monkeypatch.setattr(gameloop, "room_account", pause_after_load)
+    monkeypatch.setattr(profile, "load_identity_by_name", checked_identity)
+    async with asyncio.timeout(5):
+        joining = asyncio.create_task(shell.gameloop.handle(join))
+        await loaded.wait()
+        renaming = asyncio.create_task(rename(request))
+        try:
+            await asyncio.sleep(0)
+            assert not checked.is_set()
+        finally:
+            release.set()
+        await joining
+        with pytest.raises(HTTPException) as err:
+            await renaming
+    assert err.value.status_code == 403
+    assert await _db_nick(shell.sessionmaker, 1) == conn.session.nickname == conn.nick == "alice"
+    assert shell.world.users["alice"].uid == 1 and shell.conns.get("alice") is conn
+    assert not shell.balances.join_gate.for_uid(1).locked()
+
+
+async def test_queued_old_nickname_join_waits_for_rename_and_is_rejected(monkeypatch, nickname_app):
+    # DB 已改名，连接尚未重挂。旧昵称的入桌命令必须等内存同步后再读库。
+    from app.rest import profile
+    from app.shell import gameloop
+
+    shell, conn, join, rename, request = nickname_app
+    update, load = profile.update_nickname, gameloop.room_account
+    saved, release, loading = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def pause_after_update(*args):
+        result = await update(*args)
+        saved.set()
+        await release.wait()
+        return result
+
+    async def track_load(*args):
+        loading.set()
+        return await load(*args)
+
+    monkeypatch.setattr(profile, "update_nickname", pause_after_update)
+    monkeypatch.setattr(gameloop, "room_account", track_load)
+    async with asyncio.timeout(5):
+        renaming = asyncio.create_task(rename(request))
+        await saved.wait()
+        joining = asyncio.create_task(shell.gameloop.handle(join))
+        try:
+            await asyncio.sleep(0)
+            assert not loading.is_set()
+        finally:
+            release.set()
+        await renaming
+        await joining
+    assert loading.is_set() and not shell.world.users
+    assert await _db_nick(shell.sessionmaker, 1) == conn.session.nickname == conn.nick == "Neo"
+    assert shell.conns.get("Neo") is conn and not shell.balances.join_gate.for_uid(1).locked()

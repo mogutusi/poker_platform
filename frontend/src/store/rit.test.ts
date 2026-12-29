@@ -1,11 +1,11 @@
 // 0115:发两次 / 7-2 奖励 / 加筹码 / 行动时限 的状态归并。
 import { beforeEach, describe, expect, it } from 'vitest'
-import { applyServerMessage, getRoomState, resetRoom, setMe } from './room'
+import { removeChipRequest, applyServerMessage, getRoomState, resetRoom, setMe } from './room'
 
 beforeEach(() => {
   resetRoom()
   applyServerMessage({
-    type: 'state_snapshot', room: 'dev', max_seats: 9, button_position: 0, small_blind: 1, big_blind: 2, buy_in: 200,
+    type: 'state_snapshot', turn_id: 'turn-1', host: 'alice', room: 'dev', max_seats: 9, button_position: 0, small_blind: 1, big_blind: 2, buy_in: 200,
     room_status: 'hand_started',
     seats: [
       { seat_position: 0, nickname: 'alice', status: 'playing', points: 0, new_here: false },
@@ -39,15 +39,16 @@ describe('0115', () => {
     expect(getRoomState().secondBoard).toHaveLength(1)
   })
 
-  it('chips added: seat stack updates now, mid-hand ones wait as pending', () => {
-    applyServerMessage({ type: 'chips_added', nickname: 'bob', amount: 200, by: 'yang', applied: 'seat', seat_position: 1, stack: 200 })
-    expect(getRoomState().seats.find((s) => s.nickname === 'bob')?.points).toBe(200)
-    applyServerMessage({ type: 'chips_added', nickname: 'alice', amount: 100, by: 'yang', applied: 'after_hand' })
-    applyServerMessage({ type: 'chips_added', nickname: 'alice', amount: 50, by: 'yang', applied: 'after_hand' })
-    expect(getRoomState().pendingTopups.alice).toBe(150)
-    applyServerMessage({ type: 'chips_added', nickname: 'alice', amount: 150, by: '', applied: 'seat', seat_position: 0, stack: 150 })
-    expect(getRoomState().pendingTopups.alice).toBeUndefined()
-    expect(getRoomState().chipNotices).toHaveLength(4)
+  it('approval only updates the account and unlocks entry after delivery', () => {
+    setMe('bob', true)
+    const seats = getRoomState().seats
+    applyServerMessage({ type: 'chip_request_opened', id: 1, nickname: 'bob', amount: 200 })
+    removeChipRequest(1, true)
+    expect(getRoomState().grantIssuing).toBe(true)
+    applyServerMessage({ type: 'chip_request_closed', id: 1, nickname: 'bob', amount: 200, outcome: 'approved', by: 'bob' })
+    removeChipRequest(1, true)
+    expect(getRoomState().grantIssuing).toBe(false)
+    expect(getRoomState().seats).toBe(seats)
   })
 
   it('chip requests: opened, then closed with my result', () => {
@@ -66,7 +67,7 @@ describe('0115', () => {
     applyServerMessage({ type: 'cards_shown', nickname: 'alice', seat_position: 0, left: { rank: 'A', suit: 's' } as never, right: null })
     expect(getRoomState().shownCards.alice).toEqual([{ rank: 'A', suit: 's' }, null])
     applyServerMessage({
-      type: 'hand_started', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
+      type: 'hand_started', turn_id: 'turn-1', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
       last_bet: 2, min_raise_to: 4,
     } as never)
     expect(getRoomState().shownCards).toEqual({})
@@ -76,7 +77,7 @@ describe('0115', () => {
     applyServerMessage({ type: 'rabbit_hunted', nickname: 'bob', board: [], cards: [{ rank: '9', suit: 'h' }] as never })
     expect(getRoomState().rabbit).toEqual({ by: 'bob', cards: [{ rank: '9', suit: 'h' }] })
     applyServerMessage({
-      type: 'hand_started', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
+      type: 'hand_started', turn_id: 'turn-1', button_position: 0, small_blind: 1, big_blind: 2, players: [], acting_position: 0, pot: 3,
       last_bet: 2, min_raise_to: 4,
     } as never)
     expect(getRoomState().rabbit).toBeNull()

@@ -161,7 +161,7 @@ export function FlyingChips({
   const at = arrived ? to : from
   return (
     <div
-      className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 motion-reduce:transition-none"
+      className="flying-chips pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 motion-reduce:transition-none"
       style={{
         left: `${at.left}%`,
         top: `${at.top}%`,

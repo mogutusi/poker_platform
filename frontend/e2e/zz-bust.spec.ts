@@ -1,6 +1,6 @@
 // 0125:真人输光 → 「补充筹码 / 观战 / 离开」+ 60 秒倒计时(不选自动观战,倒计时在服务器,单元测试覆盖)。
 import { expect, test, type Page } from '@playwright/test'
-import { joinTable, seatPoints, whoActs } from './helpers'
+import { dropGameSocket, gameSockets, installWsProbe, joinTable, seatPoints, whoActs } from './helpers'
 
 /** 两个人一直全下,直到有人输光;返回输光的那一页和他的座位号 */
 async function playUntilBust(a: Page, b: Page): Promise<[Page, number]> {
@@ -39,6 +39,7 @@ test('busted player: prompt, buy back in; next time spectate', async ({ browser 
   const room = `bust-${Date.now().toString(36)}`
   const a = await (await browser.newContext({ viewport: { width: 1500, height: 900 } })).newPage()
   const b = await (await browser.newContext({ viewport: { width: 1500, height: 900 } })).newPage()
+  for (const p of [a, b]) await p.addInitScript(installWsProbe)
   await joinTable(a, 'alice', room, 1)
   await joinTable(b, 'bob', room, 2)
 
@@ -51,7 +52,16 @@ test('busted player: prompt, buy back in; next time spectate', async ({ browser 
   expect(left).toBeLessThanOrEqual(60)
   await loser.screenshot({ path: 'test-results/busted-prompt.png' })
   await loser.getByTestId('busted-add').click()
-  await expect(prompt.locator('[data-busted-left]')).toHaveAttribute('data-busted-left', /^1[67]\d$/, { timeout: 5_000 }) // 3 分钟
+  const countdown = prompt.locator('[data-busted-left]')
+  await expect(countdown).toHaveAttribute('data-busted-left', /^1[67]\d$/, { timeout: 5_000 }) // 3 分钟
+  const before = Number(await countdown.getAttribute('data-busted-left'))
+  const sockets = await dropGameSocket(loser)
+  await expect.poll(async () => (await gameSockets(loser)).length, { timeout: 15_000 }).toBeGreaterThan(sockets)
+  await expect(loser.getByTestId('busted-buyin')).toBeEnabled({ timeout: 10_000 })
+  await expect(loser.getByTestId('busted-add')).toHaveCount(0)
+  const after = Number(await countdown.getAttribute('data-busted-left'))
+  expect(after).toBeGreaterThan(120)
+  expect(after).toBeLessThanOrEqual(before)
   await loser.getByTestId('busted-buyin').click()
   await expect(prompt).toBeHidden({ timeout: 10_000 })
   await expect.poll(() => seatPoints(loser, seat), { timeout: 10_000 }).toBeGreaterThan(0)

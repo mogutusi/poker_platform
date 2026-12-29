@@ -3,10 +3,12 @@
 // 残留——没有 TLS 的前提下,明文读等于把房间、排行、逐手财务流水裸露在内网上。
 // 牌局操作一律走 ws,不在这里。
 
-import { bytesToHex, bytesToUtf8, hexToBytes, openFrame, sealFrame, utf8ToBytes } from '@/crypto'
 import type { RoomStatus } from '@/types/wire.gen'
+import { openRestResponse, restRequest } from './envelopes'
+import { mediaFrame } from './mediaWorker'
 import { API_BASE_URL } from './config'
-import { nextRestSeq, requireSession } from './session'
+import { getSession, nextRestSeq, requireSession } from './session'
+import type { Withdrawal } from './wallet'
 
 // ── 读接口(同样走信封,需已登录)──
 
@@ -30,10 +32,46 @@ export interface RoomMeta {
   seats: LobbySeat[]
 }
 
+export type RankOrder = 'asc' | 'desc'
+export type BalanceMetric = 'points' | 'table_points' | 'total_points' | 'credit_amount' | 'credit_count'
+
 export interface LeaderboardEntry {
   rank: number
   nickname: string
   points: number
+  table_points: number
+  total_points: number
+  credit_amount: number
+  credit_count: number
+}
+
+export type BoardPeriod = { period: 'month'; month?: string } | { period: 'all' }
+type BoardLength = { full: true; limit?: never } | { limit?: number; full?: never }
+
+interface BoardRange {
+  period: 'month' | 'all'
+  month: string | null
+  current_month: string
+}
+
+export interface BalanceLeaderboard extends BoardRange {
+  metric: BalanceMetric
+  truncated: boolean
+  order: RankOrder
+  entries: LeaderboardEntry[]
+  /** 全服余额合计，不受查询条数限制。 */
+  total_points: number
+}
+
+export interface PublicCredits extends BoardRange {
+  entries: {
+    id: number
+    nickname: string
+    amount: number
+    kind: 'initial_credit' | 'grant' | 'direct_grant'
+    created_at: string
+  }[]
+  next_before: number | null
 }
 
 /**
@@ -73,28 +111,6 @@ export interface HandParticipant {
   showed: boolean
 }
 
-export interface Rival {
-  nickname: string
-  amount: number
-}
-
-/** POST /leaderboard/stats 的一行(service/app/rest/leaderboard.py `StatsEntry`)。 */
-export interface StatsEntry {
-  rank: number
-  nickname: string
-  points: number
-  hands: number
-  net: number
-  won_hands: number
-  /** 0..1 */
-  win_rate: number
-  /** 0..1;只有老手牌(没记明细)时为 null。 */
-  vpip: number | null
-  bb_per_100: number | null
-  most_won_from: Rival | null
-  most_lost_to: Rival | null
-}
-
 export interface HandsQuery {
   /** 按参与者昵称过滤;此人没打过任何一手(或根本不存在)时返回空数组。 */
   user?: string
@@ -106,25 +122,28 @@ export interface HandsQuery {
 }
 
 /** 去掉值为 undefined 的键:信封内层是 JSON,`{"limit": undefined}` 序列化后那个键会消失,但显式列出更清楚。 */
-function defined(params: Record<string, string | number | undefined>): Record<string, string | number> {
-  return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined)) as Record<
-    string,
-    string | number
-  >
+type QueryValue = string | number | boolean
+function defined(params: Record<string, QueryValue | undefined>): Record<string, QueryValue> {
+  return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined)) as Record<string, QueryValue>
 }
 
 export async function fetchRooms(): Promise<RoomMeta[]> {
   return (await postSealed<{ rooms: RoomMeta[] }>('/lobby/rooms', {})).rooms
 }
 
-export async function fetchLeaderboard(limit?: number): Promise<LeaderboardEntry[]> {
-  return (await postSealed<{ entries: LeaderboardEntry[] }>('/leaderboard', defined({ limit }))).entries
+function boardPeriod(q: BoardPeriod) {
+  return { period: q.period, month: q.period === 'month' ? q.month : undefined }
 }
 
-/** 统计榜,按净赢降序。`since` = epoch 秒(只算这之后结束的手);不传 = 全部时间。 */
-export async function fetchLeaderboardStats(q: { since?: number; limit?: number } = {}): Promise<StatsEntry[]> {
-  return (await postSealed<{ entries: StatsEntry[] }>('/leaderboard/stats', defined({ since: q.since, limit: q.limit })))
-    .entries
+export function fetchLeaderboard(
+  q: BoardPeriod & BoardLength & { metric?: BalanceMetric; order?: RankOrder } = { period: 'all' },
+): Promise<BalanceLeaderboard> {
+  return postSealed('/leaderboard', defined({ ...boardPeriod(q), metric: q.metric, order: q.order, limit: q.limit, full: q.full }))
+}
+
+/** 已入账的公开发放记录，独立于管理员的审批、备注及审计账本。 */
+export function fetchLeaderboardCredits(q: BoardPeriod & { before?: number; limit?: number } = { period: 'all' }): Promise<PublicCredits> {
+  return postSealed('/leaderboard/credits', defined({ ...boardPeriod(q), before: q.before, limit: q.limit }))
 }
 
 /** 一个比率:做了几次 / 有几次机会;没机会时 pct 为 null。 */
@@ -137,8 +156,6 @@ export interface Ratio {
 /** POST /stats/me(service/app/rest/stats.py `PlayerStats`)。只有自己的数据。 */
 export interface PlayerStats {
   nickname: string
-  /** 后端本地测试开关 DEV_STATS_ANY_USER 开着时为 true:可以切换看别的玩家(含 AI)。 */
-  can_view_others: boolean
   summary: {
     hands: number
     net: number
@@ -160,7 +177,7 @@ export interface PlayerStats {
   }
   positions: { position: string; hands: number; net: number; bb_per_100: number | null; vpip: number | null }[]
   /** 打过的起手牌格子,如 "AKs" / "AKo" / "AA"。没打过的不在里面。 */
-  combos: { combo: string; hands: number; net: number; won: number; vpip: number }[]
+  combos: { combo: string; hands: number; net: number; won: number; vpip: number; vpip_chances?: number }[]
   /** 累计盈亏曲线:总 / 摊牌 / 非摊牌。 */
   graph: { n: number; net: number; sd: number; nsd: number }[]
   /** 最近的手,新→旧(最多 300)。 */
@@ -177,9 +194,90 @@ export interface PlayerStats {
   }[]
 }
 
-/** 默认看自己;`user` 只在后端开了本地测试开关时有效,否则 403。 */
-export async function fetchMyStats(q: { since?: number; user?: string } = {}): Promise<PlayerStats> {
-  return postSealed<PlayerStats>('/stats/me', defined({ since: q.since, user: q.user }))
+// 排行榜仅使用公开的动作与结算汇总。个人接口中的底牌、组合、位置和逐手记录不属于排行榜。
+export type BaseMetric = keyof PlayerStats['summary'] | 'bb_hands' | 'aggressive' | 'calls' | 'avg_think_seconds' | 'seven_deuce_wins'
+  | 'emotes' | 'emote_hands' | 'emotes_per_hand'
+export type RatioMetric = {
+  [K in keyof PlayerStats['summary']]: PlayerStats['summary'][K] extends Ratio ? K : never
+}[keyof PlayerStats['summary']]
+export type StatsMetric = BaseMetric | `${RatioMetric}_${'made' | 'chances'}`
+
+export const BOARD_POSITIONS = ['BTN', 'BTN/SB', 'SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO'] as const
+export type BoardPosition = typeof BOARD_POSITIONS[number]
+
+export interface PublicStatsEntry {
+  rank: number | null
+  nickname: string
+  summary: PlayerStats['summary']
+  bb_hands: number
+  aggressive: number
+  calls: number
+  seven_deuce_wins: number | null
+  avg_think_seconds: number | null
+  think_samples: number
+  emotes: number
+  emote_hands: number
+  emotes_per_hand: number | null
+}
+
+export interface PublicLeaderboard extends BoardRange {
+  position: BoardPosition | null
+  truncated: boolean
+  metric: StatsMetric
+  order: RankOrder
+  entries: PublicStatsEntry[]
+}
+
+export type LeaderboardQuery = BoardPeriod & BoardLength & {
+  position?: BoardPosition
+  metric?: StatsMetric
+  order?: RankOrder
+}
+
+type ReportProgress = (percent: number) => boolean
+
+export function fetchLeaderboardStats(q: LeaderboardQuery, progress?: ReportProgress): Promise<PublicLeaderboard> {
+  return fetchStats<PublicLeaderboard>('/leaderboard/stats', defined({
+    ...boardPeriod(q), position: q.position,
+    metric: q.metric, order: q.order, limit: q.limit, full: q.full,
+  }), progress)
+}
+
+export interface EmoteUsageEntry {
+  emote: string
+  count: number
+}
+
+interface EmoteUsage extends BoardRange {
+  position: BoardPosition | null
+  entries: EmoteUsageEntry[]
+}
+
+export function fetchEmoteUsage(
+  q: BoardPeriod & { position?: BoardPosition; nickname?: string }, progress?: ReportProgress,
+): Promise<EmoteUsage> {
+  return fetchStats<EmoteUsage>('/leaderboard/stats', defined({
+    ...boardPeriod(q), position: q.position, emote_usage: true, nickname: q.nickname,
+  }), progress)
+}
+
+/** 身份由服务器按会话确定。首次请求及回填进度轮询都只发送时间范围和进度选项。 */
+export function fetchMyStats(q: { since?: number } = {}, progress?: ReportProgress): Promise<PlayerStats> {
+  return fetchStats<PlayerStats>('/stats/me', defined({ since: q.since }), progress)
+}
+
+async function fetchStats<T extends object>(
+  path: '/stats/me' | '/leaderboard/stats', params: object, progress?: ReportProgress,
+): Promise<T> {
+  if (!progress) return postSealed<T>(path, params)
+  const session = requireSession()
+  for (;;) {
+    const response = await postSealed<T | { backfill_percent: number }>(path, { ...params, report_progress: true })
+    if (!('backfill_percent' in response)) return response
+    if (!progress(response.backfill_percent)) throw new Error('statistics view changed')
+    await new Promise(resolve => setTimeout(resolve, 1500))
+    if (getSession() !== session || !progress(response.backfill_percent)) throw new Error('statistics view changed')
+  }
 }
 
 /**
@@ -212,18 +310,28 @@ export function handRoom(record: HandRecord): string {
  */
 export async function postSealed<T>(path: string, payload: unknown): Promise<T> {
   const session = requireSession()
-  const frame = sealFrame(session.rest, nextRestSeq(), utf8ToBytes(JSON.stringify(payload)))
+  const seq = nextRestSeq()
+  const request = path === '/media/upload'
+    ? await mediaFrame(session, seq, path, payload)
+    : restRequest(session.rest, session.sessionId, seq, path, payload).body
+  if (getSession() !== session) throw new Error('session changed')
 
   const res = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sid: session.sessionId, frame: bytesToHex(frame) }),
+    body: JSON.stringify(request),
+    signal: path.startsWith('/media/') ? session.mediaSignal : undefined,
   })
+  if (getSession() !== session) throw new Error('session changed')
   if (!res.ok) throw new RestError(`POST ${path} failed`, res.status)
 
-  const body = (await res.json()) as { frame: string }
-  const opened = openFrame(session.rest, hexToBytes(body.frame))
-  return JSON.parse(bytesToUtf8(opened.plaintext)) as T
+  const body = await res.json()
+  const deadline = session.policy?.absolute_exp ?? session.expiresAt
+  if (getSession() !== session || deadline <= Date.now() / 1000) throw new Error('session changed')
+  if (path !== '/media/read') return openRestResponse<T>(session.rest, session.sessionId, seq, path, body)
+  const value = await mediaFrame(session, seq, path, body)
+  if (getSession() !== session || deadline <= Date.now() / 1000) throw new Error('session changed')
+  return value as T
 }
 
 export class RestError extends Error {
@@ -236,21 +344,28 @@ export class RestError extends Error {
   }
 }
 
+export type OperationMode = 'trial' | 'live'
+
 export interface Profile {
+  operation_mode?: OperationMode
   name: string
   nickname: string
   points: number
-  /** 管理员账号(服务器 ADMIN_NICKNAMES)才是 true;只用于显示「加筹码」入口。 */
+  /** 由服务器按 CHIP_ADMIN_NAME 判断，前端只据此显示筹码管理入口。 */
   is_admin?: boolean
 }
 
 export interface ChipGrantRow {
   created_at: string
   admin: string
+  admin_uid: number
+  target_uid: number
+  grant_key: string
+  reason: string | null
   nickname: string
   amount: number
   room: string
-  /** seat = 直接上桌 · after_hand = 这一手打完再上桌 · account = 不在座,加进账户 */
+  /** 新发放固定为 account。seat 与 after_hand 仅见于历史记录。 */
   applied: 'seat' | 'after_hand' | 'account'
 }
 
@@ -273,7 +388,7 @@ export function fetchProfile(): Promise<Profile> {
  * 改密码。要验旧密码是第二因子:光有会话 token 改不动密码,盗到 token 的人锁不死真用户。
  *
  * 失败按 RestError.status 分:401 信封没过(用新 seq 重试一次再判要不要重登)· 403 旧密码错或该账号未启用密码
- * · 400 缺参/新密码为空 · 500 服务端。
+ * · 400 缺参或新密码不符合要求 · 500 服务端。
  *
  * 改成功会**吊销该账号在别处的会话**(0097),当前这个留着;那些设备的 ws 会在下一帧被 4401 关掉。
  */
@@ -305,10 +420,11 @@ export function logout(): Promise<{ status: string }> {
   return postSealed<{ status: string }>('/user/logout', {})
 }
 
-// ── 加筹码申请(0117):申请记在服务器库里,大厅和牌桌上都能用;推送走 ws ──
+// ── 大厅加筹码申请，结果由服务器通过 ws 私发 ──
 
 export interface ChipRequestRow {
   id: number
+  uid?: number
   nickname: string
   amount: number
 }
@@ -323,9 +439,16 @@ export function postCancelChipRequest(): Promise<{ status: string }> {
   return postSealed('/chips/cancel', {})
 }
 
-/** 我待批的那张申请,没有为 null。 */
-export async function fetchMyChipRequest(): Promise<{ id: number; amount: number } | null> {
-  return (await postSealed<{ pending: { id: number; amount: number } | null }>('/chips/mine', {})).pending
+/** 待批加码和未完成提现共用一次读取，大厅据此提示冻结。 */
+export function fetchMyChipRequest(): Promise<{
+  operation_mode?: OperationMode
+  pending: { id: number; amount: number } | null
+  in_room: boolean
+  issuing: boolean
+  withdrawal: Withdrawal | null
+  grant_capacity: number
+}> {
+  return postSealed('/chips/mine', {})
 }
 
 /** 管理员:全部待批申请(旧 → 新)。别人 403。 */

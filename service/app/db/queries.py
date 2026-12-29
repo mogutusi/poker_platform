@@ -4,11 +4,12 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, case, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
-from app.db.models import DMMessage, DMReadCursor, HandActionLog, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
+from app.db.accounts import enabled
+from app.db.models import DMMessage, DMReadCursor, HandAudit, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
 
 
 class LoginUser(NamedTuple):
@@ -29,7 +30,7 @@ async def load_user_for_login(
     # 按登录账号 name 读鉴权字段供 /user/login(auth.md §登录握手)。无此行返回 None
     # (name 唯一 + NULL 不匹配 → 未启用登录的历史行天然跳过)。秘密 hash_password/k_cur/k_prev 只回给 authenticate,不进日志。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.name == name))).scalar_one_or_none()
+        user = (await session.execute(select(User).where(User.name == name, enabled()))).scalar_one_or_none()
         if user is None:
             return None
         return LoginUser(
@@ -47,19 +48,20 @@ class LoginUserMeta(NamedTuple):
     k_cur_until: float | None  # 当前钥到期应轮换时刻(epoch 秒;NULL = 不排程)
     has_prev: bool  # 是否还挂着宽限中的旧钥
     k_prev_until: float | None  # 旧钥宽限截止(epoch 秒)
+    disabled: bool = False
 
 
 async def list_login_users(sessionmaker: async_sessionmaker[AsyncSession]) -> list[LoginUserMeta]:
     # 全部已设 name 的账号的密钥记账视图(管理员 CLI list,changes/0066);按 name 定序稳定可读。
     async with sessionmaker() as session:
         rows = (
-            await session.execute(select(User).where(User.name.is_not(None)).order_by(User.name))
-        ).scalars()
+            await session.execute(select(User, enabled()).where(User.name.is_not(None)).order_by(User.name))
+        ).all()
         return [
             LoginUserMeta(
-                u.id, u.name, u.nickname, u.k_cur_ver, u.k_cur_until, u.k_prev is not None, u.k_prev_until
+                u.id, u.name, u.nickname, u.k_cur_ver, u.k_cur_until, u.k_prev is not None, u.k_prev_until, not active
             )
-            for u in rows
+            for u, active in rows
         ]
 
 
@@ -79,13 +81,12 @@ async def users_due_for_rotation(
 
 async def load_profile_by_name(
     sessionmaker: async_sessionmaker[AsyncSession], name: str
-) -> tuple[str, str, int] | None:
-    # 按登录账号 name 读资料投影 (name, nickname, points) 供 POST /user/me(rest.md §用户资料)。
-    # points 是 DB 结算值(滞后;精确余额在 ws,rest.md 共同原则 1);无此行返回 None(会话在、行没了 = 内部不一致)。
-    # 与 load_user_for_login 分开:资料投影不带 hash_password/k_user 秘密列,端点拿不到就漏不了。
+) -> tuple[int, str, str, int] | None:
+    # /user/me 读取已确认的可用余额。只查资料列，返回 uid 核对会话身份。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.name == name))).scalar_one_or_none()
-        return None if user is None else (user.name, user.nickname, user.points)
+        stmt = select(User.id, User.name, User.nickname, User.points).where(User.name == name, enabled())
+        row = (await session.execute(stmt)).one_or_none()
+        return None if row is None else tuple(row)
 
 
 async def load_identity_by_name(
@@ -94,8 +95,8 @@ async def load_identity_by_name(
     # 按登录账号 name 读 (uid, nickname) 供 POST /user/nickname(changes/0065)。昵称以 DB 为准
     # (会话表可能滞后);无此行返回 None(会话在、行没了 = 内部不一致 → 端点 500)。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.name == name))).scalar_one_or_none()
-        return None if user is None else (user.id, user.nickname)
+        row = (await session.execute(select(User.id, User.nickname).where(User.name == name, enabled()))).one_or_none()
+        return None if row is None else (row.id, row.nickname)
 
 
 async def nickname_taken(sessionmaker: async_sessionmaker[AsyncSession], nickname: str) -> bool:
@@ -112,7 +113,7 @@ async def load_password_for_change(
     # 只取改密码所需两列(不带 k_cur/k_prev,最小化);无此行返回 None(会话在、行没了 = 内部不一致 → 端点 500);
     # hash_password 可能 None(name 设了未启用密码)→ 端点判 403(无旧密码可验)。落库写按不可变 uid(db.md)。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.name == name))).scalar_one_or_none()
+        user = (await session.execute(select(User).where(User.name == name, enabled()))).scalar_one_or_none()
         return None if user is None else (user.id, user.hash_password)
 
 
@@ -124,23 +125,27 @@ def as_utc(dt: datetime) -> datetime:
 
 
 async def load_user_by_nick(
-    sessionmaker: async_sessionmaker[AsyncSession], nick: str
+    sessionmaker: async_sessionmaker[AsyncSession], nick: str, *, account: str | None = None
 ) -> tuple[int, int] | None:
     # 按昵称读账号:返回 (uid, points) 供 JoinRoom 富化;无此行返回 None(调用方判内部不一致)。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.nickname == nick))).scalar_one_or_none()
+        stmt = select(User.id, User.points).where(User.nickname == nick)
+        if account is not None:
+            stmt = stmt.where(User.name == account, enabled())
+        user = (await session.execute(stmt)).one_or_none()
         return None if user is None else (user.id, user.points)
 
 
 async def top_users_by_points(
-    sessionmaker: async_sessionmaker[AsyncSession], limit: int
+    sessionmaker: async_sessionmaker[AsyncSession], limit: int, projected: dict[int, int] | None = None,
 ) -> list[tuple[str, int]]:
     # 排行榜(rest.md §排行榜):按 DB 结算积分降序取前 limit,返回 (nickname, points)。
-    # points 是**结算后全局积分**(桌上筹码 Seat.points 内存不落库,storage.md)。同分按 nickname 升序 → rank 稳定可复现。
+    # points 只统计账户余额，桌上筹码另计。同分按 nickname 升序，以稳定排名。
     async with sessionmaker() as session:
+        points = case(projected, value=User.id, else_=User.points) if projected else User.points
         stmt = (
-            select(User.nickname, User.points)
-            .order_by(User.points.desc(), User.nickname.asc())
+            select(User.nickname, points)
+            .order_by(points.desc(), User.nickname.asc())
             .limit(limit)
         )
         return [(nick, pts) for nick, pts in (await session.execute(stmt)).all()]
@@ -200,6 +205,7 @@ class HandDetailRow(NamedTuple):
 
 
 class ParticipantDetailRow(NamedTuple):
+    uid: int
     seat_position: int | None
     hole_cards: str | None  # 隐私:调用方决定给不给看(rest/hands.py)
     vpip: bool
@@ -228,6 +234,7 @@ async def load_hand_details(
         stmt = (
             select(
                 HandParticipantDetail.hand_id,
+                HandParticipantDetail.uid,
                 User.nickname,
                 HandParticipantDetail.seat_position,
                 HandParticipantDetail.hole_cards,
@@ -237,26 +244,29 @@ async def load_hand_details(
             .join(User, User.id == HandParticipantDetail.uid)
             .where(HandParticipantDetail.hand_id.in_(hand_ids))
         )
-        for hid, nick, seat, hole, vpip, showed in (await session.execute(stmt)).all():
-            parts.setdefault(hid, {})[nick] = ParticipantDetailRow(seat, hole, bool(vpip), bool(showed))
+        for hid, uid, nick, seat, hole, vpip, showed in (await session.execute(stmt)).all():
+            parts.setdefault(hid, {})[nick] = ParticipantDetailRow(uid, seat, hole, bool(vpip), bool(showed))
         return hands, parts
 
 
 async def load_shown_cards(
     sessionmaker: async_sessionmaker[AsyncSession], hand_ids: list[int]
-) -> dict[int, dict[str, str]]:
-    # 别人看得到的底牌(0116):hand_id → 昵称 → "AsKd" / "As??"。0116 之前的手没有这些行(调用方按旧口径)。
+) -> dict[int, dict[int, str]]:
+    # 有审计记录的手牌即使无人亮牌也返回空映射。只有既无审计又无亮牌记录的旧手牌回退到 showed。
     if not hand_ids:
         return {}
     async with sessionmaker() as session:
-        out: dict[int, dict[str, str]] = {}
         stmt = (
-            select(HandShown.hand_id, User.nickname, HandShown.cards)
-            .join(User, User.id == HandShown.uid)
-            .where(HandShown.hand_id.in_(hand_ids))
+            select(HandRecord.id, HandShown.uid, HandShown.cards)
+            .outerjoin(HandShown, HandShown.hand_id == HandRecord.id)
+            .outerjoin(HandAudit, HandAudit.hand_id == HandRecord.id)
+            .where(HandRecord.id.in_(hand_ids), or_(HandShown.uid.is_not(None), HandAudit.hand_id.is_not(None)))
         )
-        for hid, nick, cards in (await session.execute(stmt)).all():
-            out.setdefault(hid, {})[nick] = cards
+        out: dict[int, dict[int, str]] = {}
+        for hid, uid, cards in (await session.execute(stmt)).all():
+            shown = out.setdefault(hid, {})
+            if uid is not None:
+                shown[uid] = cards
         return out
 
 
@@ -268,38 +278,6 @@ class StatsRow(NamedTuple):
     points: int  # 账号当前全局积分(展示用)
     net: int  # 本手盈亏
     vpip: bool | None  # None = 无明细,不计入 VPIP 分母
-
-
-async def load_stats_rows(sessionmaker: async_sessionmaker[AsyncSession]) -> list[StatsRow]:
-    # 排行榜统计的原料(0110):每手每人一行。时间段过滤与汇总在 rest/leaderboard.py 里用 Python 做
-    # (sqlite 存的带时区时间读回来是 naive,放 SQL 里比较不可靠;规模也小)。
-    async with sessionmaker() as session:
-        stmt = (
-            select(
-                HandParticipant.hand_id,
-                HandRecord.end_time,
-                HandDetail.big_blind,
-                User.nickname,
-                User.points,
-                HandParticipant.initial_points,
-                HandParticipant.final_points,
-                HandParticipantDetail.vpip,
-            )
-            .join(HandRecord, HandRecord.id == HandParticipant.hand_id)
-            .join(User, User.id == HandParticipant.uid)
-            .outerjoin(HandDetail, HandDetail.hand_id == HandParticipant.hand_id)
-            .outerjoin(
-                HandParticipantDetail,
-                and_(
-                    HandParticipantDetail.hand_id == HandParticipant.hand_id,
-                    HandParticipantDetail.uid == HandParticipant.uid,
-                ),
-            )
-        )
-        return [
-            StatsRow(hid, as_utc(et), bb, nick, pts, fin - init, None if vpip is None else bool(vpip))
-            for hid, et, bb, nick, pts, init, fin, vpip in (await session.execute(stmt)).all()
-        ]
 
 
 class PlayerHandRow(NamedTuple):
@@ -317,55 +295,6 @@ class PlayerHandRow(NamedTuple):
     showed: bool | None
     seats: tuple[int, ...]  # 这手全部发到牌的座位(推位置用)
     actions: str | None  # 动作流水 JSON(0111 之前的手为 None)
-
-
-async def load_player_hands(sessionmaker: async_sessionmaker[AsyncSession], uid: int) -> list[PlayerHandRow]:
-    # 某个玩家参与过的全部手牌,旧→新。统计在 rest/stats.py 里用 Python 算(时间过滤同 load_stats_rows 的理由)。
-    async with sessionmaker() as session:
-        stmt = (
-            select(
-                HandRecord.id,
-                HandRecord.end_time,
-                HandRecord.final_pot,
-                HandParticipant.initial_points,
-                HandParticipant.final_points,
-                HandDetail.big_blind,
-                HandDetail.button_position,
-                HandDetail.board,
-                HandParticipantDetail.seat_position,
-                HandParticipantDetail.hole_cards,
-                HandParticipantDetail.vpip,
-                HandParticipantDetail.showed,
-                HandActionLog.actions,
-            )
-            .join(HandParticipant, HandParticipant.hand_id == HandRecord.id)
-            .outerjoin(HandDetail, HandDetail.hand_id == HandRecord.id)
-            .outerjoin(
-                HandParticipantDetail,
-                and_(HandParticipantDetail.hand_id == HandRecord.id, HandParticipantDetail.uid == uid),
-            )
-            .outerjoin(HandActionLog, HandActionLog.hand_id == HandRecord.id)
-            .where(HandParticipant.uid == uid)
-            .order_by(HandRecord.id)
-        )
-        rows = (await session.execute(stmt)).all()
-        ids = [r[0] for r in rows]
-        seats: dict[int, list[int]] = {}
-        if ids:
-            sstmt = select(HandParticipantDetail.hand_id, HandParticipantDetail.seat_position).where(
-                HandParticipantDetail.hand_id.in_(ids)
-            )
-            for hid, seat in (await session.execute(sstmt)).all():
-                if seat is not None:
-                    seats.setdefault(hid, []).append(seat)
-        return [
-            PlayerHandRow(
-                hid, as_utc(et), pot, fin - init, bb, btn, board or "", seat, hole,
-                None if vpip is None else bool(vpip), None if showed is None else bool(showed),
-                tuple(sorted(seats.get(hid, []))), actions,
-            )
-            for hid, et, pot, init, fin, bb, btn, board, seat, hole, vpip, showed, actions in rows
-        ]
 
 
 async def load_uids_by_nicks(

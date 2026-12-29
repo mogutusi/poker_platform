@@ -48,3 +48,14 @@ def test_reject_does_not_extend_entry_lifetime():
     assert c.check_and_add("alice", "n1", _T0, _TTL)
     assert not c.check_and_add("alice", "n1", _T0 + _TTL - 1, _TTL)  # 窗内重放:拒,不续命
     assert c.check_and_add("alice", "n1", _T0 + _TTL + 1, _TTL)  # 原始过期时刻一到仍可剪(未被续到 +2TTL-1)
+
+
+def test_nonce_capacity_does_not_evict_a_live_entry():
+    cache = NonceCache(capacity=1)
+    assert cache.check_and_add("alice", "n1", _T0, _TTL)
+    assert not cache.check_and_add("alice", "n2", _T0 + _TTL, _TTL)
+    assert cache.full(_T0 + _TTL) and not cache.full(_T0 + _TTL + 1)
+    assert cache.contains("alice", "n1", _T0 + _TTL)
+    assert not cache.contains("alice", "n1", _T0 + _TTL + 1)
+    assert cache.check_and_add("alice", "n2", _T0 + _TTL + 1, _TTL)
+    assert len(cache) == 1

@@ -1,12 +1,13 @@
-"""P4(二):PersistWriter 写回协程穷举(db.md「主循环 / 失败回灌 / 毒丸 / 优雅 drain」)。
+"""PersistWriter 的分批写入、故障回灌和关闭排空。
 
 脱真 DB:Persister 协议用 FakePersister 替身(可控失败 / 可门控暂停),直驱 flush_once/drain,
-不依赖睡眠时序。验:先 swap 后 await(双缓冲隔离)、失败整批回灌「更新者优先」、毒丸丢批、drain 清空/有界。
+验证双缓冲隔离、失败回灌时更新者优先、连续失败保留数据和限时排空。
 """
 
 import asyncio
 
 from app.core.records import HandRecordWrite, PointsWrite
+from app.db.dm_records import DMWrite
 from app.shell.persist import NullPersister, PersistWriter, WriteBuffer
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +56,24 @@ async def test_flush_once_empty_is_noop():
     w = _writer(WriteBuffer(), p)
     assert await w.flush_once() is False
     assert p.attempts == 0
+
+
+async def test_backlog_yields_between_bounded_transactions():
+    order = []
+
+    class Recorder(FakePersister):
+        async def flush(self, dirty, appends):
+            if not self.attempts:
+                asyncio.get_running_loop().call_soon(order.append, "ready")
+            order.append(len(appends))
+            await super().flush(dirty, appends)
+
+    buf, persister = WriteBuffer(), Recorder()
+    for i in range(150):
+        buf.put(DMWrite(dedupe_key=str(i), from_uid=1, to_uid=2, text="hi", created_at=T0))
+    await _writer(buf, persister).flush_once()
+    assert order == [64, "ready", 64, 22]
+    assert [e.dedupe_key for _, events in persister.flushed for e in events] == [str(i) for i in range(150)]
 
 
 # ── flush_once:取走一批落库并清空 ──
@@ -141,8 +160,8 @@ async def test_success_resets_fail_streak():
     assert w._fail_streak == 1 and not buf.is_empty()
 
 
-# ── 毒丸:同批连续失败达 max_retry → 丢批,缓冲清空,失败计数复位 ──
-async def test_poison_pill_drops_after_max_retry():
+# ── 达到报警阈值后保留整批，恢复后能继续提交 ──
+async def test_failed_batch_retained_until_recovery():
     buf = WriteBuffer()
     buf.put(_points(1, 100))
     p = FakePersister(fail_times=99)  # 永远失败
@@ -150,9 +169,13 @@ async def test_poison_pill_drops_after_max_retry():
     await w.flush_once()  # streak 1 → 回灌
     await w.flush_once()  # streak 2 → 回灌
     assert not buf.is_empty()
-    await w.flush_once()  # streak 3 == max_retry → 毒丸丢批
-    assert buf.is_empty() and p.flushed == []
-    assert w._fail_streak == 0  # 计数复位,不卡死后续
+    await w.flush_once()
+    assert len(buf) == 1 and p.flushed == [] and w.failures == 3
+    assert not await w.barrier(timeout_s=0.01)
+    p.fail_times = 0
+    await w.flush_once()
+    assert buf.is_empty() and w.failures == 0
+    assert p.flushed[0][0][("user", "1")].points == 100
 
 
 # ── 双缓冲:先 swap 后 await——flush await 期间新 put 进新缓冲,不污染在飞批次 ──
@@ -186,14 +209,14 @@ async def test_drain_empties_buffer():
     assert {r.dedupe_key for r in flushed_appends} == {"dev:1", "dev:2"}
 
 
-# ── drain:持久失败 → 毒丸兜底清空(不挂死)──
-async def test_drain_bounded_on_persistent_failure_via_poison():
+# ── drain:持久失败 → 保留失败记录(不挂死)──
+async def test_drain_bounded_on_persistent_failure_retains_data():
     buf = WriteBuffer()
     buf.put(_points(1, 100))
     p = FakePersister(fail_times=99)
-    w = _writer(buf, p, max_retry=2)
-    await asyncio.wait_for(w.drain(), timeout=2.0)  # 不挂死:毒丸丢批后缓冲空,drain 返回
-    assert buf.is_empty()
+    w = _writer(buf, p, max_retry=2, drain_timeout_s=0.05)
+    await asyncio.wait_for(w.drain(), timeout=2.0)
+    assert len(buf) == 1
 
 
 # ── drain:超时放弃(max_retry 极大不触毒丸、drain_timeout 极小)→ 返回但缓冲残留 ──

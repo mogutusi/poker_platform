@@ -18,6 +18,10 @@ function pickUser(title: string): string {
 
 async function login(page: Page, user: string): Promise<void> {
   await page.goto('/')
+  await signIn(page, user)
+}
+
+async function signIn(page: Page, user: string): Promise<void> {
   await page.getByLabel(/Username/i).fill(user)
   await page.getByLabel(/Password/i).fill(PASSWORD)
   await page.getByLabel(/K_user/i).fill(K_USER)
@@ -26,11 +30,15 @@ async function login(page: Page, user: string): Promise<void> {
 }
 
 test.describe('大厅枢纽', () => {
-  test('排行榜是摘要,并标明不含桌上筹码', async ({ page }, testInfo) => {
+  test('大厅展示牌桌总榜摘要，余额排行和充值记录可单独进入', async ({ page }, testInfo) => {
     await login(page, pickUser(testInfo.title))
-
-    // 后端排的是结算后的全局积分。不标注的话,一个把积分全买进牌桌的人排得很低,看着像 bug。
-    await expect(page.locator('text=/不含桌上筹码/')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText('按已结算牌局的净盈亏排名。')).toBeVisible()
+    await expect(page.getByTestId('leaderboard-entry').first().or(page.getByTestId('leaderboard-empty'))).toBeVisible()
+    await page.getByRole('button', { name: '余额排行' }).click()
+    await expect(page.getByTestId('balance-total')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('nav-lobby').click()
+    await page.getByRole('button', { name: '充值记录' }).click()
+    await expect(page.getByRole('tab', { name: '充值记录' })).toHaveAttribute('aria-selected', 'true')
   })
 
   test('头像卡片进设置页,四块功能都在', async ({ page }, testInfo) => {
@@ -68,6 +76,11 @@ test.describe('大厅枢纽', () => {
     // 有记录就出统计 + 热力图,没有就给空态——两者都不能是白屏。
     await expect(page.locator('text=/还没有打过牌|起手牌热力图|加载中/').first()).toBeVisible({ timeout: 15_000 })
 
+    await expect(page.getByRole('combobox')).toHaveCount(0)
+    await expect(page.getByText(/^我的数据 · /)).toBeVisible()
+    await page.getByRole('tab', { name: '今日' }).click()
+    await expect(page.getByText(/今天还没打牌|起手牌热力图/).first()).toBeVisible()
+
     // 导航能回大厅(客户端跳转,会话不丢)
     await page.getByTestId('nav-lobby').click()
     await expect(page.getByTestId('profile-card')).toBeVisible({ timeout: 10_000 })
@@ -75,31 +88,151 @@ test.describe('大厅枢纽', () => {
   })
 })
 
-test.describe('完整排行页(0104)', () => {
-  test('大厅入口不再是占位,点进去能看到带名次的全量榜', async ({ page }, testInfo) => {
+test('退出再换账号，等待新统计期间也不显示旧玩家的内容', async ({ page }) => {
+  await login(page, 'alice')
+  await page.getByTestId('nav-stats').click()
+  const previous = page.getByText('我的数据 · alice', { exact: true })
+  await expect(previous).toBeVisible()
+  await page.getByTestId('nav-lobby').click()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page.getByLabel(/Username/i)).toBeVisible()
+  // 保持同一文档，不用 page.goto() 帮应用清理旧状态。
+  await signIn(page, 'bob')
+  const blocked = Promise.withResolvers<void>()
+  await page.route('**/stats/me', async route => {
+    await blocked.promise
+    await route.continue()
+  })
+  await page.getByTestId('nav-stats').click()
+  try {
+    await expect(page.getByText('正在加载数据…')).toBeVisible()
+    await expect(previous).toHaveCount(0)
+    await expect(page.getByTestId('stats-overview')).toHaveCount(0)
+    await expect(page.getByTestId('history-list')).toHaveCount(0)
+  } finally {
+    blocked.resolve()
+  }
+  await expect(page.getByText('我的数据 · bob', { exact: true })).toBeVisible()
+  await expect(previous).toHaveCount(0)
+})
+
+test.describe('公开排行与资金', () => {
+  test('公开榜可查看总榜、月榜和历史月份，切换指标与排序不访问个人接口', async ({ page }, testInfo) => {
     await login(page, pickUser(testInfo.title))
-
-    // 0081 起这里一直是 disabled 的「待建」占位(有意不造假链接);0104 兑现它。
-    const entry = page.getByTestId('leaderboard-more')  // 摘要每行用的是 leaderboard-entry,别撞
-    await expect(entry).toBeEnabled()
-    await entry.click()
-
-    await expect(page.getByText('完整排行')).toBeVisible()
-    // 默认是按净赢的「总榜」;积分排名(和大厅摘要同一口径)在「积分」页签
+    const paths: string[] = []
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (req.method() === 'POST' && (path.startsWith('/leaderboard') || path.startsWith('/stats/') || path === '/hands')) paths.push(path)
+    })
+    await page.getByTestId('leaderboard-more').click()
     await expect(page.getByRole('tab', { name: '总榜' })).toHaveAttribute('aria-selected', 'true')
-    await page.getByRole('tab', { name: '积分' }).click()
-    const rows = page.getByTestId('leaderboard-row')
-    await expect(rows.first()).toBeVisible({ timeout: 10_000 })
+    const first = page.getByTestId('leaderboard-row').first()
+    const loaded = first.or(page.getByTestId('leaderboard-empty'))
+    await expect(loaded).toBeVisible({ timeout: 10_000 })
+    const metric = page.getByLabel('排名指标')
+    await expect(metric).toHaveValue('net')
+    await expect(metric.locator('option')).toHaveCount(25)
+    if (await first.count()) {
+      await expect(first).toContainText('#1')
+      await first.getByRole('button').click()
+      const details = page.getByTestId('public-details')
+      await expect(details.locator('dt')).toHaveCount(25)
+      await expect(details).toContainText('VPIP')
+      await expect(details).toContainText('每手表情数')
+      await expect(details.locator('dt').filter({ hasText: '平均思考时间' })).toHaveCount(1)
+      await expect(details.locator('dt').filter({ hasText: '27 赢牌局数' })).toHaveCount(1)
+      await expect(details).not.toContainText(/底牌|起手牌|热力图/)
+    }
 
-    // 名次由后端给,前端不重排:第一行必须是 #1
-    await expect(rows.first()).toContainText('#1')
-    // 详情页必须和大厅摘要用同一套口径,否则两处说法不一
-    await expect(page.getByText(/不含桌上筹码/)).toBeVisible()
+    await metric.selectOption('avg_think_seconds')
+    await expect(loaded).toBeVisible()
+    if (await first.count()) {
+      await expect(first.getByRole('button')).toContainText(/已计时 [\d,]+ 次操作/)
+    }
 
-    // 详情页要比大厅摘要长(摘要只给 5 条),否则「点进去看全量」这条规则没兑现
-    expect(await rows.count()).toBeGreaterThan(1)
+    await metric.selectOption('seven_deuce_wins')
+    await expect(loaded).toBeVisible()
+    if (await first.count()) {
+      await expect(page.getByText(/拿 2 和 7 赢得底池就算一手/)).toBeVisible()
+      await expect(first.getByRole('button').locator('strong')).toHaveText(/^(?:[\d,]+ 手|—)$/)
+    }
 
+    const position = page.getByLabel('牌桌位置')
+    expect(await position.locator('option').evaluateAll(options => options.map(opt => (opt as HTMLOptionElement).value))).toEqual([
+      '', 'BTN', 'BTN/SB', 'SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO',
+    ])
+    await position.selectOption('BTN/SB')
+    await metric.selectOption('three_bet')
+    await expect(page.getByRole('button', { name: '比率', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: '达成次数', exact: true }).click()
+    await expect(loaded).toBeVisible()
+    await page.getByRole('button', { name: '机会数', exact: true }).click()
+    await expect(loaded).toBeVisible()
+    await page.getByRole('tab', { name: '月榜' }).click()
+    await expect(position).toHaveValue('BTN/SB')
+    await expect(page.getByRole('button', { name: '机会数', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await position.selectOption('CO')
+    await metric.selectOption('bb_hands')
+    await expect(loaded).toBeVisible()
+    await position.selectOption('')
+    const month = page.getByLabel('统计月份（北京时间）')
+    await expect(month).toBeVisible()
+    const current = await month.inputValue()
+    await expect(month).toHaveAttribute('max', current)
+    await expect(page.getByRole('button', { name: '下个月' })).toBeDisabled()
+    await page.getByRole('button', { name: '上个月' }).click()
+    await expect(month).not.toHaveValue(current)
+    await metric.selectOption('emotes_per_hand')
+    await page.getByRole('button', { name: '降序' }).click()
+    await expect(page.getByRole('button', { name: '升序' })).toBeVisible()
+    await expect(loaded).toBeVisible()
+    await page.getByRole('button', { name: '本月' }).click()
+    await expect(month).toHaveValue(current)
+    await expect(loaded).toBeVisible()
+    expect(new Set(paths)).toEqual(new Set(['/leaderboard/stats']))
+    await expect(page.getByTestId('hand-heatmap')).toHaveCount(0)
     await page.getByTestId('nav-lobby').click()
     await expect(page.getByTestId('leaderboard-more')).toBeVisible()
+  })
+
+  test('手机上可查全服余额、按月充值排行与逐笔发放，时段不改变当前余额', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await login(page, pickUser(testInfo.title))
+    await page.getByRole('button', { name: '余额排行' }).click()
+    const total = page.getByTestId('balance-total')
+    await expect(total).toBeVisible({ timeout: 10_000 })
+    const totalNow = await total.textContent()
+    await expect(page.getByTestId('balance-row').first()).toContainText('#1')
+    const metric = page.getByLabel('排名指标')
+    await expect(metric.locator('option')).toHaveCount(5)
+    await metric.selectOption('credit_count')
+    await page.getByRole('button', { name: '按月' }).click()
+    await page.getByRole('button', { name: '上个月' }).click()
+    const month = page.getByLabel('统计月份（北京时间）')
+    const previous = await month.inputValue()
+    await expect(total).toHaveText(totalNow!)
+    await page.getByRole('tab', { name: '充值记录' }).click()
+    await expect(month).toHaveValue(previous)
+    await expect(page.getByTestId('credit-list').or(page.getByText('所选时段暂无充值记录。'))).toBeVisible()
+    await page.getByRole('button', { name: '全部', exact: true }).click()
+    await expect(page.getByTestId('credit-list').or(page.getByText('所选时段暂无充值记录。'))).toBeVisible()
+    await page.getByRole('tab', { name: '月榜' }).click()
+    await metric.selectOption('fold_to_three_bet')
+    await expect(page.getByTestId('leaderboard-list').or(page.getByTestId('leaderboard-empty'))).toBeVisible()
+    const widthFits = await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth)
+    expect(widthFits).toBe(true)
+  })
+
+  test('公开榜请求失败可重试，资金入口仍可用', async ({ page }, testInfo) => {
+    await login(page, pickUser(testInfo.title))
+    await expect(page.getByTestId('leaderboard-entry').first().or(page.getByTestId('leaderboard-empty'))).toBeVisible()
+    await page.route('**/leaderboard/stats', route => route.abort())
+    await page.getByTestId('nav-leaderboard').click()
+    await expect(page.getByRole('button', { name: '重试' })).toBeVisible()
+    await page.unroute('**/leaderboard/stats')
+    await page.getByRole('button', { name: '重试' }).click()
+    await expect(page.getByTestId('leaderboard-list').or(page.getByTestId('leaderboard-empty'))).toBeVisible()
+    await page.getByRole('tab', { name: '余额排行' }).click()
+    await expect(page.getByTestId('balance-total')).toBeVisible()
   })
 })

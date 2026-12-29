@@ -1,0 +1,210 @@
+/* 窄屏保留原始座号与牌局事件，只调整玩家看到的桌面。 */
+.game-view {
+  min-height: 100dvh;
+}
+
+.table-header { flex-wrap: wrap; }
+.table-heading { flex-wrap: wrap; }
+.table-tools { flex-wrap: wrap; max-width: 100%; }
+.table-heading > span, .table-tools > button { white-space: nowrap; }
+
+.game-view[data-table-layout="wide"] {
+  .opponent-hand.order-first { margin-bottom: 8px; }
+}
+
+.game-view:not([data-table-layout="wide"]) {
+  --plate: clamp(76px, 24vw, 106px);
+  --card-w: clamp(25px, 8vw, 43px);
+  background: radial-gradient(ellipse at 50% 45%, #342014 0, #170d09 68%, #0c0706 100%);
+  padding-bottom: env(safe-area-inset-bottom);
+  -webkit-text-size-adjust: 100%;
+
+  .table-header {
+    padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+    gap: 6px;
+    background: #120a07;
+  }
+  .table-heading { gap: 7px; }
+  .table-heading > span { padding: 4px 8px; }
+  .table-name { font-size: 16px; }
+  .table-leave { font-size: 12px; gap: 3px; padding: 7px 8px; }
+  .table-facts { font-size: 12px; line-height: 18px; white-space: nowrap; }
+  .table-facts .text-line { margin: 0 4px; }
+  .table-tools { gap: 5px; }
+  .table-tools > button, .table-tools > div > button { min-height: 32px; white-space: nowrap; }
+  .table-tools [data-testid="room-host"] { display: none; }
+  .table-tools > div:has([data-testid="sound-button"]) { position: static; }
+  .table-tools [data-testid="sound-button"] + div { top: 100%; right: 8px; }
+  .table-body { min-width: 0; padding: 0 4px 6px; }
+  .table-stage { min-height: 0; gap: 6px; }
+  .table-result { position: relative; order: 2; max-width: 100%; }
+  .table-result:empty { display: none; }
+  .table-surface {
+    flex-shrink: 0;
+    container-type: inline-size;
+    isolation: isolate;
+  }
+  /* 竖桌和矮横屏按各自容器描绘桌沿，不拉伸横向房间照片。 */
+  .table-surface::before, .table-surface::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 9% 10%;
+    border-radius: 50% / 40%;
+    z-index: -1;
+  }
+  .table-surface::before {
+    background: radial-gradient(ellipse, #346a4b, #17462f 72%, #082c1b);
+    border: 2px solid #b07842;
+    box-shadow: inset 0 0 26px #001b12, 0 0 0 4px #57311e, 0 0 0 6px #a26030,
+                0 0 0 12px #321e15, 0 0 0 13px #855733, 0 12px 29px 7px #0009;
+  }
+  .table-surface::after { inset: 12% 14%; border: 1px solid #d6c69345; }
+  [data-empty-seat] {
+    min-height: 40px;
+    min-width: 60px;
+    padding: 4px 8px;
+    font-size: 11px;
+    white-space: nowrap;
+    background-color: #1a100cd9;
+    border-width: 1px;
+  }
+  [data-seat] { width: var(--plate); }
+  [data-seat] > .player-plate, [data-viewer] > .relative.z-10 { width: 100%; }
+  .player-plate {
+    width: 100%;
+    scale: 1;
+    padding: 4px;
+    border-width: 1px;
+    background: #180e0bf5;
+  }
+  .plate-details { gap: 3px; }
+  .plate-avatar { width: clamp(19px, 6vw, 30px); height: auto; aspect-ratio: 1; border-width: 1px; }
+  .plate-details p { font: 600 11px/14px system-ui, sans-serif !important; color: #ffdfa2; }
+  .plate-balance { gap: 2px; margin-top: 1px; line-height: 14px; }
+  .plate-balance > div { width: 9px; height: 9px; flex-shrink: 0; }
+  .plate-balance > span { font: 700 11px/14px var(--font-barlow-condensed), monospace; }
+  .player-plate [data-position], .player-plate [data-fold-tag] {
+    font-size: 10px; top: -12px; height: 15px; min-width: 16px; padding: 1px 3px;
+  }
+  .player-plate [data-position] { left: 0; }
+  .player-plate [data-fold-tag] { right: 0; }
+  [data-owes-entry] { top: -14px; white-space: nowrap; }
+  [data-action-bubble] {
+    top: -16px;
+    left: auto;
+    right: 0;
+    margin: 0;
+    translate: 0;
+    font-size: 10px;
+    padding: 0 4px;
+  }
+  [data-seat-meme] { right: 50%; translate: 50% 0; bottom: 5px; margin: 0; scale: .66; transform-origin: bottom; }
+  .seat-clock { width: 100%; top: auto; bottom: -14px; }
+  .community-row { gap: 2px; }
+  .community-row > .relative, [data-run1-card], [data-run2-card] {
+    width: var(--card-w);
+    height: calc(var(--card-w) * 1.4);
+    border-radius: 4px;
+  }
+  .community-row :has(> img) { border-radius: 4px; }
+  .hero-hand { margin-bottom: -10px; }
+  .hero-hand > div > div { width: 39px; height: 55px; border-radius: 5px; margin-inline: -4px; }
+  .opponent-hand { gap: 1px; }
+  .opponent-hand > div { gap: 2px; }
+  .opponent-hand > div > div { width: 19px; height: 26px; border-radius: 3px; }
+  .flying-chips > div > div:first-child { display: none; }
+  .flying-chips .num { padding: 0 4px; font-size: 10px; gap: 2px; white-space: nowrap; }
+  [data-testid="showdown-recap"] { max-width: 49%; text-align: center; font-size: 10px; padding: 2px 6px; }
+}
+
+.game-view[data-table-layout="portrait"] {
+  .table-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 3px 6px;
+  }
+  .table-heading, .table-title { display: contents; }
+  .table-name { grid-row: 1; grid-column: 2; text-align: center; }
+  .table-leave { grid-row: 1; grid-column: 1; }
+  .table-heading > span { grid-row: 1; grid-column: 3; justify-self: end; }
+  .table-facts { grid-column: 1/-1; grid-row: 2; margin: 0; text-align: center; white-space: normal; }
+  .table-tools { grid-column: 1/-1; width: 100%; justify-content: center; }
+  .table-tools > [data-testid="action-error"] { order: 1; max-width: 100%; }
+  .table-surface { max-width: 520px; height: clamp(418px, 100dvh - 220px, min(146vw, 700px)); }
+  [data-viewer] { width: min(112px, 32vw); }
+}
+
+.game-view[data-table-layout="portrait"][data-playing] {
+  .table-heading > span { display: none; }
+  .table-tools { grid-column: 3; grid-row: 1; }
+  .table-tools > [data-testid="action-error"] { position: absolute; top: 100%; right: 6px; }
+  .table-surface { height: clamp(365px, 100dvh - 304px, min(146vw, 700px)); }
+  .table-stage { padding-top: 10px; gap: 8px; }
+  [data-viewer] { margin-top: -14px; }
+  [data-viewer] .seat-clock { bottom: -11px; }
+  [data-testid="table-controls"] .panel { padding-block: 4px; }
+}
+
+.game-view[data-table-layout="compact"] {
+  --plate: clamp(79px, 12vw, 100px);
+  --card-w: clamp(27px, 5dvh, 43px);
+  .table-surface { max-width: 960px; height: clamp(261px, 100dvh - 190px, 53vw); }
+  .table-surface::before, .table-surface::after { border-radius: 35% / 50%; }
+  .table-surface::before { inset: 11% 10%; }
+  .table-surface::after { inset: 15% 13%; }
+  .table-name { display: none; }
+  .table-facts { margin: 0; }
+  .table-header { justify-content: space-evenly; }
+  [data-seat] { gap: 0; }
+  .opponent-hand > div > div { width: 16px; height: 21px; }
+  .hero-hand > div > div { width: 27px; height: 37px; }
+}
+
+/* 电脑浏览器窗口偏矮也会进入紧凑布局，保留足够的点数和花色尺寸。 */
+@media (min-width: 960px) and (min-height: 501px) {
+  .game-view[data-table-layout="compact"] {
+    .table-stage { padding-top: clamp(18px, 64px - 6dvh, 34px); gap: 12px; }
+    .opponent-hand {
+      gap: 4px;
+      &.order-first { margin-bottom: 12px; }
+      > div { gap: 5px; }
+      > div > div {
+        width: clamp(22px, 8dvh - 18px, 36px);
+        height: auto;
+        aspect-ratio: 5 / 7;
+        border-radius: 5px;
+      }
+    }
+  }
+}
+
+@media (max-height: 500px) {
+  .game-view[data-table-layout="compact"] {
+    .table-header { padding-block: 3px; }
+    .table-body { padding-inline: max(4px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-right)); }
+    .table-stage { gap: 5px; }
+    .table-surface { height: clamp(214px, 100dvh - 185px, 284px); }
+    .plate-avatar { width: 23px; }
+    .player-plate { padding: 3px; }
+    .opponent-hand > div > div { width: 13px; height: 18px; }
+    .table-facts { font-size: 11px; }
+    .table-heading > span { display: none; }
+    &[data-playing] .table-stage { padding-top: 16px; }
+    &[data-playing] [data-viewer] { margin-top: -13px; }
+    &[data-playing] [data-viewer] .seat-clock { bottom: -10px; }
+    [data-testid="table-controls"] .panel { padding-block: 4px; }
+    &[data-playing] [data-testid="table-controls"]:has([aria-label="加注到"]) {
+      display: grid;
+      grid-template-columns: clamp(134px, 20vw, 180px) minmax(0, 1fr);
+    }
+  }
+}
+
+@media (max-width: 359px) {
+  .game-view[data-table-layout="portrait"] {
+    .plate-avatar { display: none; }
+    .table-facts { font-size: 11px; }
+    .table-facts .text-line { margin: 0 2px; }
+  }
+}

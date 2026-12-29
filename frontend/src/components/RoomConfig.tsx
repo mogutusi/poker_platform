@@ -1,67 +1,133 @@
 'use client'
 
-// 房间参数(小盲 / 买入额)。规则见 service/docs/core.md「SetSmallBlind / SetBuyIn」。
-//
-// 三条要在界面上表达清楚:
-//   - **任何在房成员都能改**,没有房主。所以不做权限判断、不藏起来。
-//   - **只能在两手之间改**,局中后端回 HAND_IN_PROGRESS。这是正确性校验不是权限问题,
-//     所以界面提前禁用并说明原因,别让人点了才被拒。
-//   - **大盲不单独设**,由 2×小盲派生——只给一个小盲输入框,并把算出来的大盲显示出来。
-
 import { useState } from 'react'
-import { setAutoNext, setBuyIn, setBuyInLimits, setSevenDeuce, setSmallBlind } from '@/store/actions'
+import { setAutoNext, setBuyIn, setBuyInLimits, setSevenDeuce, setSmallBlind, transferHost } from '@/store/actions'
 import { useRoom } from '@/store/useRoom'
+
+const amountClass = 'h-10 w-full min-w-0 rounded border border-primary/40 bg-black/30 px-2 text-[16px] tabular-nums text-ink placeholder:text-muted-ink'
+const saveClass = 'h-10 shrink-0 rounded bg-primary px-3 font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40'
+
+function AmountSetting({ blind = false, current, disabled }: {
+  blind?: boolean
+  current: number
+  disabled: boolean
+}) {
+  const [draft, setDraft] = useState('')
+  const id = blind ? 'cfg-sb' : 'cfg-bi'
+  const amount = Number(draft)
+  const canSave = !disabled && Number.isSafeInteger(amount) && amount > 0 && amount !== current
+  return (
+    <form onSubmit={(e) => {
+      e.preventDefault()
+      if (canSave) (blind ? setSmallBlind : setBuyIn)(amount)
+    }}>
+      <label className="font-semibold text-ink" htmlFor={id}>
+        {blind ? '小盲（大盲自动 ×2）' : '默认买入额'}
+      </label>
+      {!blind && <p className="mt-1 text-muted-ink">只预填玩家的买入框，不改变买入下限或上限。</p>}
+      <div className="mt-1.5 flex gap-2">
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          min={1}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={String(current)}
+          className={amountClass}
+        />
+        <button type="submit" disabled={!canSave} className={saveClass}>
+          {blind ? '改小盲' : '保存默认额'}
+        </button>
+      </div>
+      {blind && canSave && <p className="mt-1 text-muted-ink">大盲将变成 {amount * 2}</p>}
+    </form>
+  )
+}
+
+function BuyInLimits({ min, max, defaultAmount, disabled }: {
+  min: number
+  max: number
+  defaultAmount: number
+  disabled: boolean
+}) {
+  const [low, setLow] = useState('')
+  const [high, setHigh] = useState('')
+  const nextMin = low === '' ? min : Number(low)
+  const nextMax = high === '' ? max : Number(high)
+  const valid = Number.isSafeInteger(nextMin) && Number.isSafeInteger(nextMax) && nextMin > 0 && nextMin <= nextMax
+  const changed = nextMin !== min || nextMax !== max
+  const nextDefault = Math.max(nextMin, Math.min(nextMax, defaultAmount))
+  const canSave = !disabled && valid && changed
+
+  return (
+    <form className="rounded-lg border border-primary/35 bg-primary/5 p-3" onSubmit={(e) => {
+      e.preventDefault()
+      if (canSave) setBuyInLimits(nextMin, nextMax)
+    }}>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="font-semibold text-ink" htmlFor="cfg-bmin">
+          买入下限
+          <input id="cfg-bmin" type="number" inputMode="numeric" min={1}
+            value={low} onChange={(e) => setLow(e.target.value)} placeholder={String(min)}
+            className={`${amountClass} mt-1.5`} />
+        </label>
+        <label className="font-semibold text-ink" htmlFor="cfg-bmax">
+          买入上限
+          <input id="cfg-bmax" type="number" inputMode="numeric" min={1}
+            value={high} onChange={(e) => setHigh(e.target.value)} placeholder={String(max)}
+            className={`${amountClass} mt-1.5`} />
+        </label>
+      </div>
+      <p className="mt-2 leading-relaxed text-muted-ink">留空沿用当前值。补码后桌上筹码也不能超过上限。</p>
+      {!valid && <p className="mt-1 text-[#ff9aa2]" role="alert">请输入正整数，下限不能高于上限。</p>}
+      {valid && changed && (
+        <p className="mt-1 text-amber-200">
+          待保存 {nextMin.toLocaleString()}–{nextMax.toLocaleString()}
+          {nextDefault !== defaultAmount && `，默认买入将调整为 ${nextDefault.toLocaleString()}`}
+        </p>
+      )}
+      <button type="submit" data-testid="cfg-limits-save" disabled={!canSave} className={`${saveClass} mt-2 w-full`}>
+        保存买入范围
+      </button>
+    </form>
+  )
+}
 
 export default function RoomConfig() {
   const state = useRoom()
   const [open, setOpen] = useState(false)
-  const [sb, setSb] = useState('')
-  const [bi, setBi] = useState('')
-  const [bMin, setBMin] = useState('')
-  const [bMax, setBMax] = useState('')
+  const [successor, setSuccessor] = useState('')
 
-  // 手牌进行中不能改。提前禁用,并说明是「局中」而不是「你没权限」。
   const inHand = state.handStatus !== null
-  const inRoom = state.room !== null
-  if (!inRoom) return null
+  if (!state.room || !state.host) return null
+  const isHost = state.me === state.host
+  const candidates = [
+    ...state.seats.filter((s) => s.status !== 'offline').map((s) => s.nickname),
+    ...state.watchers,
+  ].filter((n) => n !== state.me)
+  const selected = candidates.includes(successor) ? successor : ''
 
-  const submitSb = () => {
-    const n = Number(sb)
-    if (Number.isFinite(n) && n > 0) {
-      setSmallBlind(n)
-      setSb('')
-    }
-  }
-  // 买入限制(0128):两个框都可以只填一个,另一个沿用当前值;下限 ≤ 上限才发
-  const limMin = bMin === '' ? state.buyInMin : Number(bMin)
-  const limMax = bMax === '' ? state.buyInMax : Number(bMax)
-  const limitsOk = Number.isInteger(limMin) && Number.isInteger(limMax) && limMin > 0 && limMin <= limMax && (bMin !== '' || bMax !== '')
-  const submitLimits = () => {
-    if (!limitsOk) return
-    setBuyInLimits(limMin, limMax)
-    setBMin('')
-    setBMax('')
-  }
-  const submitBi = () => {
-    const n = Number(bi)
-    if (Number.isFinite(n) && n > 0) {
-      setBuyIn(n)
-      setBi('')
-    }
-  }
+  const disconnected = state.connection !== 'open'
 
   return (
     <div className="text-xs">
       <button
         type="button"
+        aria-label="房间设置"
+        aria-expanded={open}
+        title={`主持人 · ${state.host}`}
         onClick={() => setOpen((v) => !v)}
-        className="rounded border border-primary/40 px-2 py-1 text-primary/90 hover:bg-primary/10"
+        className="inline-flex items-center gap-1.5 rounded border border-primary/40 px-2 py-1 text-primary/90 hover:bg-primary/10"
       >
         房间设置
+        <span data-testid="room-host" className="max-w-28 truncate text-amber-200">
+          主持 · {isHost ? '我' : state.host}
+        </span>
       </button>
 
       {open && (
-        <div className="absolute right-4 top-20 z-40 w-64 rounded-xl border-2 border-primary/40 bg-black/90 p-4 shadow-2xl backdrop-blur-sm">
+        <div className="absolute right-2 top-full z-40 mt-1 max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl border-2 border-primary/40 bg-black/90 p-3 shadow-2xl backdrop-blur-sm sm:right-4">
           <div className="mb-3 flex items-center justify-between">
             <p className="uppercase tracking-[0.2em] text-muted-foreground">房间设置</p>
             <button
@@ -74,106 +140,60 @@ export default function RoomConfig() {
             </button>
           </div>
 
+          <p className="mb-2 break-all text-amber-200">本桌主持人 · {state.host}</p>
+          {isHost && candidates.length > 0 && (
+            <div className="mb-3 flex gap-2">
+              <select
+                aria-label="选择接任主持人"
+                className="min-w-0 flex-1 rounded border border-line bg-room p-2 text-ink"
+                value={selected}
+                onChange={(e) => setSuccessor(e.target.value)}
+              >
+                <option value="">选择接任成员</option>
+                {candidates.map((nick) => <option key={nick} value={nick}>{nick}</option>)}
+              </select>
+              <button
+                type="button"
+                disabled={!selected || state.connection !== 'open'}
+                onClick={() => { transferHost(selected); setSuccessor('') }}
+                className="rounded border border-amber-400/50 px-3 text-amber-200 disabled:opacity-40"
+              >
+                移交主持
+              </button>
+            </div>
+          )}
+          <p className="mb-2 text-muted-foreground">
+            当前:小盲 {state.smallBlind} / 大盲 {state.bigBlind} / 默认买入 {state.buyIn}
+          </p>
           <p className="mb-3 text-muted-foreground">
-            当前:小盲 {state.smallBlind} / 大盲 {state.bigBlind} / 买入 {state.buyIn}
-            {state.sevenDeuce ? ' / 7-2 奖励开' : ''}
+            <span aria-live="polite" data-testid="cfg-active-range" className="mb-1 block text-sm font-semibold tabular-nums text-amber-200">
+              {disconnected ? '上次买入范围' : '已生效买入范围'} {state.buyInMin.toLocaleString()}–{state.buyInMax.toLocaleString()}
+            </span>
+            7-2 奖励{state.sevenDeuce ? '开启' : '关闭'} · 自动下一手{state.autoNext ? '开启' : '关闭'}
           </p>
 
-          {inHand ? (
+          {disconnected && <p role="status" className="mb-2 text-amber-200">连接中断，重连后才能保存房规。</p>}
+          {!isHost ? (
+            <p className="text-muted-foreground">主持人可以在两手之间修改房规。所有参局玩家准备后，任一准备好的玩家都可以开局。</p>
+          ) : inHand ? (
             <p className="rounded bg-amber-500/15 px-3 py-2 text-amber-200">
               手牌进行中,等这手打完才能改。
             </p>
           ) : (
             <div className="space-y-3">
-              <div>
-                <label className="text-muted-foreground" htmlFor="cfg-sb">
-                  小盲(大盲自动 = 2×)
-                </label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    id="cfg-sb"
-                    type="number"
-                    min={1}
-                    value={sb}
-                    onChange={(e) => setSb(e.target.value)}
-                    placeholder={String(state.smallBlind)}
-                    className="h-8 flex-1 rounded border border-primary/40 bg-black/30 px-2"
-                  />
-                  <button
-                    type="button"
-                    onClick={submitSb}
-                    className="rounded bg-primary px-3 font-semibold text-primary-foreground hover:bg-primary/90"
-                  >
-                    改
-                  </button>
-                </div>
-                {sb !== '' && Number(sb) > 0 && (
-                  <p className="mt-1 text-muted-foreground">大盲将变成 {Number(sb) * 2}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="text-muted-foreground" htmlFor="cfg-bi">
-                  默认买入额
-                </label>
-                <div className="mt-1 flex gap-2">
-                  <input
-                    id="cfg-bi"
-                    type="number"
-                    min={1}
-                    value={bi}
-                    onChange={(e) => setBi(e.target.value)}
-                    placeholder={String(state.buyIn)}
-                    className="h-8 flex-1 rounded border border-primary/40 bg-black/30 px-2"
-                  />
-                  <button
-                    type="button"
-                    onClick={submitBi}
-                    className="rounded bg-primary px-3 font-semibold text-primary-foreground hover:bg-primary/90"
-                  >
-                    改
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-muted-foreground">
-                  买入限制 <span className="text-muted-foreground/70">(空座买入的范围;补码后桌上不超过上限)</span>
-                </p>
-                <div className="mt-1 flex items-center gap-1.5">
-                  <input
-                    id="cfg-bmin"
-                    type="number"
-                    min={1}
-                    aria-label="买入下限"
-                    value={bMin}
-                    onChange={(e) => setBMin(e.target.value)}
-                    placeholder={String(state.buyInMin)}
-                    className="h-8 w-0 flex-1 rounded border border-primary/40 bg-black/30 px-2"
-                  />
-                  <span className="text-muted-foreground">–</span>
-                  <input
-                    id="cfg-bmax"
-                    type="number"
-                    min={1}
-                    aria-label="买入上限"
-                    value={bMax}
-                    onChange={(e) => setBMax(e.target.value)}
-                    placeholder={String(state.buyInMax)}
-                    className="h-8 w-0 flex-1 rounded border border-primary/40 bg-black/30 px-2"
-                  />
-                  <button
-                    type="button"
-                    data-testid="cfg-limits-save"
-                    onClick={submitLimits}
-                    disabled={!limitsOk}
-                    className="rounded bg-primary px-3 py-1.5 font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
-                  >
-                    改
-                  </button>
-                </div>
-                {(bMin !== '' || bMax !== '') && !limitsOk && <p className="mt-1 text-[#ff9aa2]">下限要大于 0,而且不能高于上限</p>}
-              </div>
+              <p className="rounded bg-amber-500/15 px-3 py-2 text-amber-200">
+                修改房规会取消倒计时，所有参局玩家都要重新准备。
+              </p>
+              {/* 只有服务器广播对应字段的新值时才重置草稿。其他房规变动和保存被拒均保留输入。 */}
+              <BuyInLimits
+                key={`range-${state.buyInMin}-${state.buyInMax}`}
+                min={state.buyInMin}
+                max={state.buyInMax}
+                defaultAmount={state.buyIn}
+                disabled={disconnected}
+              />
+              <AmountSetting key={`default-${state.buyIn}`} current={state.buyIn} disabled={disconnected} />
+              <AmountSetting key={`blind-${state.smallBlind}`} blind current={state.smallBlind} disabled={disconnected} />
 
               <div className="flex items-start justify-between gap-3 rounded border border-fuchsia-500/30 bg-fuchsia-500/5 px-3 py-2">
                 <div>
@@ -187,6 +207,7 @@ export default function RoomConfig() {
                   role="switch"
                   aria-checked={state.sevenDeuce}
                   aria-label="7-2 奖励"
+                  disabled={disconnected}
                   data-testid="seven-deuce-toggle"
                   onClick={() => setSevenDeuce(!state.sevenDeuce)}
                   className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${state.sevenDeuce ? 'bg-fuchsia-500' : 'bg-white/20'}`}
@@ -200,13 +221,14 @@ export default function RoomConfig() {
               <div className="flex items-start justify-between gap-3 rounded border border-amber-500/30 bg-amber-500/5 px-3 py-2">
                 <div>
                   <p className="font-semibold text-amber-200">自动开下一手</p>
-                  <p className="mt-0.5 text-muted-foreground">每手结束倒计时 15 秒自动开;关掉就各自 Ready 再开局</p>
+                  <p className="mt-0.5 text-muted-foreground">每手结束倒计时自动开局。关闭后，每手都要各自准备。</p>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={state.autoNext}
                   aria-label="自动开下一手"
+                  disabled={disconnected}
                   data-testid="auto-next-toggle"
                   onClick={() => setAutoNext(!state.autoNext)}
                   className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${state.autoNext ? 'bg-amber-500' : 'bg-white/20'}`}
@@ -217,7 +239,6 @@ export default function RoomConfig() {
                 </button>
               </div>
 
-              <p className="text-muted-foreground">房里任何人都能改,没有房主。</p>
             </div>
           )}
         </div>

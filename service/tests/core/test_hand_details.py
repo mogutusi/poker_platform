@@ -1,10 +1,9 @@
 """手牌明细进记录(0110):公共牌、每人底牌、VPIP、谁摊牌亮了牌、庄位/大盲。"""
 
-from app.core.commands import PlayerAction
 from app.core.enums import HandStatus, PlayerActionType
 from app.core.events import Persist
 from app.core.records import HandRecordWrite
-from tests.builders import card, hand_world, player, run
+from tests.builders import act, card, hand_world, player, run
 
 BOARD = (card("Ah"), card("Kd"), card("Qc"), card("2s"), card("7h"))
 KK = (card("Kc"), card("Ks"))
@@ -27,7 +26,7 @@ def test_showdown_record_has_board_cards_and_showed():
         contributed={"A": 100, "B": 100, "C": 100},
         flop=BOARD[:3], turn=BOARD[3], river=BOARD[4],
     )
-    world, events, err = run(world, PlayerAction(origin="C", action=PlayerActionType.CHECK))
+    world, events, err = act(world, origin="C", action=PlayerActionType.CHECK)
     assert err is None
     rec = _record(events)
     assert rec.board == "AhKdQc2s7h"
@@ -47,11 +46,11 @@ def test_fold_win_nobody_showed_and_vpip_only_for_voluntary_preflop_money():
         ],
         button=0, status=HandStatus.PRE_FLOP, last_bet=2, last_raise_size=2, acting_position=0,
     )
-    world, _, err = run(world, PlayerAction(origin="A", action=PlayerActionType.BET, bet_amount=6))
+    world, _, err = act(world, origin="A", action=PlayerActionType.BET, bet_amount=6)
     assert err is None
-    world, _, err = run(world, PlayerAction(origin="B", action=PlayerActionType.FOLD))
+    world, _, err = act(world, origin="B", action=PlayerActionType.FOLD)
     assert err is None
-    world, events, err = run(world, PlayerAction(origin="C", action=PlayerActionType.FOLD))
+    world, events, err = act(world, origin="C", action=PlayerActionType.FOLD)
     assert err is None
     rec = _record(events)
     vpip = {p.seat_position: p.vpip for p in rec.participants}
@@ -71,9 +70,9 @@ def test_action_log_classifies_raise_call_fold():
         button=0, status=HandStatus.PRE_FLOP, last_bet=2, last_raise_size=2, acting_position=0,
     )
     uid = {n: world.users[n].uid for n in "ABC"}
-    world, _, _ = run(world, PlayerAction(origin="A", action=PlayerActionType.BET, bet_amount=6))
-    world, _, _ = run(world, PlayerAction(origin="B", action=PlayerActionType.FOLD))
-    world, events, _ = run(world, PlayerAction(origin="C", action=PlayerActionType.FOLD))
+    world, _, _ = act(world, origin="A", action=PlayerActionType.BET, bet_amount=6)
+    world, _, _ = act(world, origin="B", action=PlayerActionType.FOLD)
+    world, events, _ = act(world, origin="C", action=PlayerActionType.FOLD)
     rec = _record(events)
     assert rec.actions == (
         ("pre_flop", uid["A"], "raise", 6),
@@ -95,7 +94,7 @@ def test_same_room_and_seq_after_restart_gets_a_new_key():
         )
         h = world.rooms["r1"].hand
         world.rooms["r1"].hand = replace(h, start_time=start)
-        _, events, err = run(world, PlayerAction(origin="B", action=PlayerActionType.CHECK))
+        _, events, err = act(world, origin="B", action=PlayerActionType.CHECK)
         assert err is None
         return _record(events).dedupe_key
 

@@ -2,10 +2,10 @@
 // 出站 seal 成二进制帧,入站按「验 MAC → 解密 → 验 seq → 解 JSON」的铁序处理。
 // 组件不直接碰 WebSocket,一律经这里(架构不变量 3)。
 
-import { bytesToUtf8, openFrame, sealFrame, utf8ToBytes } from '@/crypto'
+import { bytesEqual, bytesToUtf8, createWsProof, openFrame, sealFrame, utf8ToBytes } from '@/crypto'
 import type { ClientMessage, ServerMessage } from '@/types/wire.gen'
 import { wsUrl } from './config'
-import { acceptServerSeq, nextWsSeq, requireSession } from './session'
+import { acceptServerSeq, endSession, getSession, nextWsSeq, requireSession, type Session } from './session'
 
 /** 服务器因鉴权/信封问题主动关连接;会话已经不能用了,应重新登录,不要自动重连。 */
 const AUTH_CLOSE_CODE = 4401
@@ -32,12 +32,18 @@ export interface ChannelHandlers {
 }
 
 let socket: WebSocket | null = null
+let owner: Session | null = null
+let handshakeTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearHandshakeTimer(): void {
+  if (handshakeTimer) clearTimeout(handshakeTimer)
+  handshakeTimer = null
+}
+
 let handlers: ChannelHandlers | null = null
 let state: ConnectionState = 'idle'
 let reconnectAttempt = 0
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
-/** true 表示是我们自己要求断开的,不该触发重连。 */
-let closedByUs = false
 
 function setState(next: ConnectionState): void {
   if (state === next) return
@@ -51,8 +57,14 @@ export function connectionState(): ConnectionState {
 
 /** 连接 ws。同一会话重连时 seq 继续累加(在 session 模块里维护),不要在这里归零。 */
 export function connect(h: ChannelHandlers): void {
+  // 切换登录会话时不能沿用旧连接、回调或收发序号。
+  if (owner && owner !== requireSession()) disconnect()
   handlers = h
-  closedByUs = false
+  // 退避期间切换页面时由新页面接手连接，不能再让旧计时器开第二条。
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
 
   // 已经有一条活着的连接就接手它,绝不开第二条:同一 sid 的第二条 ws 会被服务器当成
   // 「账号在别处登录」而把前一条静默顶掉(见 docs/transport.md §四)。大厅先连着、
@@ -69,19 +81,57 @@ export function connect(h: ChannelHandlers): void {
 
 function open(): void {
   const session = requireSession()
+  owner = session
   setState(reconnectAttempt === 0 ? 'connecting' : 'reconnecting')
 
   const ws = new WebSocket(wsUrl(session.sessionId))
   ws.binaryType = 'arraybuffer'
   socket = ws
 
-  ws.onopen = () => {
-    reconnectAttempt = 0
-    setState('open')
+  // 原生 onopen 只代表传输已连接。服务端确认之前保持 connecting，阻止 join_room 提前发送。
+  let expectedReady: Uint8Array | null = null
+  let authenticated = false
+  clearHandshakeTimer()
+  handshakeTimer = setTimeout(() => {
+    if (socket === ws && !authenticated) ws.close(4408)
+  }, 15_000)
+
+  function loseSession(reason: AuthLostReason): void {
+    clearHandshakeTimer()
+    socket = null
+    owner = null
+    if (getSession() !== session) return
+    endSession()
+    setState('closed')
+    handlers?.onAuthLost?.(reason)
   }
 
   ws.onmessage = (ev) => {
-    if (!(ev.data instanceof ArrayBuffer)) return // 加密信道只走二进制帧,文本帧一律忽略
+    if (socket !== ws || getSession() !== session) return
+    if (!authenticated) {
+      try {
+        if (!(ev.data instanceof ArrayBuffer)) throw new Error('binary handshake required')
+        const data = new Uint8Array(ev.data)
+        if (!expectedReady) {
+          const proof = createWsProof(session.sessionToken, session.sessionId, data)
+          expectedReady = proof.ready
+          ws.send(proof.response)
+          return
+        }
+        if (!bytesEqual(data, expectedReady)) throw new Error('invalid server confirmation')
+      } catch {
+        loseSession('expired')
+        ws.close(4401)
+        return
+      }
+      clearHandshakeTimer()
+      authenticated = true
+      expectedReady = null
+      reconnectAttempt = 0
+      setState('open')
+      return
+    }
+    if (!(ev.data instanceof ArrayBuffer)) return
     let msg: ServerMessage
     try {
       const opened = openFrame(session.ws, new Uint8Array(ev.data))
@@ -96,15 +146,12 @@ function open(): void {
   }
 
   ws.onclose = (ev) => {
+    if (socket !== ws) return  // 已切到新连接，旧连接晚到的 close 不能清掉新 socket
+    clearHandshakeTimer()
     socket = null
-    if (closedByUs) {
-      setState('closed')
-      return
-    }
-    if (ev.code === AUTH_CLOSE_CODE || ev.code === DISPLACED_CLOSE_CODE) {
-      // 两种都不该自动重连:鉴权问题重连也没用;被顶替则重连等于去抢,会变成两边互顶。
-      setState('closed')
-      handlers?.onAuthLost?.(ev.code === DISPLACED_CLOSE_CODE ? 'displaced' : 'expired')
+    if (getSession() !== session) return
+    if (ev.code === AUTH_CLOSE_CODE || ev.code === DISPLACED_CLOSE_CODE || ev.code === 4400) {
+      loseSession(ev.code === DISPLACED_CLOSE_CODE ? 'displaced' : 'expired')
       return
     }
     scheduleReconnect()
@@ -122,6 +169,7 @@ function scheduleReconnect(): void {
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
     try {
+      if (getSession() !== owner) return
       open()
     } catch {
       // 会话已经没了(比如用户登出),不再重试。
@@ -133,7 +181,7 @@ function scheduleReconnect(): void {
 /** 发一条命令。身份不进报文,服务器按连接绑定的会话认人。 */
 export function send(msg: ClientMessage): void {
   const session = requireSession()
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
+  if (!socket || owner !== session || state !== 'open' || socket.readyState !== WebSocket.OPEN) {
     throw new Error('ws not connected')
   }
   const frame = sealFrame(session.ws, nextWsSeq(), utf8ToBytes(JSON.stringify(msg)))
@@ -142,16 +190,18 @@ export function send(msg: ClientMessage): void {
 }
 
 export function disconnect(): void {
-  closedByUs = true
   // 连同回调一起清掉:组件卸载后,还没触发的 onopen/onclose 不该再回调到已经走人的调用方,
   // 否则它会在一条已经关掉的连接上 send,抛 "ws not connected"。
   handlers = null
+  owner = null
+  clearHandshakeTimer()
   if (reconnectTimer) {
     clearTimeout(reconnectTimer)
     reconnectTimer = null
   }
   reconnectAttempt = 0
-  socket?.close()
+  const old = socket
   socket = null
+  old?.close()
   setState('closed')
 }

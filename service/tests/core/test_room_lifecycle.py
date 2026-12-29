@@ -5,8 +5,11 @@
 一处顶层归一守「已提交的房永不为空」,覆盖所有清空路径;销毁前先退座位筹码回全局(守恒)、HandRecord 仍落库。
 """
 
-from app.core.commands import Cleanup, JoinRoom, LeaveRoom, RoomCreate
-from app.core.domain import UserState
+import pytest
+
+from app.core.commands import Cleanup, JoinRoom, LeaveRoom, RoomCreate, SitDown
+from app.core.domain import Room, UserState
+from app.core.errors import ErrorCode
 from app.core.enums import PlayerStatus, UserStatus
 from app.core.events import Persist, Personal
 from app.core.records import HandRecordWrite, PointsWrite
@@ -19,7 +22,7 @@ def test_join_creates_room_when_absent():
     world = make_world()  # 空 world,无任何房
     world, ev, err = run(
         world,
-        JoinRoom(origin="C", room="new", uid=9, loaded=100, create=RoomCreate(small_blind=5, buy_in=200, seats=4, chat_history_size=50)),
+        JoinRoom(origin="C", room="new", uid=9, loaded=100, create=RoomCreate(small_blind=5, buy_in=200, seats=4)),
     )
     assert err is None
     assert "new" in world.rooms  # 建房落定
@@ -30,12 +33,33 @@ def test_join_creates_room_when_absent():
     assert not any(isinstance(e, Persist) for e in ev)  # 建房+进房不动积分/不落库
 
 
+def test_room_limit_applies_to_players_but_not_spectators():
+    with pytest.raises(ValueError, match="座位数"):
+        RoomCreate(5, 200, 10)
+    with pytest.raises(ValueError, match="座位数"):
+        Room(seats=[None] * 10, small_blind=5, buy_in=200)
+    world = make_world()
+    create = RoomCreate(5, 200, 9)
+    for i in range(10):
+        nick = f"p{i}"
+        world, _, err = run(world, JoinRoom(origin=nick, room="full", uid=i+1, loaded=500, create=create))
+        assert err is None
+        world, _, err = run(world, SitDown(origin=nick, seat=i))
+        if i < 9:
+            assert err is None
+        else:
+            assert err and err.code == ErrorCode.NOT_YOUR_SEAT
+    room = world.rooms["full"]
+    assert len(room.seats) == 9 and all(room.seats)
+    assert room.users_in_room["p9"] == UserStatus.WATCHING
+
+
 # ── 销毁:最后一人 LeaveRoom → 房销毁 + 本人回大厅 + 收 UserLeft 回执 ──
 def test_leave_last_user_destroys_room():
     world = make_world()
     world, _, _ = run(
         world,
-        JoinRoom(origin="C", room="new", uid=9, loaded=100, create=RoomCreate(small_blind=1, buy_in=100, seats=4, chat_history_size=50)),
+        JoinRoom(origin="C", room="new", uid=9, loaded=100, create=RoomCreate(small_blind=1, buy_in=100, seats=4)),
     )
     assert "new" in world.rooms
     world, ev, err = run(world, LeaveRoom(origin="C"))

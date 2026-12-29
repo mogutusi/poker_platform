@@ -1,11 +1,11 @@
-# 聊天表情目录(见 messaging.md「表情」/ changes/0034):后端单一事实源,codegen 吐 TS 供前端渲染。
+# 私信表情目录(见 messaging.md「表情」/ changes/0034):后端单一事实源,codegen 吐 TS 供前端渲染。
 # 后端纯透传——本目录不进任何 wire 报文、reduce 不感知;只作「前后端共享的封闭表情集」+ 默认字形。
 
 from dataclasses import dataclass
 from enum import StrEnum
 
 
-# 封闭表情集的稳定 code(= 聊天文本里 [code] 令牌 + 前端渲染键)。取值即 code、自文档化;
+# 封闭表情集的稳定 code(= 私信文本里 [code] 令牌 + 前端渲染键)。取值即 code、自文档化;
 # 人类显示名见下 EMOJI_CATALOG 的 label。code 限 [a-z0-9_]+ 以对齐前端令牌正则 \[([a-z0-9_]+)\]。
 class EmojiCode(StrEnum):
     SMILE = "smile"

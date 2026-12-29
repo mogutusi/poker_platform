@@ -81,7 +81,7 @@ async function main() {
   // 第一次加注:把本街目标总额抬到 10(last_bet 2 → last_raise_size = 8,**大于 BB**)
   const firstActor = actingSeat(alice)
   const RAISE_TO = 10
-  bySeat(firstActor).send({ type: 'player_action', action: 'bet', bet_amount: RAISE_TO })
+  bySeat(firstActor).send({ type: 'player_action', turn_id: started.turn_id, action: 'bet', bet_amount: RAISE_TO })
   const raised = await alice.wait(
     (m) => m.type === 'player_acted' && m.seat_position === firstActor && m.last_bet === RAISE_TO,
     '首次加注被接受',
@@ -100,12 +100,12 @@ async function main() {
     raised.min_raise_to === MIN_LEGAL,
     `服务器广播的下限就是判定用的那个数(min_raise_to=${raised.min_raise_to},期望 ${MIN_LEGAL})`,
   )
-  responder.send({ type: 'player_action', action: 'bet', bet_amount: TOO_SMALL })
+  responder.send({ type: 'player_action', turn_id: raised.turn_id, action: 'bet', bet_amount: TOO_SMALL })
   const rejected = await responder.wait((m) => m.type === 'error', '不足 min-raise 应被拒')
   // 下注规则违反统一是 ILLEGAL_ACTION(errors.py:「动作违反下注规则(rules.md ②)」)
   check(rejected.code === 'ILLEGAL_ACTION', `加注到 ${TOO_SMALL}(= last_bet + BB)被拒:${rejected.code}`)
 
-  responder.send({ type: 'player_action', action: 'bet', bet_amount: MIN_LEGAL })
+  responder.send({ type: 'player_action', turn_id: raised.turn_id, action: 'bet', bet_amount: MIN_LEGAL })
   const reraised = await alice.wait(
     (m) => m.type === 'player_acted' && m.seat_position === nextActor && m.last_bet === MIN_LEGAL,
     '再加注被接受',
@@ -126,8 +126,8 @@ async function main() {
       ? acted.bet_amount
       : 0
     who.send(need > mine
-      ? { type: 'player_action', action: 'bet', bet_amount: need }
-      : { type: 'player_action', action: 'check' })
+      ? { type: 'player_action', turn_id: alice.turnId, action: 'bet', bet_amount: need }
+      : { type: 'player_action', turn_id: alice.turnId, action: 'check' })
     await sleep(150)
   }
   const ended1 = alice.last('hand_ended')
@@ -168,12 +168,12 @@ async function main() {
       // 短码玩家直接推完 → 她的可投入额封顶,后面 alice/bob 再加注就分出边池
       const snap = a2.last('hand_started')
       const her = snap.players.find((p) => p.seat_position === 2)
-      who.send({ type: 'player_action', action: 'bet', bet_amount: her.points + her.bet_amount })
+      who.send({ type: 'player_action', turn_id: a2.turnId, action: 'bet', bet_amount: her.points + her.bet_amount })
       shortStackAllIn = true
     } else if (shortStackAllIn && !sideRaiseDone) {
       // 关键一步:短码已经推完,还有筹码的人**再加一次**——只有超出她那 20 的部分才会分出边池。
       // 少了这一步,大家只是跟平她的 all-in,底池根本没分层(第一版就是这么写的,于是「边池」名不副实)。
-      who.send({ type: 'player_action', action: 'bet', bet_amount: SIDE_RAISE })
+      who.send({ type: 'player_action', turn_id: a2.turnId, action: 'bet', bet_amount: SIDE_RAISE })
       sideRaiseDone = true
     } else {
       const acted = [...a2.events].reverse().find((m) => m.type === 'player_acted' && m.seat_position === seat)
@@ -181,8 +181,8 @@ async function main() {
         ? acted.bet_amount
         : 0
       who.send(need > mine
-        ? { type: 'player_action', action: 'bet', bet_amount: need }
-        : { type: 'player_action', action: 'check' })
+        ? { type: 'player_action', turn_id: a2.turnId, action: 'bet', bet_amount: need }
+        : { type: 'player_action', turn_id: a2.turnId, action: 'check' })
     }
     await sleep(150)
   }

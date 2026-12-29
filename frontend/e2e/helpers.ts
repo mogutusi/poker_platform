@@ -13,8 +13,8 @@ import { expect, type Page } from '@playwright/test'
 export const K_USER = '00112233445566778899aabbccddeeff'
 export const PASSWORD = 'devpass123'
 
-/** 正面朝上的牌(牌背是 back.png):自己的底牌与公共牌走这个选择器。 */
-export const FACE_UP_CARD = 'img[src*="/cards/"]:not([src*="back.png"])'
+/** 正面朝上的牌，包括对手亮出的点数和花色。牌背不带此标记。 */
+export const FACE_UP_CARD = '[data-card-face]'
 
 export async function login(page: Page, user: string): Promise<void> {
   await page.goto('/')
@@ -104,7 +104,7 @@ async function fingerprint(page: Page): Promise<string> {
   // 一次 evaluate 取完,**不用 locator 的 isEnabled/textContent**:那些会自动等元素出现,
   // 而手牌一结束整条行动栏和底池就从 DOM 上消失,于是它们不是「返回没有」而是**一直等到超时**,
   // 指纹永远算不出来,轮询只好判成 pending(0087 在这上面卡过一轮)。
-  return page.evaluate(() => {
+  return page.evaluate((faceUpCard) => {
     // 「轮到我」= Fold / Check / Call 里任一可点(0112 起没注可跟时 Fold 是灰的,有注要跟时 Check 是灰的,
     // 只看 Fold 会把「我 check 了、行动权移走」当成没变化)
     const acts = Array.from(document.querySelectorAll('button')).filter((b) =>
@@ -112,10 +112,10 @@ async function fingerprint(page: Page): Promise<string> {
     ) as HTMLButtonElement[]
     return JSON.stringify([
       acts.length ? acts.some((b) => !b.disabled) : null,
-      document.querySelectorAll('img[src*="/cards/"]:not([src*="back.png"])').length,
+      document.querySelectorAll(faceUpCard).length,
       document.querySelector('[data-testid="pot-amount"]')?.textContent ?? null,
     ])
-  })
+  }, FACE_UP_CARD)
 }
 
 /**
@@ -133,6 +133,8 @@ export async function actAndWait(page: Page, name: RegExp): Promise<'accepted' |
     .poll(
       async () => {
         if (await err.isVisible().catch(() => false)) return 'rejected'
+        // 点击后会先禁用按钮，仍要等服务器确认，才能把界面变化当作动作成功。
+        if (await page.locator('[data-action-pending]').count()) return 'pending'
         return (await fingerprint(page)) === before ? 'pending' : 'accepted'
       },
       { timeout: 10_000 },

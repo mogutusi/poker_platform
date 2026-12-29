@@ -1,30 +1,35 @@
 "use client"
 
 import type React from "react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { login, LoginError } from "@/transport/login"
-import { hasKUser, saveKUser } from "@/transport/session"
-import pokerRoomBg from "@/pics/poker-room.png"
+import { availableKey, forgetDevice, type KeySource } from "@/transport/device"
+import pokerRoomBg from "@/pics/poker-room.webp"
 
 export default function PokerLoginPage() {
   const router = useRouter()
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
-  // K_user 是带外发放的每用户共享密钥,每周轮换。没有它就无法构造登录 blob,所以必须能填。
-  // 已缓存过就不再要求重填,只留一个「换一把钥匙」的入口。
   const [kUser, setKUser] = useState("")
-  const [needKUser, setNeedKUser] = useState(false)
+  const [savedKey, setSavedKey] = useState<KeySource | null>(null)
+  const [useSaved, setUseSaved] = useState(false)
+  const submitting = useRef(false)
+  const [retryUntil, setRetryUntil] = useState(0)
+  const [retryAccount, setRetryAccount] = useState("")
+  const [retrySeconds, setRetrySeconds] = useState(0)
+  const secondsLeft = retryAccount === username ? retrySeconds : 0
   const [isHovered, setIsHovered] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [ready, setReady] = useState(false)
 
   useEffect(() => {
-    setNeedKUser(!hasKUser())
+    setReady(true)
     // 被服务器断开时,是带着原因跳回这一页的(见 transport/ws.ts)。不说清楚的话,用户看到的
     // 只是「莫名其妙回到了登录页」。用 location 读而不是 useSearchParams:后者会逼整棵子树进
     // Suspense 边界(Next 15 的要求,0077 在 /game 上踩过)。
@@ -33,39 +38,66 @@ export default function PokerLoginPage() {
     else if (reason === "expired") setNotice("会话已过期,请重新登录。")
   }, [])
 
+  useEffect(() => {
+    const syncDevice = () => {
+      const source = availableKey(username)
+      if (source !== savedKey) {
+        setSavedKey(source)
+        setUseSaved(source === "remembered")
+      }
+    }
+    syncDevice()
+    window.addEventListener("storage", syncDevice)
+    return () => window.removeEventListener("storage", syncDevice)
+  }, [username, savedKey])
+
+  useEffect(() => {
+    if (!retryUntil) return
+    const timer = window.setInterval(() => {
+      const seconds = Math.max(0, Math.ceil((retryUntil - Date.now()) / 1000))
+      setRetrySeconds(seconds)
+      if (!seconds) setRetryUntil(0)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [retryUntil])
+
+  const handleForget = () => {
+    if (!savedKey || !forgetDevice(username, savedKey)) {
+      setError("无法清除登录密钥，请清除此站点的浏览器存储。")
+      return
+    }
+    setSavedKey(null)
+    setPassword("")
+    setKUser("")
+    setUseSaved(false)
+    setError(null)
+    setNotice("已忘记此设备，请重新输入登录密钥。")
+  }
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!ready || submitting.current || secondsLeft > 0) return
+    submitting.current = true
     setError(null)
     setNotice(null)
     setIsLoading(true)
 
     try {
-      if (needKUser || kUser.trim()) {
-        saveKUser(kUser)
-      }
-
-      const session = await login(username, password)
-      setNeedKUser(false)
-      if (session.rotateHint) {
-        // 服务器是用旧钥认出你的,宽限期过后这把就失效了。
-        setNotice("你在用旧的 K_user，请尽快向管理员换新钥匙。")
-      }
-      router.push("/lobby")
+      await login(username, password, useSaved && savedKey ? { use: savedKey } : { key: kUser })
+      setKUser("")
+      setPassword("")
+      router.replace("/lobby")
     } catch (err) {
-      if (err instanceof LoginError) {
-        setError(
-          err.kind === "no_key"
-            ? "请先填入管理员发给你的 K_user。"
-            : err.message,
-        )
-        if (err.kind === "no_key" || err.kind === "bad_response") setNeedKUser(true)
-      } else if (err instanceof Error) {
-        setError(err.message)
-      } else {
-        setError("登录失败")
-      }
-    } finally {
+      submitting.current = false
       setIsLoading(false)
+      if (err instanceof LoginError && err.retryAfter) {
+        setRetryAccount(username)
+        setRetryUntil(Date.now() + err.retryAfter * 1000)
+        setRetrySeconds(err.retryAfter)
+      } else {
+        setError(err instanceof LoginError ? err.message : "登录失败，请稍后重试。")
+        if (err instanceof LoginError && err.kind === "no_key") setUseSaved(false)
+      }
     }
   }
 
@@ -73,6 +105,7 @@ export default function PokerLoginPage() {
       <div 
         className="min-h-screen relative overflow-hidden flex items-center justify-center p-4"
         style={{
+          backgroundColor: "#17100b",
           backgroundImage: `url(${pokerRoomBg.src})`,
           backgroundSize: "cover",
           backgroundPosition: "center",
@@ -84,8 +117,8 @@ export default function PokerLoginPage() {
         <div className="absolute inset-0 bg-gradient-radial from-transparent via-black/20 to-black/40 z-0"></div>
 
         {/* Gaming-style login form */}
-        <div className="w-full max-w-md relative z-10 mt-40">
-          <form onSubmit={handleLogin} className="space-y-6">
+        <div className="w-full max-w-md relative z-10 mt-4 sm:mt-8">
+          <form onSubmit={handleLogin} className="space-y-5">
             {error && (
               <div 
                 className="p-4 text-sm bg-red-900/80 backdrop-blur-md border-2 border-red-500/50 rounded-lg text-white font-semibold"
@@ -114,10 +147,18 @@ export default function PokerLoginPage() {
               <Input
                   id="username"
                   type="text"
+                  autoComplete="username"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value)
+                    setPassword("")
+                    setKUser("")
+                    const source = availableKey(e.target.value)
+                    setSavedKey(source)
+                    setUseSaved(source === "remembered")
+                  }}
                   required
-                  disabled={isLoading}
+                  disabled={!ready || isLoading}
                   className="h-12 bg-black/20 backdrop-blur-sm border-2 rounded-lg text-white placeholder:text-orange-200/60 focus:ring-0 transition-all font-semibold input-shine"
                   style={{
                     fontFamily: "var(--font-orbitron), monospace",
@@ -153,10 +194,11 @@ export default function PokerLoginPage() {
               <Input
                   id="password"
                   type="password"
+                  autoComplete="off"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  disabled={isLoading}
+                  disabled={!ready || isLoading}
                   className="h-12 bg-black/20 backdrop-blur-sm border-2 rounded-lg text-white placeholder:text-orange-200/60 focus:ring-0 transition-all font-semibold input-shine"
                   style={{
                     fontFamily: "var(--font-orbitron), monospace",
@@ -176,9 +218,7 @@ export default function PokerLoginPage() {
               />
             </div>
 
-            {/* K_user:管理员带外发给你的 16 字节密钥(32 个十六进制字符),每周轮换。
-                本地已缓存就不再要求填写,只留一个更换入口。 */}
-            {needKUser ? (
+            {!useSaved && (
               <div className="space-y-3">
                 <Label
                   htmlFor="kuser"
@@ -196,10 +236,11 @@ export default function PokerLoginPage() {
                 <Input
                     id="kuser"
                     type="password"
+                    autoComplete="off"
                     value={kUser}
                     onChange={(e) => setKUser(e.target.value)}
                     required
-                    disabled={isLoading}
+                    disabled={!ready || isLoading}
                     placeholder="管理员发给你的 32 位十六进制"
                     className="h-12 bg-black/20 backdrop-blur-sm border-2 rounded-lg text-white placeholder:text-orange-200/60 focus:ring-0 transition-all font-semibold input-shine"
                     style={{
@@ -215,20 +256,46 @@ export default function PokerLoginPage() {
                     }}
                 />
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setNeedKUser(true)}
-                className="text-sm text-amber-200/70 hover:text-amber-100 underline underline-offset-4"
-              >
-                换一把 K_user 密钥
-              </button>
             )}
+
+            <div className="space-y-2 rounded-lg bg-black/45 px-4 py-3 text-sm text-amber-50 backdrop-blur-sm">
+              {useSaved ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{savedKey === "legacy" ? "将使用本机原有密钥" : "已记住此账号的密钥"}</span>
+                  <button type="button" disabled={isLoading} onClick={() => setUseSaved(false)}
+                    className="text-amber-200 underline underline-offset-4">换一把 K_user 密钥</button>
+                </div>
+              ) : (
+                <>
+                  {savedKey && (
+                    <button type="button" disabled={isLoading || !username}
+                      onClick={() => { setUseSaved(true); setKUser("") }}
+                      className="w-full rounded-md border border-amber-300/80 bg-amber-950/75 px-3 py-2 font-semibold text-amber-100 hover:bg-amber-900 disabled:opacity-70">
+                      {savedKey === "legacy" ? "使用本机原有密钥" : "使用已保存的密钥"}
+                    </button>
+                  )}
+                  <p className="text-xs leading-5 text-amber-100/90">
+                    {savedKey === "legacy" && "输入账号后可选用原有密钥，无需重填。"}
+                    登录成功后，浏览器会按账号记住密钥，退出后仍保留。密钥通常每 90 天更换一次。
+                  </p>
+                </>
+              )}
+              {savedKey && (
+                <button type="button" disabled={isLoading} onClick={handleForget}
+                  className="text-amber-200 underline underline-offset-4">忘记此设备</button>
+              )}
+            </div>
 
             {notice && (
               <div className="p-3 text-sm bg-amber-900/70 backdrop-blur-md border-2 border-amber-500/50 rounded-lg text-amber-50 font-semibold">
                 {notice}
               </div>
+            )}
+
+            {secondsLeft > 0 && (
+              <p role="status" className="rounded-lg bg-amber-950/90 p-3 text-sm text-amber-100">
+                登录请求较多，请在 {secondsLeft} 秒后重试。
+              </p>
             )}
 
             <Button
@@ -265,7 +332,7 @@ export default function PokerLoginPage() {
                   e.currentTarget.style.textShadow = "0 0 10px rgba(246, 243, 67, 0.8), 0 2px 4px rgba(0, 0, 0, 0.8)"
                   e.currentTarget.style.color = "#f6f343"
                 }}
-                disabled={isLoading}
+                disabled={!ready || isLoading || secondsLeft > 0}
                 onMouseMove={(e) => {
                   if (isHovered && !isLoading) {
                     const rect = e.currentTarget.getBoundingClientRect()
@@ -276,7 +343,9 @@ export default function PokerLoginPage() {
                   }
                 }}
             >
-              <span className="relative z-10">{isLoading ? 'Loading...' : 'Enter'}</span>
+              <span className="relative z-10" aria-live="polite">
+                {!ready ? '正在加载登录程序…' : isLoading ? 'Loading...' : 'Enter'}
+              </span>
               {isHovered && !isLoading && (
                 <div 
                   className="absolute inset-0"

@@ -1,5 +1,9 @@
 """P0:工作副本 checkout/commit —— 目标房解析、跨命令隔离、失败回滚(storage.md)。"""
 
+from dataclasses import FrozenInstanceError
+
+import pytest
+
 from app.core.commands import (
     Cleanup,
     Connect,
@@ -45,19 +49,19 @@ def test_checkout_lobby_connect_has_no_room():
     assert work.room is None
 
 
-def test_checkout_deepcopies_room_and_users():
+def test_checkout_isolates_room_and_pending_user_changes():
     world = _world_one_room()
     work = world_api.checkout(world, SitDown(origin="A", seat=0))
     # 改副本不应触及权威。
     work.room.seats[0].points = 999
-    work.users["A"].points = 0
+    work.users.write("A", points=0)
     assert world.rooms["r1"].seats[0].points == 100
     assert world.users["A"].points == 500
 
 
 def test_commit_replaces_room_reference():
     world = _world_one_room()
-    work = world_api.checkout(world, PlayerAction("A", action=PlayerActionType.CHECK))
+    work = world_api.checkout(world, PlayerAction("A", turn_id="unused", action=PlayerActionType.CHECK))
     work.room.status = RoomStatus.HAND_STARTED
     world_api.commit(world, work)
     assert world.rooms["r1"].status is RoomStatus.HAND_STARTED
@@ -71,7 +75,7 @@ def test_commit_or_discard_is_the_only_rollback():
     world = _world_one_room()
     work = world_api.checkout(world, SitDown(origin="A", seat=0))
     work.room.status = RoomStatus.HAND_STARTED
-    work.users["A"].points = 0
+    work.users.write("A", points=0)
     # 失败臂:不 commit ⇒ world 一字节没动。
     assert world.rooms["r1"].status is RoomStatus.PENDING_START
     assert world.users["A"].points == 500
@@ -99,9 +103,33 @@ def test_commit_destroys_empty_room():
     assert "r1" not in world.rooms
 
 
-def test_commit_replaces_users_table():
+def test_user_reads_are_immutable_and_commit_only_replaces_changed_users():
     world = _world_one_room()
-    work = world_api.checkout(world, PlayerAction("A", action=PlayerActionType.CHECK))
-    work.users["A"].points = 250
+    original = world.users["A"]
+    other = world.users["B"] = UserState(uid=2, nickname="B", points=100, room="r2")
+    table = world.users
+    work = world_api.checkout(world, PlayerAction("A", turn_id="unused", action=PlayerActionType.CHECK))
+    assert work.users.read("A") is original
+    with pytest.raises(FrozenInstanceError):
+        work.users.read("A").points = 1
+    work.users.write("A", points=300)
+    work.users.write("A", points=work.users.read("A").points - 50)
+    assert world.users["A"] is original and original.points == 500
     world_api.commit(world, work)
-    assert world.users["A"].points == 250
+    assert world.users is table and world.users["B"] is other
+    assert world.users["A"].points == 250 and original.points == 500
+
+
+def test_user_add_and_remove_are_visible_in_work_only_until_commit():
+    world = _world_one_room()
+    work = world_api.checkout(world, Cleanup(origin=None, nick="A"))
+    work.users.remove("A")
+    assert "A" not in work.users and work.users.get("A") is None
+    with pytest.raises(KeyError):
+        work.users.read("A")
+    new = UserState(uid=2, nickname="B", points=10, room="r1")
+    work.users.add(new)
+    assert work.users.read("B") is new
+    assert "B" not in world.users and "A" in world.users
+    world_api.commit(world, work)
+    assert world.users == {"B": new}

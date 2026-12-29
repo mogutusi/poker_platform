@@ -19,7 +19,7 @@ export type UserStatus = "watching" | "offline" | "sitting_in" | "ready_to_play"
 
 export type RoomStatus = "pending_start" | "hand_started";
 
-export type ErrorCode = "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "CHIP_REQUEST_PENDING" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "NO_RABBIT" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
+export type ErrorCode = "CHIP_REQUEST_PENDING" | "WITHDRAWAL_ACTIVE" | "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "NOT_ROOM_HOST" | "HOST_UNAVAILABLE" | "STALE_CONFIG" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "NO_RABBIT" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "STALE_TURN" | "STALE_STACK" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
 
 // ── value objects ──
 
@@ -81,6 +81,7 @@ export interface RitView {
 
 export interface HandStarted {
   type: "hand_started";
+  turn_id: string | null;
   hand_seq: number;
   button_position: number;
   small_blind: number;
@@ -108,6 +109,8 @@ export interface HandStatusChanged {
 
 export interface PlayerActed {
   type: "player_acted";
+  turn_id: string | null;
+  hand_status: HandStatus;
   seat_position: number;
   nickname: string;
   action: PlayerActionType;
@@ -163,8 +166,14 @@ export interface PlayerBoughtIn {
   seat_points: number;
 }
 
+export interface HostChanged {
+  type: "host_changed";
+  host: string;
+}
+
 export interface RoomConfigChanged {
   type: "room_config_changed";
+  config_version?: number;
   small_blind: number;
   big_blind: number;
   buy_in: number;
@@ -176,6 +185,14 @@ export interface RoomConfigChanged {
 
 export interface StateSnapshot {
   type: "state_snapshot";
+  host: string;
+  config_version?: number;
+  require_manual_start?: boolean;
+  turn_id: string | null;
+  remaining_ms?: number | null;
+  next_hand?: NextHandCountdown | null;
+  bust_remaining_ms?: number | null;
+  bust_adding?: boolean;
   room: string;
   max_seats: number;
   button_position: number;
@@ -200,18 +217,6 @@ export interface StateSnapshot {
   auto_next?: boolean;
   action_timeout?: number;
   rit?: RitView | null;
-}
-
-export interface ChatMessage {
-  type: "chat_message";
-  from_nick: string;
-  text: string;
-}
-
-export interface RoomChatHistory {
-  type: "room_chat_history";
-  room: string;
-  messages: ChatMessage[];
 }
 
 export interface DMDelivered {
@@ -272,16 +277,6 @@ export interface SevenDeuceBounty {
   total: number;
 }
 
-export interface ChipsAdded {
-  type: "chips_added";
-  nickname: string;
-  amount: number;
-  by: string;
-  applied: "seat" | "after_hand" | "account";
-  seat_position?: number | null;
-  stack?: number | null;
-}
-
 export interface ChipRequestOpened {
   type: "chip_request_opened";
   id: number;
@@ -317,6 +312,7 @@ export interface NextHandCountdown {
 export interface BustedPrompt {
   type: "busted_prompt";
   seconds: number;
+  adding?: boolean;
 }
 
 export interface EmoteShown {
@@ -334,6 +330,8 @@ export interface RabbitHunted {
 
 export interface ErrorMessage {
   type: "error";
+  rejected_turn_id?: string | null;
+  rejected_buy_in?: boolean;
   code: ErrorCode;
   detail?: string;
 }
@@ -348,6 +346,7 @@ export interface SitDown {
 
 export interface BuyIn {
   type: "buy_in";
+  expected_points?: number;
   seat: number;
   amount: number;
 }
@@ -356,6 +355,7 @@ export interface SetUserStatus {
   type: "set_user_status";
   status: UserStatus;
   seat?: number | null;
+  config_version?: number;
 }
 
 export interface SetSmallBlind {
@@ -379,13 +379,9 @@ export interface StartHand {
 
 export interface PlayerAction {
   type: "player_action";
+  turn_id: string;
   action: PlayerActionType;
   bet_amount?: number | null;
-}
-
-export interface RoomChat {
-  type: "room_chat";
-  text: string;
 }
 
 export interface OpenFreeEntryVote {
@@ -399,11 +395,6 @@ export interface VoteFreeEntry {
 
 export interface JoinRoom {
   type: "join_room";
-  room: string;
-}
-
-export interface FetchRoomChat {
-  type: "fetch_room_chat";
   room: string;
 }
 
@@ -432,6 +423,11 @@ export interface SetSevenDeuce {
 export interface SetAutoNext {
   type: "set_auto_next";
   enabled: boolean;
+}
+
+export interface TransferHost {
+  type: "transfer_host";
+  target: string;
 }
 
 export interface NextHandVote {
@@ -480,10 +476,9 @@ export type ServerMessage =
   | UserJoined
   | UserLeft
   | PlayerBoughtIn
+  | HostChanged
   | RoomConfigChanged
   | StateSnapshot
-  | ChatMessage
-  | RoomChatHistory
   | DMDelivered
   | DMUndelivered
   | DMRead
@@ -493,7 +488,6 @@ export type ServerMessage =
   | RitVoted
   | RitResolved
   | SevenDeuceBounty
-  | ChipsAdded
   | ChipRequestOpened
   | ChipRequestClosed
   | CardsShown
@@ -512,16 +506,15 @@ export type ClientMessage =
   | LeaveRoom
   | StartHand
   | PlayerAction
-  | RoomChat
   | OpenFreeEntryVote
   | VoteFreeEntry
   | JoinRoom
-  | FetchRoomChat
   | DirectMessage
   | DMMarkRead
   | RitVote
   | SetSevenDeuce
   | SetAutoNext
+  | TransferHost
   | NextHandVote
   | ExtendNextHand
   | ShowCards
@@ -530,7 +523,7 @@ export type ClientMessage =
   | SendEmote
   | SetBuyInLimits;
 
-// ── emoji catalog (chat render; backend passthrough, see messaging.md / changes/0034) ──
+// ── emoji catalog (private messages; backend passthrough, see messaging.md / changes/0034) ──
 
 export type EmojiCode = "smile" | "laugh" | "cry" | "cool" | "thinking" | "poker_face" | "thumbs_up" | "clap" | "fire" | "gg" | "fold" | "all_in";
 

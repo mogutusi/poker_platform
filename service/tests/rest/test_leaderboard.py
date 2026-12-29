@@ -52,14 +52,14 @@ async def test_query_empty_table():
 def _wired(sm):
     # 端点 + 一个活会话:0094 起本端点走加密信封,「解密即认证」。
     store = SessionStore(TTL)
-    sid, session = store.create("alice", "Alice", T0)
+    sid, session = store.create("alice", "Alice", T0, uid=1)
     return _endpoint(make_leaderboard_router(lambda: sm, store, now=lambda: T0)), sid, session
 
 
 async def test_route_ranks_and_limits():
     sm = await _seeded_sm({"alice": 100, "bob": 300, "carol": 200})
     endpoint, sid, session = _wired(sm)
-    payload = await call(endpoint, sid, session, {"limit": 2})
+    payload = await call("/leaderboard", endpoint, sid, session, {"limit": 2})
     assert payload["entries"] == [
         LeaderboardEntry(rank=1, nickname="bob", points=300).model_dump(),
         LeaderboardEntry(rank=2, nickname="carol", points=200).model_dump(),  # limit=2 截断:alice(100)不出现
@@ -71,7 +71,7 @@ async def test_route_rejects_without_envelope():
     sm = await _seeded_sm({"alice": 100})
     endpoint, _sid, session = _wired(sm)
     with pytest.raises(HTTPException) as ei:
-        await endpoint(seal_req("bogus-sid", session, 1, {}))
+        await endpoint(seal_req("/leaderboard", "bogus-sid", session, 1, {}))
     assert ei.value.status_code == 401
 
 
@@ -83,7 +83,7 @@ async def test_route_bad_limit_is_400_not_silently_clamped():
     # seq 每次都要新的:同一个 seq 重来会被防重放窗判成重放、回 401,那就测不到 400 了。
     for seq, bad in enumerate((0, -1, 10_000, "5", True), start=1):
         with pytest.raises(HTTPException) as ei:
-            await endpoint(seal_req(sid, session, seq, {"limit": bad}))
+            await endpoint(seal_req("/leaderboard", sid, session, seq, {"limit": bad}))
         assert ei.value.status_code == 400, bad
 
 

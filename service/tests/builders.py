@@ -6,10 +6,11 @@
 from datetime import datetime, timezone
 
 from app.core.cards import Card, CardRank, CardSuit
-from app.core.commands import Command
+from app.core.commands import Command, PlayerAction
+from app.core.turn import turn_id
 from app.core.deck import FULL_DECK
 from app.core.domain import Hand, Player, Room, Seat, UserState, World
-from app.core.enums import HandStatus, PlayerStatus, RoomStatus, UserStatus
+from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.reduce import reduce
 from app.shell.world import checkout, commit
 
@@ -151,6 +152,7 @@ def hand_world(
         buy_in=DEFAULT_BUY_IN,
         button_position=button,
         users_in_room=users_in_room,
+        host=next(iter(users_in_room), None),
         status=RoomStatus.HAND_STARTED,
         hand=h,
         hand_seq=1,
@@ -185,9 +187,18 @@ def make_table(
         buy_in=buy_in,
         button_position=button,
         users_in_room=users_in_room,
+        host=next(iter(users_in_room), None),
         waive_entry_for=waive if waive is not None else set(),
     )
     return World(rooms={room_name: room}, users=users)
+
+
+def act(world: World, *, origin: str, action: PlayerActionType, bet_amount: int | None = None):
+    # 普通规则测试按当前回合操作。重复动作测试显式构造同一条带旧标识的命令。
+    name = world.users[origin].room
+    hand = world.rooms[name].hand
+    token = turn_id(name, hand) if hand is not None else None
+    return run(world, PlayerAction(origin=origin, turn_id=token or "no-turn", action=action, bet_amount=bet_amount))
 
 
 def run(world: World, cmd: Command) -> tuple[World, list, object]:

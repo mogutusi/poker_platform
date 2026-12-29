@@ -12,7 +12,7 @@ export const MEME_SHOW_MS = 3000
 export default function SeatMeme({ emote }: { emote: { id: string; n: number } | undefined }) {
   const [shown, setShown] = useState<{ id: string; n: number } | null>(null)
   useEffect(() => {
-    if (!emote) return
+    if (!emote) { setShown(null); return }
     setShown(emote)
     const t = setTimeout(() => setShown(null), MEME_SHOW_MS)
     return () => clearTimeout(t)
@@ -27,7 +27,7 @@ export default function SeatMeme({ emote }: { emote: { id: string; n: number } |
     >
       <div className="meme-pop">
         <div className={`meme-${meme.anim ?? "pop"} drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)]`}>
-          <MemeImage meme={meme} size={meme.src ? 84 : 64} />
+          <MemeImage meme={meme} size={84} />
         </div>
       </div>
     </div>

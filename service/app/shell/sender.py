@@ -16,7 +16,7 @@ async def sender_loop(conn: Connection) -> None:
     try:
         while True:
             msg = await conn.outbound.get()  # 让出点:队列空则等
-            if conn.session is not None and time.time() >= conn.session.expires_at:
+            if conn.session is not None and conn.session.expired(time.time()):
                 # 会话 exp 兜底的出站半边(0070):不给过期密钥再封任何密文——收帧侧检查覆盖不了
                 # 「只收不发的过期连接」,此处补上;关连接后 Receiver 的 receive 报错 → finally 清理。
                 log.warning("sender closing nick=%s reason=session_expired", conn.nick)

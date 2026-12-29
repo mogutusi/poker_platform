@@ -4,6 +4,7 @@
 import asyncio
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy.pool import StaticPool
 
 from app import gameconfig
@@ -15,11 +16,10 @@ from app.db.models import DMMessage, User
 from app.shell.connection import WS_CLOSE_DISPLACED, Connection
 from app.shell.receiver import run_receiver
 from app.wire.server import (
-    ChatMessage,
+    EmoteShown,
     DMDelivered,
     DMRead,
     ErrorMessage,
-    RoomChatHistory,
     StateSnapshot,
     UserStatusChanged,
 )
@@ -105,98 +105,43 @@ async def test_valid_frame_flows_through_to_ws():
         await _shutdown(tasks)
 
 
-async def test_room_chat_frame_passes_guard_and_broadcasts_chat_message():
-    # 端到端:合法 room_chat 帧穿过 _guard_room_chat → inbox → _room_chat reduce → Broadcast(ChatMessage)
-    # (验防护真接进 run_receiver 路径,非仅 sync 单测 _guard_room_chat)。alice 预置在房 WATCHING。
-    world, sh, conn, tasks = await _run_one_frame('{"type":"room_chat","text":"hi all"}')
+@pytest.mark.parametrize("frame", [
+    '{"type":"room_chat","text":"hello"}',
+    '{"type":"fetch_room_chat","room":"r1"}',
+    '{"type":"fetch_room_chat","room":"r2"}',
+    '{"type":"send_emote","emote":"poker-face","text":"hello"}',
+    '{"type":"send_emote","emote":"poker-face","nickname":"bob"}',
+    '{"type":"send_emote","emote":"arbitrary-text"}',
+])
+async def test_room_accepts_only_known_emote_ids_and_keeps_the_connection(frame):
+    world, _, conn, tasks = await _run_one_frame('{"type":"sit_down","seat":0}')
     try:
-        msg = ChatMessage.model_validate_json(_non_snapshot(conn.ws.sent))  # 跳过先行的 takeover 快照
-        assert msg.from_nick == "alice" and msg.text == "hi all"  # 身份盖连接 nick、原文广播
+        assert world.rooms["r1"].users_in_room["alice"] is UserStatus.SITTING_IN
+        conn.ws.sent.clear()
+        conn.ws.feed(frame)
+        assert await _settle(lambda: len(conn.ws.sent) >= 1)
+        assert ErrorMessage.model_validate_json(conn.ws.sent[0]).code.value == "INVALID_MESSAGE"
+        assert not hasattr(world.rooms["r1"], "chat_history")
+        conn.ws.feed('{"type":"send_emote","emote":"poker-face"}')
+        assert await _settle(lambda: len(conn.ws.sent) >= 2)
+        assert EmoteShown.model_validate_json(conn.ws.sent[1]).model_dump() == {
+            "type": "emote_shown", "nickname": "alice", "emote": "poker-face",
+        }
     finally:
         await _shutdown(tasks)
 
 
-async def test_fetch_room_chat_returns_recent_history_in_order():
-    # 端到端:连聊两句(广播 → 入环形缓冲)→ fetch_room_chat → shell 直服务回 RoomChatHistory(旧→新有序)。
-    world = _world()  # alice WATCHING in r1
-    sh = Shell(world)
-    gl = asyncio.create_task(sh.gameloop.run())
-    conn = Connection.create(nick="alice", session_id="alice", ws=FakeWS())
-    rx = asyncio.create_task(run_receiver(conn, sh.conns, sh.inbox, sh.timer, _sm(), world, sh.persist))
-    await asyncio.sleep(0)
-    conn.ws.feed('{"type":"room_chat","text":"hello"}')  # → reduce → Broadcast(ChatMessage) → 入缓冲
-    conn.ws.feed('{"type":"room_chat","text":"world"}')
-    await _settle(lambda: sum('"type":"chat_message"' in s for s in conn.ws.sent) >= 2)  # 两条都已广播+入缓冲
-    conn.ws.feed('{"type":"fetch_room_chat","room":"r1"}')  # → shell 直服务(不进 GameLoop)
-    await _settle(lambda: any('"type":"room_chat_history"' in s for s in conn.ws.sent))
+async def test_emote_rate_limit_is_separate_from_private_messages():
+    _, _, conn, tasks = await _run_one_frame('{"type":"sit_down","seat":0}')
     try:
-        hist = RoomChatHistory.model_validate_json(
-            next(s for s in conn.ws.sent if '"type":"room_chat_history"' in s)
-        )
-        assert hist.room == "r1"
-        # 旧→新有序(端到端穿 reduce→buffer→Sender),非只单条
-        assert tuple((m.from_nick, m.text) for m in hist.messages) == (("alice", "hello"), ("alice", "world"))
-    finally:
-        await _shutdown((rx, gl))
-
-
-async def test_fetch_room_chat_serves_room_not_a_member_of():
-    # v1 不校验成员资格(changes/0036 决策 5):alice 在 r1,却能拉到 r2 的历史(房聊公开非敏感)。
-    world = _world()  # alice WATCHING in r1(不在 r2)
-    sh = Shell(world)
-    from app.core.domain import Room
-    r2 = Room(seats=[None] * 4, small_blind=1, buy_in=100)
-    r2.chat_history.append(ChatMessage(from_nick="bob", text="hi r2"))  # r2 已有历史,alice 非成员(0071:历史挂 Room)
-    world.rooms["r2"] = r2
-    gl = asyncio.create_task(sh.gameloop.run())
-    conn = Connection.create(nick="alice", session_id="alice", ws=FakeWS())
-    rx = asyncio.create_task(run_receiver(conn, sh.conns, sh.inbox, sh.timer, _sm(), world, sh.persist))
-    await asyncio.sleep(0)
-    conn.ws.feed('{"type":"fetch_room_chat","room":"r2"}')  # 拉非自己房的历史
-    await _settle(lambda: any('"type":"room_chat_history"' in s for s in conn.ws.sent))
-    try:
-        hist = RoomChatHistory.model_validate_json(
-            next(s for s in conn.ws.sent if '"type":"room_chat_history"' in s)
-        )
-        assert hist.room == "r2" and tuple((m.from_nick, m.text) for m in hist.messages) == (("bob", "hi r2"),)
-    finally:
-        await _shutdown((rx, gl))
-
-
-async def test_fetch_room_chat_unknown_room_returns_empty():
-    # 拉无记录的房(从未聊过 / 不存在)→ 空历史(shell 不读 world,不校验房存在;benign 空回)。
-    world = _world()
-    sh = Shell(world)
-    gl = asyncio.create_task(sh.gameloop.run())
-    conn = Connection.create(nick="alice", session_id="alice", ws=FakeWS())
-    rx = asyncio.create_task(run_receiver(conn, sh.conns, sh.inbox, sh.timer, _sm(), world, sh.persist))
-    await asyncio.sleep(0)
-    conn.ws.feed('{"type":"fetch_room_chat","room":"ghost"}')
-    await _settle(lambda: any('"type":"room_chat_history"' in s for s in conn.ws.sent))
-    try:
-        hist = RoomChatHistory.model_validate_json(
-            next(s for s in conn.ws.sent if '"type":"room_chat_history"' in s)
-        )
-        assert hist.room == "ghost" and hist.messages == ()
-    finally:
-        await _shutdown((rx, gl))
-
-
-async def test_room_chat_empty_frame_rejected_in_guard_before_reduce():
-    # 空文本帧被 Receiver 文本防护拦下(回 INVALID_MESSAGE),根本不进 reduce/world。
-    world, sh, conn, tasks = await _run_one_frame('{"type":"room_chat","text":"   "}')
-    try:
-        assert ErrorMessage.model_validate_json(_non_snapshot(conn.ws.sent)).code.value == "INVALID_MESSAGE"
-    finally:
-        await _shutdown(tasks)
-
-
-async def test_room_chat_too_long_frame_rejected_through_pipeline():
-    # 超长帧端到端走 run_receiver → 防护拒 → outbound → Sender,回 MESSAGE_TOO_LONG。
-    over = "x" * 600  # > ROOM_CHAT_MAX_TEXT_LEN(500)
-    world, sh, conn, tasks = await _run_one_frame(f'{{"type":"room_chat","text":"{over}"}}')
-    try:
-        assert ErrorMessage.model_validate_json(_non_snapshot(conn.ws.sent)).code.value == "MESSAGE_TOO_LONG"
+        conn.ws.sent.clear()
+        before = conn.dm_bucket.tokens
+        conn.emote_bucket.tokens = 0
+        conn.emote_bucket.updated_at = float("inf")
+        conn.ws.feed('{"type":"send_emote","emote":"poker-face"}')
+        assert await _settle(lambda: bool(conn.ws.sent))
+        assert ErrorMessage.model_validate_json(conn.ws.sent[0]).code.value == "RATE_LIMITED"
+        assert conn.dm_bucket.tokens == before
     finally:
         await _shutdown(tasks)
 

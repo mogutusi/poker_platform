@@ -12,6 +12,7 @@ const TABS = [
   { href: "/lobby", label: "大厅", icon: "♠", id: "lobby" },
   { href: "/leaderboard", label: "排行榜", icon: "♛", id: "leaderboard" },
   { href: "/stats", label: "数据", icon: "♦", id: "stats" },
+  { href: "/wallet", label: "钱包", icon: "◎", id: "wallet" },
   { href: "/settings", label: "设置", icon: "⚙", id: "settings" },
 ] as const
 
@@ -42,13 +43,13 @@ export default function AppNav({ className }: { className?: string }) {
               data-testid={`nav-${t.id}`}
               onClick={() => !active && router.push(t.href)}
               className={cn(
-                "flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold transition-colors sm:px-4",
+                "flex shrink-0 items-center gap-1.5 rounded-xl px-1.5 py-2 text-sm font-semibold transition-colors sm:px-3",
                 active
                   ? "bg-primary text-primary-foreground shadow-[0_6px_16px_-8px_rgba(212,175,55,0.8)]"
                   : "text-muted-foreground hover:bg-primary/10 hover:text-card-foreground",
               )}
             >
-              <span aria-hidden className="text-base leading-none">
+              <span aria-hidden className="hidden text-base leading-none sm:inline">
                 {t.icon}
               </span>
               {t.label}

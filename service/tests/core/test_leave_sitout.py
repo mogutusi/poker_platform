@@ -4,14 +4,20 @@
 清理 staleness。退筹/释座/驱逐的钱路与守恒重点核。SB=1、BB=2。
 """
 
-from app.core.commands import Cleanup, Disconnect, LeaveRoom, PlayerAction, SetUserStatus, Timeout
+import pytest
+
+from app.core.commands import Cleanup, Connect, Disconnect, LeaveRoom, SetUserStatus, Timeout
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, ClearAction, Personal, Persist, TurnChanged
-from app.wire.server import HandEnded, HandShowDown, PlayerActed, UserLeft, UserStatusChanged
+from app.wire.server import HandEnded, HandShowDown, HostChanged, PlayerActed, UserLeft, UserStatusChanged
 from app.core.records import PointsWrite
 from app.core.domain import UserState
+from app.core.reduce import reduce
+from app.shell.world import checkout
 from tests.builders import (
+    T0,
+    act,
     card,
     hand_world,
     make_table,
@@ -43,6 +49,30 @@ def _persist_points(events):
 
 def _user_left(events):
     return [e for e in events if isinstance(getattr(e, "msg", None), UserLeft)]
+
+
+@pytest.mark.parametrize("acting_position, in_turn", [(0, True), (1, False)])
+@pytest.mark.parametrize("cmd, reason", [
+    (LeaveRoom(origin="A"), "leave_room"),
+    (Cleanup(origin=None, nick="A"), "offline_cleanup"),
+])
+def test_leave_audit_marks_whether_fold_ended_the_turn(acting_position, in_turn, cmd, reason):
+    world = hand_world(
+        [player("A", 90, seat=2), player("B", 90, seat=3), player("C", 90, seat=4)],
+        status=HandStatus.FLOP, last_bet=0, acting_position=acting_position,
+        contributed={"A": 10, "B": 10, "C": 10},
+    )
+    if isinstance(cmd, Cleanup):
+        world, _, err = run(world, Disconnect(origin=None, nick="A"))
+        assert err is None
+    work = checkout(world, cmd)
+    work.processed_at = T0
+    events, err = reduce(work, cmd)
+    assert err is None
+    decision, = work.room.hand.decisions
+    assert decision["reason"] == reason and decision["action"] == "fold"
+    assert decision["in_turn"] is in_turn
+    assert any(isinstance(e, TurnChanged) for e in events) is in_turn
 
 
 # ════════ ④.2 局中离桌致单人剩余 → 手立即结束 + 驱逐 ════════
@@ -139,7 +169,7 @@ def test_no_settlement_copies_when_nobody_leaves():
         button=0, status=HandStatus.FLOP, last_bet=30, acting_position=1,
         contributed={"A": 10, "B": 10},
     )
-    world, events, err = run(world, PlayerAction(origin="B", action=PlayerActionType.FOLD))
+    world, events, err = act(world, origin="B", action=PlayerActionType.FOLD)
     assert err is None
     assert [e for e in events if isinstance(e, Personal)] == []
 
@@ -190,9 +220,9 @@ def test_leave_in_hand_non_acting_defers_then_evicts():
     assert not any(isinstance(e, TurnChanged) for e in events)  # turn 未变,不重起倒计时
 
     # 推进至手结束:B 下注、C 弃 → 只剩 B → 结算 + A 手尾驱逐
-    world, _, err = run(world, PlayerAction(origin="B", action=BET, bet_amount=10))
+    world, _, err = act(world, origin="B", action=BET, bet_amount=10)
     assert err is None
-    world, events, err = run(world, PlayerAction(origin="C", action=FOLD))
+    world, events, err = act(world, origin="C", action=FOLD)
     assert err is None
     room = _room(world)
     assert room.hand is None
@@ -278,12 +308,12 @@ def test_leave_allin_player_can_still_win_then_evicted():
         contributed={"A": 50, "B": 50}, flop=FLOP, turn=TURN, river=RIVER,
     )
     world, events, err = run(world, LeaveRoom(origin="A"))
-    assert err is None and events == []  # ALLIN 不能 fold,仅标 leaving、无即时事件
+    assert err is None and [e.msg for e in events] == [HostChanged(host="B")]  # ALLIN 不弃牌，立即交接主持
     room = _room(world)
     assert "A" in room.leaving and room.hand.players[0].status is PlayerStatus.ALLIN
     assert "A" in world.users  # 尚未驱逐
 
-    world, events, err = run(world, PlayerAction(origin="B", action=CHECK))  # 收尾 → 摊牌
+    world, events, err = act(world, origin="B", action=CHECK)  # 收尾 → 摊牌
     assert err is None
     room = _room(world)
     assert room.hand is None
@@ -319,8 +349,8 @@ def test_sitting_out_in_hand_defers_to_hand_end():
     assert room.users_in_room["A"] is UserStatus.PLAYING  # 本手仍在玩
     assert room.hand.players[0].status is PlayerStatus.ACTIVE  # 坐出不 fold
 
-    world, _, err = run(world, PlayerAction(origin="A", action=CHECK))
-    world, events, err = run(world, PlayerAction(origin="B", action=CHECK))  # river 关 → 摊牌
+    world, _, err = act(world, origin="A", action=CHECK)
+    world, events, err = act(world, origin="B", action=CHECK)  # river 关 → 摊牌
     assert err is None
     room = _room(world)
     assert room.hand is None
@@ -429,9 +459,10 @@ def test_cleanup_in_hand_offline_defers_eviction():
         [player("A", 90, seat=0, status=PlayerStatus.FOLDED), player("B", 50, seat=1), player("C", 50, seat=2)],
         button=0, status=HandStatus.FLOP, last_bet=0, acting_position=1, contributed={"A": 10, "B": 10, "C": 10},
     )
-    _room(world).users_in_room["A"] = UserStatus.OFFLINE
+    world, _, err = run(world, Disconnect(origin=None, nick="A"))
+    assert err is None and _room(world).host == "B"
     world, events, err = run(world, Cleanup(origin=None, nick="A"))
-    assert err is None and events == []  # FOLDED:无 fold、仅标 leaving
+    assert err is None and events == []  # 掉线时已交接，清理不再重复广播
     room = _room(world)
     assert "A" in room.leaving and room.hand is not None and "A" in world.users  # 延到手尾
 
@@ -468,3 +499,13 @@ def test_set_status_illegal_transition():
     # SITTING_OUT → READY_TO_PLAY 不在自助转移表 → INVALID_STATUS_TRANSITION
     world, events, err = run(world, SetUserStatus(origin="A", status=UserStatus.READY_TO_PLAY))
     assert err is not None and err.code is ErrorCode.INVALID_STATUS_TRANSITION and events == []
+
+
+def test_reconnect_does_not_cancel_sitting_out():
+    world = make_table({0: seat("A", 100, new_here=False)}, button=0, statuses={"A": UserStatus.SITTING_OUT})
+    for cmd in (Disconnect(None, "A"), Disconnect(None, "A"), Connect(None, "A")):
+        world, _, err = run(world, cmd)
+        assert err is None
+    assert _room(world).users_in_room["A"] is UserStatus.SITTING_OUT
+    world, _, err = run(world, LeaveRoom(origin="A"))
+    assert err is None and "A" not in world.users

@@ -96,7 +96,7 @@ def test_hand_started_status_and_seated():
 def _wired(world):
     # 端点 + 一个活会话:0094 起本端点走加密信封,「解密即认证」,所以测试也得先有会话。
     store = SessionStore(TTL)
-    sid, session = store.create("alice", "Alice", T0)
+    sid, session = store.create("alice", "Alice", T0, uid=1)
     router = make_lobby_router(lambda: world, store, now=lambda: T0)
     return _endpoint(router), sid, session
 
@@ -105,7 +105,7 @@ def test_router_endpoint_returns_list_rooms():
     room = room_with(seats=[seat("a", 100)], small_blind=2, buy_in=50, max_seats=4)
     world = make_world(rooms={"r": room})
     endpoint, sid, session = _wired(world)
-    payload = asyncio.run(call(endpoint, sid, session, {}))
+    payload = asyncio.run(call("/lobby/rooms", endpoint, sid, session, {}))
     assert payload["rooms"] == [m.model_dump() for m in list_rooms(world)]
 
 
@@ -113,7 +113,7 @@ def test_router_endpoint_503_when_world_not_ready():
     # world 尚未建(setup 前的极窄窗口)→ 503,不崩、不返回空表冒充「无房」。
     endpoint, sid, session = _wired(None)
     with pytest.raises(HTTPException) as ei:
-        asyncio.run(call(endpoint, sid, session, {}))
+        asyncio.run(call("/lobby/rooms", endpoint, sid, session, {}))
     assert ei.value.status_code == 503
 
 
@@ -121,7 +121,7 @@ def test_router_rejects_without_envelope():
     # 0094 的正题:没有有效会话就拿不到房间列表。未知 sid → 统一 401(fail-closed,不泄败因)。
     endpoint, _sid, session = _wired(make_world())
     with pytest.raises(HTTPException) as ei:
-        asyncio.run(endpoint(seal_req("bogus-sid", session, 1, {})))
+        asyncio.run(endpoint(seal_req("/lobby/rooms", "bogus-sid", session, 1, {})))
     assert ei.value.status_code == 401
 
 
@@ -131,3 +131,11 @@ def test_create_app_registers_lobby_route():
     lobby = [r for r in app.routes if getattr(r, "path", None) == "/lobby/rooms"]
     assert len(lobby) == 1
     assert lobby[0].methods == {"POST"}, "0094 收编进信封 ⇒ 不再有明文 GET"
+
+
+def test_lobby_offers_configured_tables_even_before_first_join(monkeypatch):
+    from app import gameconfig
+    monkeypatch.setattr(gameconfig.config, "ONLY_ROOM", "dev, second,dev")
+    endpoint, sid, session = _wired(make_world())
+    payload = asyncio.run(call("/lobby/rooms", endpoint, sid, session, {}))
+    assert payload == {"rooms": [], "allowed_rooms": ["dev", "second"]}

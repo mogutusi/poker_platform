@@ -8,18 +8,25 @@ import {
   postCancelChipRequest,
   postChipRequest,
   postResolveChipRequest,
+  RestError,
 } from '@/transport/rest'
+import type { PlayerActionType } from '@/types/wire.gen'
 import { decideJoinMessage } from './joinFlow'
 import { connect, disconnect, send, type AuthLostReason, type ConnectionState } from '@/transport/ws'
 import {
   applyServerMessage,
   getRoomState,
+  isMyTurn,
+  markActionPending,
+  markBuyInPending,
+  mySeat,
   removeChipRequest,
   resetRoom,
   setChipRequests,
   setConnection,
   setMe,
   setMyChipRequest,
+  setGrantStatus,
 } from './room'
 
 /**
@@ -42,7 +49,7 @@ export async function enterRoom(
 ): Promise<void> {
   const profile = await fetchProfile()
   if (isCancelled()) return
-  setMe(profile.nickname, profile.is_admin ?? false)
+  setMe(profile.nickname, profile.is_admin ?? false, profile.operation_mode ?? 'live')
 
   // 「先退再进」只做一次。做不成就把错误交给界面显示,不要反复重试转圈。
   let recovered = false
@@ -97,7 +104,7 @@ export async function enterRoom(
 /**
  * 只连 ws,不进任何房间。大厅用。
  *
- * 私信界面已移除(只保留房聊),大厅这条连接现在的用处是:账号在别处登录 / 会话失效时
+ * 私信界面已移除，大厅这条连接现在的用处是:账号在别处登录 / 会话失效时
  * 大厅也能及时被踢回登录页(onAuthLost),以及去牌桌时复用同一条连接(见 transport/ws.ts)。
  *
  * 「我是谁」不在这里取:大厅本来就要拉一次 /user/me 填头像卡,由它顺手 setMe 即可,
@@ -106,18 +113,9 @@ export async function enterRoom(
 export function connectLobby(onAuthLost: (reason: AuthLostReason) => void): void {
   connect({
     onMessage: (msg) => {
-      // 大厅只认服务器的拒绝(私信消息即使到达也忽略)。房间事件此刻要么无意义,要么是上一次会话的残留
-      // (在座时断线的用户重连,服务器会先私发**旧房间**的快照),并进来会让已经离桌的
-      // 大厅凭空多出一个房间;真要回那个房间,enterRoom 里的 recover 路径会处理。
-      switch (msg.type) {
-        case 'error':
-        case 'chip_request_opened': // 加筹码申请的推送(0117):大厅里也要更新
-        case 'chip_request_closed':
-          applyServerMessage(msg)
-          break
-        default:
-          break
-      }
+      // 重连时可能仍在座。接收快照和后续变化，供大厅提示回桌，绝不自动入座或切换准备状态。
+      if (msg.type === 'state_snapshot' || getRoomState().room || msg.type === 'error' ||
+          msg.type === 'chip_request_opened' || msg.type === 'chip_request_closed') applyServerMessage(msg)
     },
     onStateChange: setConnection,
     onAuthLost: (reason) => {
@@ -149,35 +147,41 @@ export function endLocalState(): void {
 
 /** 入座。wait_for_big_blind=true 是「等大盲免费」,false 是默认的「付盲即玩」。 */
 export function sitDown(seat: number, waitForBigBlind: boolean): void {
+  // 包括 ?seat= 指定的自动入座。传输层的座号从 0 开始。
+  if (!Number.isInteger(seat) || seat < 0 || seat >= getRoomState().maxSeats) return
   send({ type: 'sit_down', seat, wait_for_big_blind: waitForBigBlind })
 }
 
 export function buyIn(seat: number, amount: number): void {
-  send({ type: 'buy_in', seat, amount })
+  const state = getRoomState()
+  const me = mySeat(state)
+  if (state.connection !== 'open' || state.buyInPending || !me || me.seat_position !== seat || me.points !== 0) return
+  send({ type: 'buy_in', seat, amount, expected_points: me.points })
+  markBuyInPending()
 }
 
-export function setReady(ready: boolean, seat: number): void {
-  send({ type: 'set_user_status', status: ready ? 'ready_to_play' : 'sitting_in', seat })
+export function setReady(ready: boolean, seat: number, configVersion: number): void {
+  send({ type: 'set_user_status', status: ready ? 'ready_to_play' : 'sitting_in', seat, config_version: configVersion })
+}
+
+export function transferHost(target: string): void {
+  send({ type: 'transfer_host', target })
 }
 
 export function startHand(seat: number): void {
   send({ type: 'start_hand', seat })
 }
 
-export function fold(): void {
-  send({ type: 'player_action', action: 'fold' })
-}
-
-export function check(): void {
-  send({ type: 'player_action', action: 'check' })
-}
-
 /**
- * 下注 / 跟注 / 加注 / all-in 在协议上都是 bet,区别只在金额。
- * amount 是**本街目标总额**,不是这次要加多少(见 service/docs/rules.md ②)。
+ * 只提交用户按下按钮时看到的回合。不要临发送时给旧闭包换上最新回合号。
+ * 点击间隔可能短于 React 重绘，发送前同步再查一次 store。
+ * 跟注、加注、全下都传本街目标总额。
  */
-export function bet(amount: number): void {
-  send({ type: 'player_action', action: 'bet', bet_amount: amount })
+export function playerAction(turnId: string, action: PlayerActionType, amount?: number): void {
+  const state = getRoomState()
+  if (state.connection !== 'open' || state.actionPending || !isMyTurn(state) || turnId !== state.turnId) return
+  send({ type: 'player_action', turn_id: turnId, action, bet_amount: amount })
+  markActionPending()
 }
 
 /**
@@ -199,8 +203,7 @@ export function voteFreeEntry(approve: boolean): void {
 /**
  * 改小盲。大盲不单独设,由 2×小盲派生。
  *
- * 任何在房成员都能改(无房主);**仅两手之间可改**,局中后端回 HAND_IN_PROGRESS——
- * 这是正确性校验不是权限校验。上下限由后端按 gameconfig 防护,越界回 INVALID_SMALL_BLIND。
+ * 仅限当前主持人局间修改。后端按 gameconfig 核对上下限，越界回 INVALID_SMALL_BLIND。
  */
 export function setSmallBlind(amount: number): void {
   send({ type: 'set_small_blind', amount })
@@ -216,15 +219,6 @@ export function setBuyInLimits(buyInMin: number, buyInMax: number): void {
   send({ type: 'set_buy_in_limits', buy_in_min: buyInMin, buy_in_max: buyInMax })
 }
 
-export function sendChat(text: string): void {
-  send({ type: 'room_chat', text })
-}
-
-export function fetchChatHistory(): void {
-  const room = getRoomState().room
-  if (room) send({ type: 'fetch_room_chat', room })
-}
-
 /** 「发两次」表态。全员同意才发两次;任何一人不同意或到时没表态,就只发一次。 */
 export function voteRunItTwice(agree: boolean): void {
   send({ type: 'rit_vote', agree })
@@ -236,12 +230,16 @@ export function setSevenDeuce(enabled: boolean): void {
 }
 
 /**
- * 加筹码申请(0117):走 REST(大厅也能用),结果靠 ws 推送(chip_request_opened / closed)更新界面。
+ * 加筹码申请(0117):仅限大厅，走 REST,结果靠 ws 推送(chip_request_opened / closed)更新界面。
  * 失败(比如已经有一张待批的)把错误交给调用方显示。
  */
 export async function requestChips(amount: number): Promise<void> {
+  const before = getRoomState()
   const r = await postChipRequest(amount)
-  setMyChipRequest({ id: r.id, nickname: getRoomState().me ?? '', amount: r.amount })
+  const current = getRoomState()
+  if (current.me === before.me && current.chipRequests === before.chipRequests) {
+    setMyChipRequest({ id: r.id, nickname: current.me ?? '', amount: r.amount })
+  }
 }
 
 export async function cancelChipRequest(): Promise<void> {
@@ -253,16 +251,29 @@ export async function cancelChipRequest(): Promise<void> {
 export async function resolveChipRequest(requestId: number, approve: boolean): Promise<void> {
   try {
     await postResolveChipRequest(requestId, approve)
-  } finally {
-    removeChipRequest(requestId) // 409 = 别处已经处理过了:一样从列表里拿掉
+  } catch (err) {
+    // 限额、网络故障等情况仍需显示申请。状态冲突时重新获取权威列表。
+    if (err instanceof RestError && err.status === 409) await loadChipRequests(true)
+    throw err
   }
+  removeChipRequest(requestId, approve)
 }
 
 /** 进大厅 / 牌桌时拉一次申请(管理员拉全部待批,其他人拉自己那张)。 */
-export async function loadChipRequests(isAdmin: boolean): Promise<void> {
-  if (isAdmin) setChipRequests(await fetchPendingChipRequests())
-  const mine = await fetchMyChipRequest()
-  setMyChipRequest(mine ? { id: mine.id, nickname: getRoomState().me ?? '', amount: mine.amount } : null)
+export async function loadChipRequests(isAdmin: boolean) {
+  const before = getRoomState()
+  const { pending: mine, withdrawal, grant_capacity, in_room, issuing, operation_mode } = await fetchMyChipRequest()
+  const mode = operation_mode ?? before.operationMode ?? 'live'
+  const rows = isAdmin && mode === 'live' ? await fetchPendingChipRequests() : undefined
+  // 在查询期间有更新的申请推送或用户已离开时，不用旧结果覆盖新状态。
+  const current = getRoomState()
+  if (current.me === before.me && current.chipRequests === before.chipRequests) {
+    setGrantStatus(in_room, issuing, mode)
+    if (mode === 'trial') setChipRequests([])
+    else if (rows) setChipRequests(rows)
+    else setMyChipRequest(mine ? { id: mine.id, nickname: current.me ?? '', amount: mine.amount } : null)
+  }
+  return { withdrawal, grant_capacity }
 }
 
 /** 开 / 关「两手之间倒计时自动开下一手」(房间设置,两手之间才能改)。 */

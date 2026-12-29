@@ -8,7 +8,6 @@
 
 import type {
   Card,
-  ChatMessage,
   ErrorCode,
   HandStatus,
   NickAmount,
@@ -18,10 +17,10 @@ import type {
   ServerMessage,
   ShowdownReveal,
   SevenDeuceBounty,
-  ChipsAdded,
 } from '@/types/wire.gen'
-import type { ChipRequestRow } from '@/transport/rest'
+import type { ChipRequestRow, OperationMode } from '@/transport/rest'
 import type { ConnectionState } from '@/transport/ws'
+import { MAX_TABLE_SEATS } from '@/utils/positions'
 
 export interface LastAction {
   kind: 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin'
@@ -36,6 +35,9 @@ export interface LastAction {
 export interface RoomState {
   /** 已进入的房间;null 表示还没 join_room 成功。 */
   room: string | null
+  host: string | null
+  configVersion: number
+  requireManualStart: boolean
   /** 自己的昵称,由 /user/me 取得;用来判断哪个座位是我的。 */
   me: string | null
 
@@ -56,6 +58,11 @@ export interface RoomState {
   board: Card[]
   pot: number
   actingPosition: number | null
+  turnId: string | null
+  actionPending: boolean
+  buyInPending: boolean
+  /** 快照里的公共牌已经发出，重连时不要再等几秒动画。 */
+  boardFromSnapshot: boolean
   players: PlayerView[]
   /** 本街当前需要跟到的额度。服务器给的,前端不推(见 changes/0087)。 */
   lastBet: number
@@ -76,7 +83,6 @@ export interface RoomState {
   betLevel: number
   lastResult: { winnings: NickAmount[]; refunds: NickAmount[] } | null
 
-  chat: ChatMessage[]
   freeEntryVote: { candidates: string[]; voters: string[]; approvals: string[] } | null
   /** 上一次免盲投票的结果(服务器给的 passed / waived)。展示后由 UI 清掉;新一手也会清。
    *  此前这条事件只被用来关面板,结果直接丢掉——投没投过、谁被免了,界面上一个字都没有。 */
@@ -88,7 +94,7 @@ export interface RoomState {
   autoNext: boolean
   /** 每次行动的时限(秒),快照给;倒计时只是展示,超时由服务器裁定。 */
   actionTimeout: number
-  /** 这一回合开始的本地时刻(ms)。只用于画倒计时圈;快照时无从得知已过多久,就从满格开始。 */
+  /** 这一回合开始的本地时刻(ms)。快照时按服务器剩余时长还原，不依赖两端时钟一致。 */
   turnStartedAt: number | null
   /** 全下后的「发两次」表态窗口;null = 没在问。startedAt 是本地时刻,只用于画倒计时。 */
   rit: { players: string[]; agreed: string[]; timeoutS: number; startedAt: number } | null
@@ -103,18 +109,18 @@ export interface RoomState {
   myShowLock: 0 | 1 | null
   /** 本手的 7-2 奖励(有人拿 7-2 赢了);新一手清空。 */
   bounty: SevenDeuceBounty | null
-  /** 最近的加筹码通知(给全桌看);界面显示几秒后自己收起。 */
-  chipNotices: (ChipsAdded & { at: number })[]
-  /** 已加、但要等这一手打完才上桌的筹码(管理员局中给在局玩家加的),按昵称累计。纯展示。 */
-  pendingTopups: Record<string, number>
   /** 我是不是管理员(/user/me 给);只决定显不显示「批准申请」,真正的权限服务器再验。 */
   isAdmin: boolean
+  operationMode: OperationMode | null
   /** 待批的加筹码申请(0117 起记在服务器库里)。管理员看到全部;普通玩家这里只有自己那张。 */
   chipRequests: ChipRequestRow[]
+  /** 后端 /chips/mine 确认的状态，观战或断线留座也算在房。 */
+  grantInRoom: boolean
+  grantIssuing: boolean
   /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
   /** 我输光了(服务器私发):在 deadline(本地时刻)前选补筹码 / 观战 / 离开,不选就自动起身观战。 */
-  bustPrompt: { deadline: number } | null
+  bustPrompt: { deadline: number; adding: boolean } | null
   /** 每个人最近发的表情(0126);n 每次加一,同一个表情连发也会重播 */
   emotes: Record<string, { id: string; n: number }>
   /** 兔子牌(这手没发出来的公共牌,有人点了才有):谁点的 + 本来会发的那几张。新一手清空。 */
@@ -134,8 +140,11 @@ export interface RoomState {
 
 const EMPTY: RoomState = {
   room: null,
+  host: null,
+  configVersion: 0,
+  requireManualStart: false,
   me: null,
-  maxSeats: 9,
+  maxSeats: MAX_TABLE_SEATS,
   buttonPosition: 0,
   smallBlind: 0,
   bigBlind: 0,
@@ -149,6 +158,10 @@ const EMPTY: RoomState = {
   board: [],
   pot: 0,
   actingPosition: null,
+  turnId: null,
+  actionPending: false,
+  buyInPending: false,
+  boardFromSnapshot: false,
   players: [],
   lastBet: 0,
   minRaiseTo: 0,
@@ -157,7 +170,6 @@ const EMPTY: RoomState = {
   lastActions: {},
   betLevel: 0,
   lastResult: null,
-  chat: [],
   freeEntryVote: null,
   lastVoteResult: null,
   sevenDeuce: false,
@@ -171,10 +183,11 @@ const EMPTY: RoomState = {
   boardWinners2: [],
   myShowLock: null,
   bounty: null,
-  chipNotices: [],
-  pendingTopups: {},
   isAdmin: false,
+  operationMode: null,
   chipRequests: [],
+  grantInRoom: false,
+  grantIssuing: false,
   myRequestResult: null,
   shownCards: {},
   nextHand: null,
@@ -208,13 +221,8 @@ export function resetRoom(): void {
 }
 
 /** isAdmin 不传就保持原值(别的页面只更新昵称,不该把管理员标记冲掉)。 */
-export function setMe(nickname: string, isAdmin?: boolean): void {
-  set({ me: nickname, isAdmin: isAdmin ?? state.isAdmin })
-}
-
-/** 收起一条加筹码通知(界面显示几秒后调用)。 */
-export function dismissChipNotice(at: number): void {
-  set({ chipNotices: state.chipNotices.filter((n) => n.at !== at) })
+export function setMe(nickname: string, isAdmin?: boolean, mode?: OperationMode): void {
+  set({ me: nickname, isAdmin: isAdmin ?? state.isAdmin, operationMode: mode ?? state.operationMode })
 }
 
 /** 管理员:整份待批申请(REST 拉到的)。普通玩家自己那张走 setMyChipRequest。 */
@@ -229,8 +237,17 @@ export function setMyChipRequest(row: ChipRequestRow | null): void {
   set({ chipRequests: row ? [...others, { ...row, nickname: me ?? row.nickname }] : others })
 }
 
-export function removeChipRequest(id: number): void {
-  set({ chipRequests: state.chipRequests.filter((r) => r.id !== id) })
+export function setGrantStatus(inRoom: boolean, issuing: boolean, mode?: OperationMode): void {
+  set({ grantInRoom: inRoom, grantIssuing: issuing, operationMode: mode ?? state.operationMode })
+}
+
+export function removeChipRequest(id: number, approved = false): void {
+  const own = state.chipRequests.some((r) => r.id === id && r.nickname === state.me)
+  set({
+    chipRequests: state.chipRequests.filter((r) => r.id !== id),
+    // 自批时 REST 只确认审批决定。到账推送可能先于 REST 回包，已关闭的申请不能重新冻结。
+    grantIssuing: own ? approved : state.grantIssuing,
+  })
 }
 
 /** 收起「申请已批准 / 被拒」的提示。 */
@@ -251,7 +268,16 @@ export function clearBounty(): void {
 }
 
 export function setConnection(connection: ConnectionState): void {
-  set({ connection })
+  // 新连接在收到服务器快照前不能沿用掉线前的行动资格。
+  set(connection === 'open' ? { connection } : { connection, turnId: null, turnStartedAt: null })
+}
+
+export function markActionPending(): void {
+  set({ actionPending: true })
+}
+
+export function markBuyInPending(): void {
+  set({ buyInPending: true })
 }
 
 /** 关掉结算面板。新一手开始时 hand_started 会自己清,这个是给用户手动关的。 */
@@ -272,6 +298,27 @@ export function clearError(): void {
 export function mySeat(s: RoomState = state): SeatView | null {
   if (!s.me) return null
   return s.seats.find((seat) => seat.nickname === s.me) ?? null
+}
+
+/** 大厅可能先收到重连快照、再拿到本人的昵称。仅在两者都已确认时引导回桌。 */
+export function retainedSeat(s: RoomState) {
+  const seat = mySeat(s)
+  if (!s.room || !seat) return null
+  return {
+    room: s.room,
+    number: seat.seat_position + 1,
+    sittingOut: seat.status === 'sitting_out',
+    activeHand: s.handStatus !== null && !!s.yourHoleCards,
+  }
+}
+
+/** 同服务端 next_eligible。未买入、暂离与断线保座都不阻塞手动开局。 */
+export function canStartHand(s: RoomState): boolean {
+  if (s.handStatus !== null || s.nextHand || s.connection !== 'open') return false
+  const eligible = s.seats.filter((seat) =>
+    seat.points > 0 && (seat.status === 'sitting_in' || seat.status === 'ready_to_play'))
+  return eligible.length >= 2 && eligible.some((seat) => seat.nickname === s.me) &&
+    eligible.every((seat) => seat.status === 'ready_to_play')
 }
 
 /** 我在这一手里的 Player;没在这手里返回 null。 */
@@ -306,10 +353,31 @@ export function isMyTurn(s: RoomState = state): boolean {
  */
 export function applyServerMessage(msg: ServerMessage): void {
   switch (msg.type) {
-    case 'state_snapshot':
+    case 'state_snapshot': {
+      const now = Date.now()
+      const startedAt = (seconds: number) => now - (seconds * 1000 - (msg.remaining_ms ?? 0))
+      const next = msg.next_hand
       set({
+        turnId: msg.turn_id,
+        actionPending: false,
+        buyInPending: false,
+        boardFromSnapshot: true,
+        bustPrompt: msg.bust_remaining_ms == null ? null : {
+          deadline: now + msg.bust_remaining_ms, adding: msg.bust_adding ?? false,
+        },
+        nextHand: next?.active
+          ? { deadline: now + (next.remaining_ms ?? 0), votes: next.votes ?? [], eligible: next.eligible ?? [] }
+          : null,
+        myShowLock: null,
+        ritTwice: null,
+        boardWinners: [],
+        boardWinners2: [],
+        bounty: null,
         room: msg.room,
-        maxSeats: msg.max_seats,
+        host: msg.host,
+        configVersion: msg.config_version ?? 0,
+        requireManualStart: msg.require_manual_start ?? false,
+        maxSeats: Math.min(MAX_TABLE_SEATS, msg.max_seats),
         buttonPosition: msg.button_position,
         smallBlind: msg.small_blind,
         bigBlind: msg.big_blind,
@@ -344,20 +412,24 @@ export function applyServerMessage(msg: ServerMessage): void {
         sevenDeuce: msg.seven_deuce ?? false,
         autoNext: msg.auto_next ?? true,
         actionTimeout: msg.action_timeout ?? 45,
-        turnStartedAt: msg.acting_position !== null ? Date.now() : null,
+        turnStartedAt: msg.acting_position !== null ? startedAt(msg.action_timeout ?? 45) : null,
         rit: msg.rit
-          ? { players: msg.rit.players, agreed: msg.rit.agreed, timeoutS: msg.rit.timeout_s, startedAt: Date.now() }
+          ? { players: msg.rit.players, agreed: msg.rit.agreed, timeoutS: msg.rit.timeout_s, startedAt: startedAt(msg.rit.timeout_s) }
           : null,
         secondBoard: [],
         shownCards: {},
-        nextHand: null,
         rabbit: null,
       })
       break
+    }
 
     case 'hand_started':
       set({
+        turnId: msg.turn_id,
+        actionPending: false,
+        boardFromSnapshot: false,
         roomStatus: 'hand_started',
+        requireManualStart: false,
         handStatus: 'pre_flop',
         buttonPosition: msg.button_position,
         smallBlind: msg.small_blind,
@@ -376,7 +448,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         betLevel: 1,
         lastResult: null,
         lastVoteResult: null, // 新一手开始,上一次投票的结果不再相关
-        turnStartedAt: Date.now(),
+        turnStartedAt: msg.turn_id ? Date.now() : null,
         rit: null,
         ritTwice: null,
         secondBoard: [],
@@ -404,11 +476,12 @@ export function applyServerMessage(msg: ServerMessage): void {
         lastActions: msg.status === state.handStatus ? state.lastActions : {},
         betLevel: msg.status === state.handStatus ? state.betLevel : msg.status === 'pre_flop' ? 1 : 0,
         handStatus: msg.status,
+        actionPending: msg.status === state.handStatus && state.actionPending,
+        boardFromSnapshot: false,
         board: msg.board,
         lastBet: msg.last_bet,
         minRaiseTo: msg.min_raise_to,
         players: msg.players,
-        turnStartedAt: Date.now(),
       })
       break
 
@@ -429,6 +502,9 @@ export function applyServerMessage(msg: ServerMessage): void {
       // 把注加大了(含加大的 all-in)就升一级:bet → raise → 3-bet → 4-bet …
       const level = msg.action !== 'fold' && msg.action !== 'check' && msg.bet_amount > state.lastBet ? state.betLevel + 1 : state.betLevel
       set({
+        turnId: msg.turn_id,
+        // 换街时 player_acted 比新公共牌先到一帧。即使还是同一人先行动，也要等牌面更新。
+        actionPending: msg.hand_status !== state.handStatus || (state.actionPending && msg.turn_id === state.turnId),
         lastActions: { ...state.lastActions, [msg.nickname]: { kind, amount: msg.bet_amount, level } },
         betLevel: level,
         players: state.players.map((p) =>
@@ -440,7 +516,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         lastBet: msg.last_bet,
         minRaiseTo: msg.min_raise_to,
         actingPosition: msg.acting_position,
-        turnStartedAt: msg.acting_position !== null ? Date.now() : null,
+        turnStartedAt: msg.acting_position === null ? null : msg.turn_id === state.turnId ? state.turnStartedAt : Date.now(),
       })
       break
     }
@@ -448,12 +524,15 @@ export function applyServerMessage(msg: ServerMessage): void {
     case 'hand_show_down':
       set({
         handStatus: 'showdown',
+        boardFromSnapshot: false,
         board: msg.board,
         reveals: msg.reveals,
         secondBoard: msg.second_board ?? [],
         boardWinners: msg.board_winners ?? [],
         boardWinners2: msg.board_winners2 ?? [],
         actingPosition: null,
+        turnId: null,
+        actionPending: false,
         turnStartedAt: null,
         rit: null,
       })
@@ -469,6 +548,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         handStatus: null,
         roomStatus: 'pending_start',
         actingPosition: null,
+        turnId: null,
+        actionPending: false,
         turnStartedAt: null,
         rit: null,
         seats: state.seats.map((s) => (settled.has(s.nickname) ? { ...s, points: settled.get(s.nickname)! } : s)),
@@ -479,6 +560,10 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'user_joined':
       set({ watchers: state.watchers.includes(msg.nickname) ? state.watchers : [...state.watchers, msg.nickname] })
+      break
+
+    case 'host_changed':
+      set({ host: msg.host })
       break
 
     case 'user_left':
@@ -522,6 +607,7 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'player_bought_in':
       set({
+        buyInPending: state.buyInPending && msg.nickname !== state.me,
         seats: state.seats.map((s) =>
           s.seat_position === msg.seat_position ? { ...s, points: msg.seat_points } : s,
         ),
@@ -530,6 +616,10 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'room_config_changed':
       set({
+        configVersion: msg.config_version ?? 0,
+        requireManualStart: true,
+        nextHand: null,
+        seats: state.seats.map((s) => s.status === 'ready_to_play' ? { ...s, status: 'sitting_in' } : s),
         smallBlind: msg.small_blind, bigBlind: msg.big_blind, buyIn: msg.buy_in, sevenDeuce: msg.seven_deuce ?? false, autoNext: msg.auto_next ?? true,
         buyInMin: msg.buy_in_min ?? state.buyInMin, buyInMax: msg.buy_in_max ?? state.buyInMax,
       })
@@ -540,6 +630,8 @@ export function applyServerMessage(msg: ServerMessage): void {
       set({
         rit: { players: msg.players, agreed: [], timeoutS: msg.timeout_s, startedAt: Date.now() },
         actingPosition: null,
+        turnId: null,
+        actionPending: false,
         turnStartedAt: null,
       })
       break
@@ -574,7 +666,7 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'busted_prompt':
-      set({ bustPrompt: { deadline: Date.now() + msg.seconds * 1000 } })
+      set({ bustPrompt: { deadline: Date.now() + msg.seconds * 1000, adding: msg.adding ?? false } })
       break
 
     case 'rabbit_hunted':
@@ -607,36 +699,13 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'chip_request_closed': {
       const patch: Partial<RoomState> = { chipRequests: state.chipRequests.filter((r) => r.id !== msg.id) }
+      if (msg.nickname === state.me) patch.grantIssuing = false
       if (msg.nickname === state.me && msg.outcome !== 'cancelled') {
         patch.myRequestResult = { outcome: msg.outcome, amount: msg.amount, at: Date.now() }
       }
       set(patch)
       break
     }
-
-    case 'chips_added': {
-      const notice = { ...msg, at: Date.now() + Math.random() }
-      const patch: Partial<RoomState> = { chipNotices: [...state.chipNotices, notice].slice(-5) }
-      if (msg.applied === 'seat' && msg.stack != null) {
-        // 直接上桌:座位筹码照服务器给的写
-        patch.seats = state.seats.map((s) => (s.nickname === msg.nickname ? { ...s, points: msg.stack! } : s))
-        const rest = { ...state.pendingTopups }
-        delete rest[msg.nickname]
-        patch.pendingTopups = rest
-      } else if (msg.applied === 'after_hand') {
-        patch.pendingTopups = { ...state.pendingTopups, [msg.nickname]: (state.pendingTopups[msg.nickname] ?? 0) + msg.amount }
-      }
-      set(patch)
-      break
-    }
-
-    case 'chat_message':
-      set({ chat: [...state.chat, msg].slice(-100) })
-      break
-
-    case 'room_chat_history':
-      set({ chat: msg.messages })
-      break
 
     case 'free_entry_vote_updated':
       set({ freeEntryVote: { candidates: msg.candidates, voters: msg.voters, approvals: msg.approvals } })
@@ -649,7 +718,11 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'error':
-      set({ lastError: { code: msg.code, detail: msg.detail ?? null } })
+      set({
+        actionPending: state.actionPending && msg.rejected_turn_id !== state.turnId,
+        buyInPending: state.buyInPending && !msg.rejected_buy_in,
+        lastError: { code: msg.code, detail: msg.detail ?? null },
+      })
       break
 
     default:
