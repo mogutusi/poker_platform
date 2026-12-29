@@ -1,4 +1,4 @@
-// 0128:默认 10/20,默认买入 5000,买入限制 2000–10000(房间设置里可改);牌桌页没有聊天栏或申请筹码入口。
+// 默认 10/20，默认买入 5000，买入限制 2000–10000。申请积分与买入独立。
 // 需要后端按 poker.env.example 的默认值跑(不覆盖 DEV_SMALL_BLIND / DEV_BUY_IN / MIN_BUY_IN / MAX_BUY_IN)。
 import { expect, test } from '@playwright/test'
 import { login, openTable } from './helpers'
@@ -63,7 +63,7 @@ test('主持人只把下限调至 5000，默认额与上限保持不变，全桌
   }
 })
 
-test('default stakes 10/20, buy-in 2000–10000, no in-room chip requests, no table chat', async ({ page }) => {
+test('default stakes 10/20, buy-in 2000–10000, in-room point requests, no table chat', async ({ page }) => {
   test.setTimeout(90_000)
   await page.setViewportSize({ width: 1536, height: 730 })
   await login(page, 'bob')
@@ -78,7 +78,7 @@ test('default stakes 10/20, buy-in 2000–10000, no in-room chip requests, no ta
   const buy = page.getByRole('button', { name: '买入', exact: true })
   await expect(buy).toBeEnabled()
 
-  await expect(page.getByTestId('request-chips')).toHaveCount(0)
+  await expect(page.getByTestId('request-chips')).toBeVisible()
   await page.screenshot({ path: 'test-results/stakes.png' })
 
   // 限制可以在房间设置里改(0128):改成 6000–20000,默认买入 5000 跟着夹到 6000,15000 也能买了

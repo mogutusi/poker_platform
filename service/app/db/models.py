@@ -219,7 +219,7 @@ class HandActionLog(SQLModel, table=True):
 
 
 class HandShown(SQLModel, table=True):
-    # 别人看得到的底牌(0116):摊牌时自动亮的(赢家 / 全下),和两手之间自己选择亮的(可以只亮一张)。
+    # 别人看得到的底牌，包括首亮者、赢家、全下摊牌者、7-2 领奖者，以及玩家选择亮出的牌。
     # cards 形如 "AsKd" / "As??" / "??Kd"。没有这一行 = 盖牌。单独成表:启动时 create_all 自动建出。
     hand_id: int = Field(foreign_key="handrecord.id", primary_key=True)
     uid: int = Field(foreign_key="user.id", primary_key=True)

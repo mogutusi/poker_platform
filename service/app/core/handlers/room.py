@@ -27,7 +27,7 @@ from app.core.handlers.shared import (
 )
 from app.core.handlers.votes import entry_vote_view, maybe_resolve_entry_vote
 from app.core.rules import betting, blinds
-from app.core.turn import turn_id
+from app.core.turn import hand_key, turn_id
 from app.wire.server import (
     EmoteShown,
     NextHandCountdown,
@@ -161,17 +161,19 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
             auto_next=room.next_hand_delay > 0,
         )
     players = player_views(hand)
-    own = in_hand[for_nick].hole_cards if for_nick in in_hand else None
+    viewer = in_hand.get(for_nick)
     return StateSnapshot(
         host=select_host(room), paused=room.paused, config_version=room.config_version,
-        turn_id=turn_id(room_name, hand),
+        turn_id=turn_id(room_name, hand), hand_id=hand_key(room_name, hand),
+        top_up_amount=viewer.top_up_amount if viewer else 0,
+        top_up_version=viewer.top_up_version if viewer else 0,
         room=room_name, max_seats=len(room.seats), button_position=room.button_position,
         small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, room_status=room.status,
         buy_in_min=room.buy_in_min, buy_in_max=room.buy_in_max,
         seats=seats, watchers=watchers, hand_status=hand.status, board=tuple(board_cards(hand)),
         pot=pot_total(hand), last_bet=hand.last_bet,
         min_raise_to=betting.min_raise_target(hand, big_blind),
-        acting_position=hand.acting_position, players=players, your_hole_cards=own,
+        acting_position=hand.acting_position, players=players, your_hole_cards=viewer.hole_cards if viewer else None,
         sitting_out_next=for_nick in room.sitting_out_next,
         free_entry_vote=entry_vote_view(room),
         seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,

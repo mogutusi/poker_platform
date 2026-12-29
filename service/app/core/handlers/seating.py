@@ -1,14 +1,15 @@
 """入座、退座、筹码归属和输光后的选择。"""
 
 from app.core.commands import BustChoice, BustExpired, BuyIn, GrantChips, SetUserStatus, SitDown
-from app.core.domain import BustWindow, Room, Seat, Work
+from app.core.domain import BustWindow, Hand, Room, Seat, Work
 from app.core.enums import UserStatus
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, BustTimer, Event, Persist, Personal
 from app.core.handlers.shared import ReduceResult, new_here_of, player_in_hand, seat_of
 from app.core.handlers.votes import maybe_resolve_entry_vote
 from app.core.records import ChipGrantWrite, PointsWrite
-from app.wire.server import BustedPrompt, PlayerBoughtIn, UserLeft, UserStatusChanged
+from app.core.turn import hand_key
+from app.wire.server import BustedPrompt, PlayerBoughtIn, TopUpStatus, UserLeft, UserStatusChanged
 
 
 # SetUserStatus 玩家可主动发起的目标状态:就座内 ready/sit-out 切换 + 起身离座(→WATCHING)。
@@ -77,6 +78,42 @@ def sit_down(work: Work, cmd: SitDown) -> ReduceResult:
     return [Broadcast(room=work.room_name, msg=msg)], None
 
 
+def _largest_stack(room: Room) -> int:
+    # 和座位快照口径一致。本手的下注、底池、锁定本金和预约金额均非剩余筹码。
+    live = {p.nickname: p.points for p in room.hand.players} if room.hand else {}
+    return max((live.get(s.nickname, s.points) for s in room.seats if s), default=0)
+
+
+def _reserve_top_up(work: Work, room: Room, nick: str, cmd: BuyIn) -> ReduceResult:
+    hand = room.hand
+    assert work.room_name is not None
+    if hand is None or cmd.after_hand_id != hand_key(work.room_name, hand):
+        return [], Err(ErrorCode.STALE_STACK, "该手已结束，请重新确认筹码")
+    player = player_in_hand(hand, nick)
+    if player is None or player.seat_position != cmd.seat or nick in room.leaving:
+        return [], Err(ErrorCode.NOT_YOUR_SEAT, "只有仍在座的本手玩家可以预约补码")
+    if cmd.top_up_version != player.top_up_version:
+        return [], Err(ErrorCode.STALE_STACK, "补码预约已变更")
+    # 撤销只核对预约版本。即使其间刚下注、已全下或已成为全桌第一，也允许撤销。
+    if cmd.amount == 0:
+        if not player.top_up_amount:
+            return [], Err(ErrorCode.STALE_STACK, "没有待取消的补码")
+    else:
+        if player.points != cmd.expected_points:
+            return [], Err(ErrorCode.STALE_STACK, "手中筹码已变动，请重新确认")
+        if cmd.amount < 0 or player.points + cmd.amount > _largest_stack(room):
+            return [], Err(ErrorCode.INVALID_BUY_IN, "补码最多补到全桌当前最高筹码")
+        if cmd.amount > work.users.read(nick).points:
+            return [], Err(ErrorCode.INSUFFICIENT_POINTS, "账户积分不足")
+    player.top_up_amount = cmd.amount
+    player.top_up_version += 1
+    return [Personal(nick=nick, msg=TopUpStatus(
+        hand_id=cmd.after_hand_id, version=player.top_up_version,
+        status="scheduled" if cmd.amount else "cancelled",
+        requested=cmd.amount, amount=cmd.amount, reason="",
+    ))], None
+
+
 def buy_in(work: Work, cmd: BuyIn) -> ReduceResult:
     # 全局积分 → 座位筹码。这里只改工作副本，shell 在余额事务成功后发布。
     # 校验座位所有者、是否锁筹、预期座位余额、买入限制和可用积分。
@@ -89,7 +126,11 @@ def buy_in(work: Work, cmd: BuyIn) -> ReduceResult:
     seat = room.seats[cmd.seat]
     if seat is None or seat.nickname != nick:
         return [], Err(ErrorCode.NOT_YOUR_SEAT, f"座位 {cmd.seat} 不属于 {nick}")
-    if player_in_hand(room.hand, nick) is not None:
+    if cmd.after_hand_id is not None:
+        return _reserve_top_up(work, room, nick, cmd)
+    if cmd.top_up_version:
+        return [], Err(ErrorCode.STALE_STACK, "预约缺少手牌标识")
+    if player_in_hand(room.hand, nick) is not None or (room.hand is not None and seat.points > 0):
         # 判据是「是不是本手 Player」而非 users_in_room 状态(0074·H):二者在**手内掉线**时分叉——
         # disconnect 把在座者置 OFFLINE 但他仍留在 hand.players,按状态判会放行买入,而 start_hand 早已
         # 把 seat.points 锁进 in_game_points 快照并清零;此时加筹会让手尾 final-initial 凭空多出买入额,
@@ -99,22 +140,57 @@ def buy_in(work: Work, cmd: BuyIn) -> ReduceResult:
         return [], Err(ErrorCode.STALE_STACK, "座位筹码已变动，请确认当前筹码后再买入")
     if cmd.amount <= 0:
         return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须为正(amount={cmd.amount})")
-    # 买入限制(0128):空座买入在 [min, max];桌上还有筹码时是补码,补完不超过 max
+    # 首次入座或输光按房规买入。尚有筹码时只允许补至桌上最高。
     if seat.points == 0 and not (room.buy_in_min <= cmd.amount <= room.buy_in_max):
         return [], Err(ErrorCode.INVALID_BUY_IN, f"买入额须在 {room.buy_in_min}–{room.buy_in_max} 之间")
-    if seat.points > 0 and seat.points + cmd.amount > room.buy_in_max:
-        return [], Err(
-            ErrorCode.INVALID_BUY_IN,
-            f"桌上筹码最多 {room.buy_in_max},现在 {seat.points},最多再补 {max(0, room.buy_in_max - seat.points)}",
-        )
-    user = work.users.read(nick)
-    if cmd.amount > user.points:
-        return [], Err(ErrorCode.INSUFFICIENT_POINTS, f"have={user.points} need={cmd.amount}")
-    user = work.users.write(nick, points=user.points - cmd.amount)
-    seat.points += cmd.amount
+    if seat.points > 0 and seat.points + cmd.amount > _largest_stack(room):
+        return [], Err(ErrorCode.INVALID_BUY_IN, "补码最多补到全桌当前最高筹码")
+    if cmd.amount > work.users.read(nick).points:
+        return [], Err(ErrorCode.INSUFFICIENT_POINTS, "账户积分不足")
+    return _transfer_to_seat(work, seat, cmd.seat, cmd.amount), None
+
+
+def _transfer_to_seat(work: Work, seat: Seat, index: int, amount: int) -> list[Event]:
+    assert work.room_name is not None
+    nick = seat.nickname
+    balance = work.users.read(nick).points
+    assert 0 < amount <= balance and seat.in_game_points == 0
+    user = work.users.write(nick, points=balance - amount)
+    seat.points += amount
     persist = Persist(payload=PointsWrite(uid=user.uid, points=user.points))
-    msg = PlayerBoughtIn(nickname=nick, seat_position=cmd.seat, amount=cmd.amount, seat_points=seat.points)
-    return [Broadcast(room=work.room_name, msg=msg), persist], None
+    msg = PlayerBoughtIn(nickname=nick, seat_position=index, amount=amount, seat_points=seat.points)
+    return [Broadcast(room=work.room_name, msg=msg), persist]
+
+
+def apply_top_ups(work: Work, hand: Hand) -> list[Event]:
+    """手牌输赢已固定，离桌者已退筹。先冻结全桌上限，再按同一标准执行本手预约。"""
+    room = work.room
+    assert room is not None and room.hand is None and work.room_name is not None
+    highest = _largest_stack(room)
+    events: list[Event] = []
+    for p in hand.players:
+        requested = p.top_up_amount
+        seat = room.seats[p.seat_position]
+        if not requested or seat is None or seat.nickname != p.nickname:
+            continue
+        # 输光按首次买入处理。保座断线或暂离不改变预约，也不会自动改成准备状态。
+        amount = min(requested, highest - seat.points if seat.points else room.buy_in_max)
+        reason = ""
+        if amount == 0:
+            reason = "结算后已是全桌最高，未扣分"
+        elif seat.points == 0 and amount < room.buy_in_min:
+            amount, reason = 0, "输光后预约金额低于最低买入，未扣分"
+        elif amount > work.users.read(p.nickname).points:
+            amount, reason = 0, "账户积分不足，未扣分"
+        else:
+            if amount < requested:
+                reason = "按全桌最高筹码补入" if seat.points else "按房间买入上限补入"
+            events.extend(_transfer_to_seat(work, seat, p.seat_position, amount))
+        events.append(Personal(nick=p.nickname, msg=TopUpStatus(
+            hand_id=hand_key(work.room_name, hand), version=p.top_up_version,
+            status="applied" if amount else "skipped", amount=amount, requested=requested, reason=reason,
+        )))
+    return events
 
 
 def grant(cmd: GrantChips) -> ReduceResult:

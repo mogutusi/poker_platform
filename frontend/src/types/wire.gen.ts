@@ -81,6 +81,7 @@ export interface RitView {
 
 export interface HandStarted {
   type: "hand_started";
+  hand_id?: string | null;
   turn_id: string | null;
   hand_seq: number;
   button_position: number;
@@ -127,6 +128,7 @@ export interface HandShowDown {
   type: "hand_show_down";
   board: Card[];
   reveals: ShowdownReveal[];
+  first_to_show?: string | null;
   second_board?: Card[];
   board_winners?: string[];
   board_winners2?: string[];
@@ -167,6 +169,16 @@ export interface PlayerBoughtIn {
   seat_points: number;
 }
 
+export interface TopUpStatus {
+  type: "top_up_status";
+  hand_id: string;
+  version: number;
+  status: "scheduled" | "cancelled" | "applied" | "skipped";
+  amount: number;
+  requested: number;
+  reason: string;
+}
+
 export interface HostChanged {
   type: "host_changed";
   host: string;
@@ -191,6 +203,9 @@ export interface RoomConfigChanged {
 
 export interface StateSnapshot {
   type: "state_snapshot";
+  hand_id?: string | null;
+  top_up_amount?: number;
+  top_up_version?: number;
   host: string;
   paused?: boolean;
   config_version?: number;
@@ -358,6 +373,8 @@ export interface BuyIn {
   expected_points?: number;
   seat: number;
   amount: number;
+  after_hand_id?: string | null;
+  top_up_version?: number;
 }
 
 export interface SetUserStatus {
@@ -491,6 +508,7 @@ export type ServerMessage =
   | UserJoined
   | UserLeft
   | PlayerBoughtIn
+  | TopUpStatus
   | HostChanged
   | TablePauseChanged
   | RoomConfigChanged

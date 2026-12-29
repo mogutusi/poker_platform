@@ -16,7 +16,7 @@ function message(err: unknown): string {
     if (err.status === 401) return "会话已过期，请重新登录。"
     if (err.status === 403) return "当前账号无法执行此操作。"
     if (err.status === 400 || err.status === 422) return "请检查金额、持有上限和填写内容。"
-    if (err.status === 409) return "状态已变化，请确认收款人已离房，并核对账户上限和待处理申请。"
+    if (err.status === 409) return "状态已变化，请核对持有上限和待处理申请。"
   }
   return "暂时无法确认操作结果。请核对流水，重试时保持填写内容不变。"
 }
@@ -48,7 +48,7 @@ export function useWallet() {
       setProfile(user)
       setWallet(data)
       const [players, pending] = await Promise.all([
-        user.is_admin && user.operation_mode !== "trial" ? fetchRecipients() : [],
+        user.is_admin ? fetchRecipients() : [],
         user.is_admin ? fetchWithdrawals() : [],
         loadChipRequests(user.is_admin ?? false),
       ])

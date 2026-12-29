@@ -3,9 +3,9 @@
 // 管理员的筹码账本(只读):每一笔批准过的申请——谁、什么时候、加了多少、加到了哪;以及每个人累计(对账用)。
 // 展示审批和直接发放，直接发放的原因供管理员对账。
 
+import * as Popover from "@radix-ui/react-popover"
 import { useCallback, useEffect, useState } from "react"
 import { fetchChipGrants, type ChipGrantRow, type ChipGrantTotal } from "@/transport/rest"
-import { formatChips } from "@/utils/poker"
 import type { RoomState } from "@/store/room"
 
 const WHERE: Record<string, string> = { seat: "历史桌内发放", after_hand: "历史手后发放", account: "账户" }
@@ -31,17 +31,16 @@ export default function ChipLedger({ state }: { state: RoomState }) {
   }, [open, state.chipRequests, load])
 
   return (
-    <>
-      <button
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger
         type="button"
         data-testid="chip-ledger-open"
-        onClick={() => setOpen((v) => !v)}
         className="rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20"
       >
         筹码账本
-      </button>
-      {open && (
-        <div className="fixed right-4 top-16 z-50 flex max-h-[80vh] w-[min(30rem,calc(100vw-2rem))] flex-col rounded-2xl border border-emerald-500/40 bg-black/95 p-4 text-sm shadow-2xl">
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content aria-label="筹码账本" align="end" sideOffset={8} collisionPadding={8} className="z-[70] flex max-h-[min(80dvh,var(--radix-popover-content-available-height))] w-[min(30rem,calc(100vw-2rem))] flex-col rounded-2xl border border-emerald-500/40 bg-black/95 p-4 text-sm shadow-2xl">
           <div className="mb-3 flex items-center justify-between">
             <p className="font-condensed text-lg font-bold text-emerald-200">筹码账本 · 管理员</p>
             <button type="button" onClick={() => setOpen(false)} className="px-1 text-lg leading-none text-slate-400 hover:text-white" aria-label="关闭账本">
@@ -57,7 +56,7 @@ export default function ChipLedger({ state }: { state: RoomState }) {
                 {data.totals.length === 0 && <span className="text-xs text-slate-500">还没有记录</span>}
                 {data.totals.map((t) => (
                   <span key={t.nickname} className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-slate-200">
-                    {t.nickname} <b className="num text-emerald-300">{formatChips(t.total)}</b>
+                    {t.nickname} <b className="num text-emerald-300">{t.total.toLocaleString()}</b>
                     <span className="text-slate-500"> ×{t.count}</span>
                   </span>
                 ))}
@@ -75,7 +74,7 @@ export default function ChipLedger({ state }: { state: RoomState }) {
                         <div className="font-normal text-slate-400">{g.admin} · UID {g.admin_uid}</div>
                         {g.reason && <div className="font-normal text-amber-200">直发 · {g.reason}</div>}
                       </td>
-                      <td className="num py-1 pr-2 text-right font-bold text-emerald-300">+{formatChips(g.amount)}</td>
+                      <td className="num py-1 pr-2 text-right font-bold text-emerald-300">+{g.amount.toLocaleString()}</td>
                       <td className="py-1 text-slate-400">{WHERE[g.applied]}</td>
                     </tr>
                   ))}
@@ -83,8 +82,8 @@ export default function ChipLedger({ state }: { state: RoomState }) {
               </table>
             </div>
           )}
-        </div>
-      )}
-    </>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

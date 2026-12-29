@@ -33,7 +33,7 @@ from app.core.handlers.shared import (
 )
 from app.core.handlers.votes import maybe_resolve_entry_vote
 from app.core.rules import betting, blinds
-from app.core.turn import check_turn, turn_id
+from app.core.turn import check_turn, hand_key, turn_id
 from app.wire.server import (
     HandStarted,
     HandStatusChanged,
@@ -231,6 +231,7 @@ def _start_hand_events(
     assert room_name is not None  # 开局必有目标房
     views = player_views(hand)
     started = HandStarted(
+        hand_id=hand_key(room_name, hand),
         turn_id=turn_id(room_name, hand),
         hand_seq=hand.seq,
         button_position=room.button_position,

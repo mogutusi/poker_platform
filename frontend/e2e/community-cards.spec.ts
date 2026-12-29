@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { advanceHand, FACE_UP_CARD, joinTable, seatPoints, whoActs } from './helpers'
+import { advanceHand, checkOrCall, FACE_UP_CARD, goAllIn, joinTable, seatPoints, whoActs } from './helpers'
 
 // 视口、桌型、单排及双排的最小牌槽宽度。最后回到桌面，方便操作下一手。
 const screens = [
@@ -116,10 +116,11 @@ test('公共牌在河牌、单排摊牌和发两次时留足牌面、金边和�
     expect(await advanceHand(pages, async () => await a.locator('.community-row [data-card-face]').count() === 5)).toBe(true)
     await checkBoard(a, 'river')
     expect(await advanceHand(pages, () => a.getByTestId('showdown-recap').isVisible())).toBe(true)
-    // 输家可以盖牌，赢家才一定有本人牌型标签。要检查它和公共牌的间距。
-    const winner = await a.locator('[data-viewer] [data-hand-name]').count() ? a : b
-    await expect(winner.locator('[data-viewer] [data-hand-name]')).toBeVisible()
-    await checkBoard(winner, 'showdown')
+    // 普通摊牌可能分两步亮牌。先亮者一定有本人牌型标签，等结算出现后再量间距。
+    await expect(a.locator('[data-first-to-show]')).toBeVisible()
+    const firstShown = await a.locator('[data-viewer] [data-first-to-show]').count() ? a : b
+    await expect(firstShown.locator('[data-viewer] [data-hand-name]')).toBeVisible()
+    await checkBoard(firstShown, 'showdown')
 
     await pause.click()
     for (const page of pages) await page.getByTestId('next-hand-vote').click()
@@ -129,8 +130,8 @@ test('公共牌在河牌、单排摊牌和发两次时留足牌面、金边和�
     await expect.poll(async () => !!(await whoActs(pages))).toBe(true)
     const first = (await whoActs(pages))!
     const second = first === a ? b : a
-    await first.getByRole('button', { name: 'All-in', exact: true }).click()
-    await second.locator('button:enabled').filter({ hasText: /^(Call|All-in)/ }).first().click()
+    await goAllIn(first)
+    await checkOrCall(second)
     for (const page of pages) await page.getByTestId('rit-yes').click()
     await expect(a.getByTestId('second-board')).toBeVisible()
     await expect(a.locator('[data-run2-card] [data-card-face]')).toHaveCount(5, { timeout: 10_000 })

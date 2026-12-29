@@ -39,7 +39,7 @@ describe('0115', () => {
     expect(getRoomState().secondBoard).toHaveLength(1)
   })
 
-  it('approval only updates the account and unlocks entry after delivery', () => {
+  it('approval only updates the account and clears issuing after delivery', () => {
     setMe('bob', true)
     const seats = getRoomState().seats
     applyServerMessage({ type: 'chip_request_opened', id: 1, nickname: 'bob', amount: 200 })

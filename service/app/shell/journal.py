@@ -6,7 +6,6 @@ import os
 import time
 import zlib
 from collections import deque
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +29,7 @@ class _Pending:
     path: Path | None
     size: int
     done: asyncio.Event
-    notify: Callable[[bool | None], None] | None = None
+    grant_result: asyncio.Future[bool | None] | None = None
 
 
 def _prepare(directory: Path) -> list[Path]:
@@ -147,15 +146,17 @@ class SettlementJournal:
         if self.pending:
             await self.pending[-1].done.wait()
 
-    def grant(self, batch: Settlement, notify: Callable[[bool | None], None]) -> None:
+    async def grant(self, batch: Settlement) -> bool | None:
         # 发放本身已经以 issuing 状态在 PostgreSQL 持久化。满时由补偿轮询重新投递。
         if (batch.request_id in self._grants or len(self.pending) >= gameconfig.JOURNAL_MAX_RECORDS
-                or self._blocked):
-            return
-        assert batch.request_id is not None
+                or self._blocked or self.failed_at is not None):
+            return False
+        assert batch.request_id is not None and batch.grant is not None
         self._grants.add(batch.request_id)
-        self.pending.append(_Pending(batch, None, 0, asyncio.Event(), notify))
+        result = asyncio.get_running_loop().create_future()
+        self.pending.append(_Pending(batch, None, 0, asyncio.Event(), result))
         self._wake.set()
+        return await result
 
     async def append(self, batch: Settlement, names: dict[int, str]) -> None:
         if batch.grant or sum(c.account_delta + c.table_after - c.table_before for c in batch.changes):
@@ -238,9 +239,6 @@ class SettlementJournal:
                 self._wake.clear()
             item.done.set()
             self._alarm()
-            if item.notify:
-                try:
-                    item.notify(result)
-                except Exception:
-                    log.exception("grant notification failed")
+            if item.grant_result is not None and not item.grant_result.done():
+                item.grant_result.set_result(result)
             await asyncio.sleep(0)

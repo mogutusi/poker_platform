@@ -7,6 +7,7 @@
 .table-heading { flex-wrap: wrap; }
 .table-tools { flex-wrap: wrap; max-width: 100%; }
 .table-heading > span, .table-tools > button { white-space: nowrap; }
+.table-tools [data-testid="top-up-result"] ~ [data-testid="my-request-result"] { margin-top: 4.5rem; }
 
 /* 窗口缩放时座位和牌面要与牌槽同步，不能沿用 transition-all 慢半拍。 */
 .table-surface :is(.player-plate, .board-face, .hero-hand > div > div, .opponent-hand > div > div) {
@@ -211,11 +212,17 @@
   .plate-balance { gap: 2px; margin-top: 1px; line-height: 14px; }
   .plate-balance > div { width: 9px; height: 9px; flex-shrink: 0; }
   .plate-balance > span { font: 700 11px/14px var(--font-barlow-condensed), monospace; }
-  .player-plate [data-position], .player-plate [data-fold-tag] {
+  .player-plate:has([data-seat-status]) {
+    padding-block: 2px;
+    .plate-details p, .plate-balance, .plate-balance > span { line-height: 12px !important; }
+    [data-seat-status] { font-size: 10px; line-height: 12px; gap: 2px; }
+    [data-seat-status] > span { width: 4px; height: 4px; }
+  }
+  .player-plate :is([data-position], [data-fold-tag], [data-first-to-show]) {
     font-size: 10px; top: -12px; height: 15px; min-width: 16px; padding: 1px 3px;
   }
   .player-plate [data-position] { left: 0; }
-  .player-plate [data-fold-tag] { right: 0; }
+  .player-plate :is([data-fold-tag], [data-first-to-show]) { right: 0; }
   [data-owes-entry] { top: -14px; white-space: nowrap; }
   [data-action-bubble] {
     top: -16px;
@@ -275,7 +282,8 @@
   .table-heading > [data-testid="table-pause-status"] { display: block; grid-column: 1/-1; grid-row: 3; justify-self: center; }
   .table-tools { grid-column: 3; grid-row: 1; }
   .table-tools > [data-testid="action-error"] { position: absolute; top: 100%; right: 6px; }
-  .table-surface { height: clamp(365px, 100dvh - 304px, min(146vw, 700px)); }
+  /* 审批、待批和暂停提示可能让顶栏换行。预留实际操作区高度，牌桌使用剩余空间。 */
+  .table-surface { height: auto; flex: 1 0 365px; max-height: min(146vw, 700px); }
   .table-stage { padding-top: 10px; gap: 8px; }
   [data-viewer] { margin-top: -14px; }
   [data-viewer] .seat-clock { bottom: -11px; }

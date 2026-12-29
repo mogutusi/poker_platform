@@ -31,7 +31,7 @@ def _target_room(world: World, cmd: Command) -> str | None:
     if isinstance(cmd, NextHandDue):
         return cmd.room  # 两手之间的倒计时(0117):按排队时的房名路由
     if isinstance(cmd, GrantChips):
-        return None  # 大厅账户入账，不复制或修改房间
+        return None  # 按 UID 更新账户，不复制或修改房间
     if isinstance(cmd, Timeout) and cmd.nick == RIT_TIMER_NICK:
         # 「发两次」表态窗口的计时器(0115)不属于任何玩家:按它排队时记下的房名路由(reduce 里再校验 seq/epoch)。
         return cmd.room

@@ -131,13 +131,17 @@ test.describe('公开排行与资金', () => {
     await expect(loaded).toBeVisible({ timeout: 10_000 })
     const metric = page.getByLabel('排名指标')
     await expect(metric).toHaveValue('net')
-    await expect(metric.locator('option')).toHaveCount(24)
+    await expect(metric.locator('option')).toHaveCount(26)
     await expect(metric.locator('option[value="emote_hands"]')).toHaveCount(0)
     if (await first.count()) {
       await expect(first).toContainText('#1')
+      await expect(first.getByTestId('rival-summary')).toContainText('赢谁最多')
+      await expect(first.getByTestId('rival-summary')).toContainText('输谁最多')
       await first.getByRole('button').click()
       const details = page.getByTestId('public-details')
-      await expect(details.locator('dt')).toHaveCount(24)
+      await expect(details.locator('dt')).toHaveCount(26)
+      await expect(details.locator('dt').filter({ hasText: '赢谁最多' })).toHaveCount(1)
+      await expect(details.locator('dt').filter({ hasText: '输谁最多' })).toHaveCount(1)
       await expect(details).not.toContainText(/表情采集手数|已采集/)
       await expect(details.getByTestId('player-emote-usage')).toContainText('常用表情')
       await expect(details).toContainText('发送表情数')
@@ -146,6 +150,15 @@ test.describe('公开排行与资金', () => {
       await expect(details.locator('dt').filter({ hasText: '平均思考时间' })).toHaveCount(1)
       await expect(details.locator('dt').filter({ hasText: '27 赢牌局数' })).toHaveCount(1)
       await expect(details).not.toContainText(/底牌|起手牌|热力图/)
+    }
+
+    for (const key of ['most_won_from', 'most_lost_to']) {
+      await metric.selectOption(key)
+      await expect(loaded).toBeVisible()
+      if (await first.count()) {
+        const amount = first.getByRole('button').locator('strong')
+        await expect(amount).toHaveText(key === 'most_won_from' ? /^(?:\+[\d,]+|—)$/ : /^(?:-[\d,]+|—)$/)
+      }
     }
 
     await metric.selectOption('avg_think_seconds')

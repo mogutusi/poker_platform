@@ -1,9 +1,13 @@
 import { it, expect } from 'vitest'
 import { chipAmount, grantCapacity, validReference } from './chips'
 
-it('仅按大厅账户余额限制发放，允许已有持仓因牌局获胜超过上限', () => {
+it('发放同时计入账户和已确认桌额，包含本手锁住的筹码', () => {
   const holder = { points: 80000 }
   expect(grantCapacity(holder, 100000)).toBe(20000)
+  expect(grantCapacity({ ...holder, table_points: 12000 }, 100000)).toBe(8000)
+  expect(grantCapacity({ ...holder, grant_capacity: 8000 }, 100000)).toBe(8000)
+  expect(grantCapacity({ ...holder, grant_capacity: 0 }, 100000)).toBe(0)
+  expect(grantCapacity({ ...holder, table_points: 24000 }, 100000)).toBe(0)
   expect(grantCapacity(holder, 50000)).toBe(0)
   expect(grantCapacity(holder, 2000000)).toBe(1000000)
 })

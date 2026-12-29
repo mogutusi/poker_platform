@@ -17,7 +17,7 @@ from app.db.models import User
 from app.db.public_funds import public_balances, public_credits
 from app.db.queries import StatsRow, as_utc
 from app.db.stat_projection import backfill_percent, rival_shares, stats_snapshot
-from app.db.stat_queries import StatCache, load_emote_usage, load_public_totals
+from app.db.stat_queries import StatCache, load_emote_usage, load_public_matchups, load_public_totals
 from app.db.stat_totals import LOCAL_TIME
 from app.rest.cpu import run_cpu
 from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_for_token
@@ -59,6 +59,30 @@ class StatsEntry(BaseModel):
     most_lost_to: Rival | None  # 输给谁最多
 
 
+def _best_matchups(nets):
+    # 缓存只保留两个方向的最大净额和并列对手的 UID。改名后仍按当前昵称打破平局。
+    best = {}
+    for uid, other, net in nets:
+        amount = abs(net)
+        if not round(amount):
+            continue
+        key = uid, (1 if net > 0 else -1)
+        if key not in best or amount > best[key][0]:
+            best[key] = (amount, [other])
+        elif amount == best[key][0]:
+            best[key][1].append(other)
+    return best
+
+
+def _rival(best, names, uid, sign: int) -> Rival | None:
+    match = best.get((uid, sign))
+    if match is None:
+        return None
+    amount, others = match
+    nick = min((names[other] for other in others if other in names), default=None)
+    return Rival(nickname=nick, amount=round(amount)) if nick is not None else None
+
+
 def _rank(totals, pairs, users, limit: int) -> list[StatsEntry]:
     # 先按不可变 uid 汇总，再带入当前昵称与余额。改名后缓存和历史对手都仍然有效。
     took = defaultdict(lambda: defaultdict(float))
@@ -66,12 +90,8 @@ def _rank(totals, pairs, users, limit: int) -> list[StatsEntry]:
         took[winner][loser] += amount
         took[loser][winner] -= amount
 
-    def rival(me, sign: int) -> Rival | None:
-        scores = [(amount * sign, users[other][0]) for other, amount in took[me].items() if amount * sign >= 0.5]
-        if not scores:
-            return None
-        score, nick = min(scores, key=lambda pair: (-pair[0], pair[1]))
-        return Rival(nickname=nick, amount=round(score))
+    best = _best_matchups((me, other, net) for me, rivals in took.items() for other, net in rivals.items())
+    names = {uid: user[0] for uid, user in users.items()}
 
     order = sorted(totals, key=lambda u: (-totals[u]["net"], -totals[u]["hands"], users[u][0]))
     entries = []
@@ -87,8 +107,8 @@ def _rank(totals, pairs, users, limit: int) -> list[StatsEntry]:
             win_rate=t["won"] / t["hands"],
             vpip=t["vpip"] / t["vpip_d"] if t["vpip_d"] else None,
             bb_per_100=round(t["bb"] / t["bb_hands"] * 100, 1) if t["bb_hands"] else None,
-            most_won_from=rival(uid, 1),
-            most_lost_to=rival(uid, -1),
+            most_won_from=_rival(best, names, uid, 1),
+            most_lost_to=_rival(best, names, uid, -1),
         ))
     return entries
 
@@ -164,13 +184,16 @@ class TableEntry(BaseModel):
     avg_think_seconds: float | None
     think_samples: int
     seven_deuce_wins: int | None
+    most_won_from: Rival | None
+    most_lost_to: Rival | None
 
 
 _PUBLIC_RATIOS = ("vpip", "pfr", "three_bet", "fold_to_three_bet", "cbet", "saw_flop", "wtsd", "wsd", "wwsf")
 _RATIO_COUNTS = {f"{name}_{part}": (name, part) for name in _PUBLIC_RATIOS for part in ("made", "chances")}
+_RIVAL_METRICS = ("most_won_from", "most_lost_to")
 _TABLE_METRICS = frozenset({
     "net", "hands", "won_hands", "bb_per_100", "bb_hands", "win_rate", "showdown_net", "non_showdown_net",
-    *_PUBLIC_RATIOS, *_RATIO_COUNTS,
+    *_PUBLIC_RATIOS, *_RATIO_COUNTS, *_RIVAL_METRICS,
     "af", "aggressive", "calls", "emotes", "emote_hands", "emotes_per_hand", "avg_think_seconds", "seven_deuce_wins",
 })
 _BALANCE_METRICS = frozenset({"total_points", "points", "table_points", "credit_amount", "credit_count"})
@@ -203,6 +226,9 @@ def _emote_filter(params: dict) -> str | None:
 
 def _score(row: TableEntry | LeaderboardEntry, metric: str):
     if isinstance(row, TableEntry):
+        if metric in _RIVAL_METRICS:
+            rival = getattr(row, metric)
+            return rival.amount if rival else None
         if metric in _RATIO_COUNTS:
             name, part = _RATIO_COUNTS[metric]
             ratio = getattr(row.summary, name)
@@ -232,7 +258,15 @@ def _ranked(rows, metric: str, order: str, limit: int) -> list[dict]:
     return out
 
 
-def _table_entries(totals, names):
+async def _load_standings(db, start, through, end, position):
+    totals = await load_public_totals(db, start, through, position)
+    if not totals:
+        return totals, {}
+    nets = await load_public_matchups(db, through, start, end, position)
+    return totals, await run_cpu(_best_matchups, nets)
+
+
+def _table_entries(totals, names, best):
     for uid, t in totals.items():
         if uid not in names or not t["hands"]:
             continue
@@ -246,11 +280,13 @@ def _table_entries(totals, names):
             avg_think_seconds=t["think_us"] / (samples * 1_000_000) if samples else None,
             think_samples=samples,
             seven_deuce_wins=t["seven_deuce_wins"] if t["seven_deuce_hands"] else None,
+            most_won_from=_rival(best, names, uid, 1),
+            most_lost_to=_rival(best, names, uid, -1),
         )
 
 
-def _table_response(token, context, period, totals, names, metric, order, limit, position):
-    rows = list(_table_entries(totals, names))
+def _table_response(token, context, period, totals, names, best, metric, order, limit, position):
+    rows = list(_table_entries(totals, names, best))
     return seal_for_token(token, context, dict(
         **period.response(), metric=metric, order=order, position=position,
         entries=_ranked(rows, metric, order, limit), truncated=len(rows) > limit,
@@ -278,7 +314,7 @@ def make_leaderboard_router(
     views: dict[int, BalanceView] | None = None,
 ) -> APIRouter:
     router = APIRouter()
-    cache = StatCache(load_public_totals, capacity=8)
+    cache = StatCache(_load_standings, capacity=8)
 
     @router.post("/leaderboard", response_model=SecureResponse)
     async def get_leaderboard(req: SecureRequest) -> SecureResponse:
@@ -339,10 +375,11 @@ def make_leaderboard_router(
             return await run_cpu(seal_for_token, session.token, context, dict(
                 **period.response(), position=position, entries=entries,
             ))
-        totals = await cache.get(sm, period.start, position)
-        # 昵称不缓存。公开榜只需要展示名，不读取其他身份、账户、私牌或牌型信息。
+        totals, best = await cache.get(sm, period.start, period.end, position)
+        # 筛选位置时，对手可以不在榜上。只查展示名，不读取账户、私牌或牌型信息。
+        uids = set(totals).union(other for _, others in best.values() for other in others)
         async with sm() as db:
-            names = dict((await db.execute(select(User.id, User.nickname).where(User.id.in_(list(totals))))).all())
-        return await run_cpu(_table_response, session.token, context, period, totals, names, metric, order, limit, position)
+            names = dict((await db.execute(select(User.id, User.nickname).where(User.id.in_(uids)))).all())
+        return await run_cpu(_table_response, session.token, context, period, totals, names, best, metric, order, limit, position)
 
     return router

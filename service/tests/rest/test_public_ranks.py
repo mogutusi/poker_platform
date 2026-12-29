@@ -95,6 +95,49 @@ async def test_month_start_in_beijing_and_never_reveal_hole_cards(ranks):
     assert (await get())["entries"][0]["nickname"] == "A-new"
 
 
+async def test_rivals_use_current_names_split_winners_and_rank_before_limit(ranks):
+    get, sm, *_ = ranks
+    # 第一手 A 从 B、C 各赢 20，后两手 A 和 B 各从 C 赢 5。
+    board = await get(metric="most_won_from")
+    a, b, c = board["entries"]
+    assert [e["rank"] for e in board["entries"]] == [1, 2, None]
+    assert a["most_won_from"] == {"nickname": "C", "amount": 30}
+    assert a["most_lost_to"] is None and c["most_won_from"] is None
+    assert b["most_won_from"] == {"nickname": "C", "amount": 10}
+    assert b["most_lost_to"] == {"nickname": "A", "amount": 20}
+    assert c["most_lost_to"] == {"nickname": "A", "amount": 30}
+    assert (await get(metric="most_lost_to", limit=1))["entries"] == [{**c, "rank": 1}]
+    assert [e["nickname"] for e in (await get(metric="most_lost_to", order="asc"))["entries"]] == ["B", "C", "A"]
+    prev = dict(period="month", month="2025-12", position="BTN")
+    row, = (await get(**prev))["entries"]
+    assert row["most_won_from"] == {"nickname": "B", "amount": 20}
+    async with sm.begin() as db:
+        (await db.get(User, 2)).nickname = "Z"
+    row, = (await get(**prev))["entries"]
+    assert row["most_won_from"] == {"nickname": "C", "amount": 20}
+    row, = (await get(period="month", position="BB"))["entries"]
+    assert row["most_lost_to"] == {"nickname": "A", "amount": 10}
+    assert row["most_won_from"] is None
+
+
+async def test_rivals_net_both_directions_only_when_the_ranked_player_has_selected_position(ranks):
+    get, sm, *_ = ranks
+    async with sm.begin() as db:
+        # B 先输给 A 20，再赢回 8 和 12；最后一手换庄，B 不再是 SB。
+        for h, amount in ((2, 8), (3, 12)):
+            for uid, delta in enumerate((-amount, amount, 0), 1):
+                (await db.get(HandParticipant, (h, uid))).final_points = 50 + delta
+        (await db.get(HandDetail, 3)).button_position = 1
+    b = next(e for e in (await get())["entries"] if e["nickname"] == "B")
+    assert b["most_won_from"] is b["most_lost_to"] is None
+    b = next(e for e in (await get(position="SB"))["entries"] if e["nickname"] == "B")
+    assert b["most_won_from"] is None
+    assert b["most_lost_to"] == {"nickname": "A", "amount": 12}
+    b = next(e for e in (await get(period="month", position="SB"))["entries"] if e["nickname"] == "B")
+    assert b["most_won_from"] == {"nickname": "A", "amount": 8}
+    assert b["most_lost_to"] is None
+
+
 async def test_emote_usage_by_current_nickname_position_and_beijing_month(ranks, monkeypatch):
     get, sm, *_ = ranks
     assert (await get(emote_usage=True))["entries"] == []  # 旧版本总数不能推断具体种类
@@ -238,7 +281,7 @@ async def test_every_public_column_sorts_before_limit_and_missing_is_always_last
                     ratio = entry["summary"][name]
                     value = ratio[part] if part == "chances" or ratio["chances"] else None
                 if isinstance(value, dict):
-                    value = value["pct"]
+                    value = value["amount"] if metric in ("most_won_from", "most_lost_to") else value["pct"]
                 if metric == "emotes" and entry["emote_hands"] == 0:
                     value = None
                 if value is not None:

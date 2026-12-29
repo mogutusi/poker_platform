@@ -7,13 +7,13 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import gameconfig
 from app.core.commands import GrantChips
 from app.core.records import ChipGrantWrite, HandRecordWrite
+from app.db.accounts import enabled
 from app.db.models import BalanceReceipt, ChipRequest, DirectGrant, TableBalance, User, WalletEntry
 from app.db.orm_persister import OrmPersister
 from app.db.reconciliation import lock_supply
-from app.db.wallet import active_withdrawal, within_limit
+from app.db.wallet import active_withdrawal, grant_capacity
 
 
 @dataclass(frozen=True)
@@ -74,24 +74,27 @@ class Ledger:
                 )
                 if claimed.rowcount != 1:
                     return False
-                # 仅允许对大厅账户做单笔增量。旧版本遗留的已提交发放走上方回执或启动退桌，
-                # 尚未提交的桌内发放不能重放到牌桌，也不能悄悄改成账户发放。
-                if (gameconfig.OPERATION_MODE != "live" or supply is None
-                        or batch.target_in_room or batch.room or grant.room or grant.applied != "account"
-                        or await db.get(TableBalance, grant.target_uid) is not None
-                        or not await within_limit(db, grant.target_uid, grant.amount)
+                # 只允许同一账户增量，保留已确认桌额（含本手锁筹）。排队期间的输赢
+                # 可能改变可发额度，数据库事务内必须按实际余额重新检查。
+                account = await db.scalar(select(User.points).where(
+                    User.id == grant.target_uid, User.name.is_not(None), enabled()).with_for_update())
+                held = await db.get(TableBalance, grant.target_uid)
+                table = held.points if held else 0
+                change = BalanceChange(grant.target_uid, table, table, grant.amount,
+                                       account if batch.target_in_room else None)
+                if (supply is None or account is None or batch.hand is not None
+                        or grant.room or grant.applied != "account" or grant.credit
+                        or grant.grant_key != f"req:{batch.request_id}"
+                        or batch.target_in_room != bool(batch.room)
+                        or (held and held.room != batch.room) or batch.changes != (change,)
+                        or not 0 < grant.amount <= grant_capacity(account, table)
                         or await db.scalar(active_withdrawal(grant.target_uid))):
                     await db.execute(update(ChipRequest).where(ChipRequest.id == batch.request_id)
                                      .values(status="blocked"))
                     return None
                 kind = "direct_grant" if await db.get(DirectGrant, batch.request_id) else "grant"
-                if batch.changes != (BalanceChange(grant.target_uid, 0, 0, grant.amount),):
-                    raise ValueError("grant must credit only its target account")
                 reference = grant.grant_key
-                # credit=False，账户变化统一交给 _apply_change，防止二次加分。
-                if grant.credit:
-                    raise ValueError("use BalanceChange for ledger credits")
-                await self.orm._insert_chip_grant(db, grant)
+                await self.orm._insert_chip_grant(db, grant, from_ledger=True)
                 supply.issued += grant.amount
 
             expected = batch.grant.amount if batch.grant else 0
@@ -112,7 +115,11 @@ class Ledger:
             raise ValueError(f"table balance mismatch uid={c.uid}")
         if c.table_after < 0:
             raise ValueError(f"negative table balance uid={c.uid}")
-        if c.table_after:
+        if batch.grant:
+            # 发分不能修改、创建或删除任何桌额。
+            if c.table_before != c.table_after:
+                raise ValueError("grant must not change table balance")
+        elif c.table_after:
             if held:
                 held.points = c.table_after
             else:
@@ -135,12 +142,26 @@ class Ledger:
             before = actual
         if before is None:
             raise ValueError(f"unknown balance uid={c.uid}")
+        # 仅手尾预约补码会在牌局结算里扣账户。余额仍一次写到最终值，流水则按先结算、
+        # 再买入记录，让本手盈亏和下一手新增的筹码能分别核对。离桌退筹是正增量。
+        table_before = c.table_before
+        if batch.hand and c.account_delta < 0:
+            settled = c.table_after + c.account_delta
+            participants = [p for p in batch.hand.participants if p.uid == c.uid]
+            if (kind != "settlement" or batch.hand.room != room or settled < 0
+                    or len(participants) != 1 or participants[0].initial_points != c.table_before
+                    or participants[0].final_points != settled):
+                raise ValueError(f"top-up does not match hand record uid={c.uid}")
+            db.add(WalletEntry(uid=c.uid, kind=kind, reference=reference, points_before=before, points=before,
+                               table_before=table_before, table_points=settled, created_at=batch.created_at))
+            table_before = settled
+            kind = "BuyIn"
         actor = batch.grant.admin_uid if batch.grant else None
         if kind in ("BuyIn", "SetUserStatus", "LeaveRoom"):
             actor = c.uid
         db.add(WalletEntry(uid=c.uid, actor_uid=actor, kind=kind, reference=reference,
                            points_before=before, points=before + c.account_delta,
-                           table_before=c.table_before, table_points=c.table_after, created_at=batch.created_at))
+                           table_before=table_before, table_points=c.table_after, created_at=batch.created_at))
 
     async def refund_tables(self) -> int:
         # 牌桌只存在于一个进程内。启动时先补交未完成的结算，再退还最近确认的桌额。

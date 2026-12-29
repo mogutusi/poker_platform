@@ -23,6 +23,9 @@ class Player:
     bet_amount: int = 0  # 本街已投入;街结束并入 contributed 并清零
     has_acted: bool = False  # 本街是否已自愿行动;街开始/被加注重开时置 False
     hole_cards: tuple[Card, Card] | None = None  # 缺省保密，手尾记入个人明细，按亮牌规则公开
+    # 仅本人可见，随本手一起销毁。取消后也递增版本，避免旧请求重放。
+    top_up_amount: int = 0
+    top_up_version: int = 0
 
 
 @dataclass
@@ -41,8 +44,8 @@ class Hand:
     river: Card | None = None  # 第 5 张公共牌;None = 未发
     epoch: int = 0  # 每次行动推进/街切换自增;Timeout staleness 判据
     vpip: set[str] = field(default_factory=set)  # 翻牌前**自愿**往池里放过钱的人(跟注/加注;盲注不算),供统计
-    showed: set[str] = field(default_factory=set)  # 摊牌时亮了底牌的人;手牌历史里别人能看到的只有这些人的牌
-    # 动作流水(0111,只为统计):(街, 昵称, fold/check/call/bet/raise, 本街目标额)。全是桌上公开的信息。
+    showed: set[str] = field(default_factory=set)  # 打到摊牌的玩家，包括最后盖牌的人。实际公开的牌由 shown 记录。
+    # 动作流水用于统计和判定河牌首亮者，内容为 (街, 昵称, fold/check/call/bet/raise, 本街目标额)。
     log: list[tuple[str, str, str, int]] = field(default_factory=list)
     # 复核资料只进手尾记录，不向其他玩家投影。时间由 shell 传入，规则在开局时冻结。
     rules: dict[str, int | bool] = field(default_factory=dict)
@@ -53,8 +56,7 @@ class Hand:
     rit_pending: set[str] | None = None
     rit_yes: set[str] = field(default_factory=set)  # 已同意的人;等于 rit_pending 即发两次
     rit_base: int = 0  # 征求时已发的公共牌张数:第二轮只补发其后的牌
-    # 亮给别人看的底牌(0116):昵称 → 亮了哪几张(0 左 / 1 右)。摊牌时赢家、或有人全下时所有人自动亮;
-    # 输家默认盖牌。和 showed(「打到了摊牌」,统计用)不是一回事。
+    # 昵称 → 公开的底牌位置 (0 左 / 1 右)。普通摊牌首亮者和赢家自动亮，全下摊牌时所有未弃牌者亮。
     shown: dict[str, set[int]] = field(default_factory=dict)
     # 单挑中途亮过哪一张(0120):亮过一次就锁定这一张,收回后只能再亮同一张,不能换另一张(免得前后亮出两张)
     show_locked: dict[str, int] = field(default_factory=dict)
@@ -109,7 +111,7 @@ class Room:
     seats: list[Seat | None]  # 按建房配置定长，None 为空座
     small_blind: int  # 小盲额;大盲 = 2 * small_blind
     buy_in: int  # 本房默认买入额
-    # 买入限制(0128):空座买入额须在 [min, max];已有筹码再补,补完不能超过 max。shell 建房时从 gameconfig 盖
+    # 空座或输光后按房间范围重新买入。有筹码的座位只能补到全桌最高。
     buy_in_min: int = 1
     buy_in_max: int = 1_000_000_000
     users_in_room: dict[str, UserStatus] = field(default_factory=dict)  # 在房 nick → 状态机

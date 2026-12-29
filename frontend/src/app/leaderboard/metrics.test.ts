@@ -17,7 +17,7 @@ const row: PublicStatsEntry = {
 
 it("公开指标清单覆盖全部排序键且详情无重复，独立于手牌历史", () => {
   const keys = GROUPS.flatMap(g => g.keys)
-  expect(keys).toHaveLength(24)
+  expect(keys).toHaveLength(26)
   expect(keys).not.toContain("emote_hands")
   expect(keys.toSorted()).toEqual(Object.keys(METRICS).sort())
   expect(Object.keys(BALANCES)).toHaveLength(5)
@@ -25,6 +25,22 @@ it("公开指标清单覆盖全部排序键且详情无重复，独立于手牌�
   for (const key of keys) {
     const display = displayMetric(withPrivateData, key)
     expect(display.text).not.toMatch(/NaN|undefined|AKs|As|Ks/)
+  }
+})
+
+it("对手净输赢按金额排序，显示昵称及方向，兼容无对手和旧版缺少字段", () => {
+  const withRivals = {
+    ...row,
+    most_won_from: { nickname: "小明", amount: 2300 },
+    most_lost_to: { nickname: "bob", amount: 1800 },
+  }
+  expect(displayMetric(withRivals, "most_won_from")).toEqual({ text: "+2,300", sample: "小明", color: "text-emerald-300" })
+  expect(displayMetric(withRivals, "most_lost_to")).toEqual({ text: "-1,800", sample: "bob", color: "text-rose-300" })
+  for (const key of ["most_won_from", "most_lost_to"] as const) {
+    expect(sortMetric(key, "pct")).toBe(key)
+    expect(isRatio(key)).toBe(false)
+    expect(displayMetric(row, key)).toEqual({ text: "—" })
+    expect(displayMetric({ ...row, [key]: null }, key)).toEqual({ text: "—" })
   }
 })
 
@@ -76,7 +92,7 @@ it("9 个比率能分别按比率、次数、机会排序，零次机会与没�
   const ratios = keys.filter(isRatio)
   expect(ratios).toHaveLength(9)
   const options = keys.flatMap(key => [sortMetric(key, "pct"), sortMetric(key, "made"), sortMetric(key, "chances")])
-  expect(new Set(options).size).toBe(42)
+  expect(new Set(options).size).toBe(44)
   for (const key of ratios) {
     expect(sortMetric(key, "made")).toBe(key + "_made")
     expect(sortMetric(key, "chances")).toBe(key + "_chances")

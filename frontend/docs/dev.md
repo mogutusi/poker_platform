@@ -131,7 +131,7 @@ DATABASE_URL="sqlite+aiosqlite:///$TEST_DIR/test.db" APP_ENV=development DEV_SEE
 
 [本地工作线程](../src/transport/mediaWorker.ts)承担大图上传封包和读取解包。每个会话只使用一个 Worker，仅传当前操作所需的 REST 域密钥。浏览器禁用 Worker 时回到主线程执行相同校验。网络操作统一在主线程执行一次，退出和换账号会取消在途媒体传输并释放线程。反代层的请求体上限需容纳图片的 Base64 加密信封和十六进制编码。
 
-在独立的开发测试库上运行 `npm run test:e2e -- session.spec.ts media.spec.ts return-seat.spec.ts zz-meme.spec.ts`。试运营用例使用另一个以 `OPERATION_MODE=trial` 启动的独立后端，并在前端执行 `E2E_OPERATION_MODE=trial npm run test:e2e -- trial.spec.ts`。
+在独立的开发测试库上运行 `npm run test:e2e -- session.spec.ts media.spec.ts return-seat.spec.ts zz-meme.spec.ts`。试运营用例使用另一个以 `OPERATION_MODE=trial` 启动的独立后端，并在前端执行 `E2E_OPERATION_MODE=trial npm run test:e2e -- trial.spec.ts table-points.spec.ts`。局内积分用例用 alice 审批和直发，carol 另行预约补码，离桌后核对余额和流水。
 
 ### 一个会浪费很多时间的坑
 

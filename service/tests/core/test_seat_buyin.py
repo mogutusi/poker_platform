@@ -33,9 +33,12 @@ def _watching_world(points=100):
     return make_world(rooms={"r1": room}, users=users)
 
 
-def _seated_world(seat_chips=0, global_points=100, status=UserStatus.SITTING_IN):
+def _seated_world(seat_chips=0, global_points=100, status=UserStatus.SITTING_IN, other_chips=None):
     # A 已就座(seat 0),可设座位筹码 + 全局积分(make_table 默认全局积分 0,这里覆盖)
-    world = make_table({0: seat("A", seat_chips, new_here=False)}, statuses={"A": status})
+    seats = {0: seat("A", seat_chips, new_here=False)}
+    if other_chips is not None:
+        seats[1] = seat("B", other_chips, new_here=False)
+    world = make_table(seats, statuses={"A": status})
     world.users["A"] = replace(world.users["A"], points=global_points)
     return world
 
@@ -95,7 +98,7 @@ def test_buy_in_transfers_global_to_seat():
 
 
 def test_buy_in_adds_to_existing_stack():
-    world = _seated_world(seat_chips=20, global_points=100)
+    world = _seated_world(seat_chips=20, global_points=100, other_chips=50)
     world, _, err = run(world, BuyIn(origin="A", seat=0, amount=30, expected_points=20))
     assert err is None
     room = _room(world)
@@ -103,7 +106,7 @@ def test_buy_in_adds_to_existing_stack():
 
 
 def test_repeated_buy_in_needs_fresh_seat_balance():
-    world = _seated_world(global_points=100)
+    world = _seated_world(global_points=100, other_chips=50)
     buy = BuyIn(origin="A", seat=0, amount=25)
     _, _, err = run(world, buy)
     assert err is None

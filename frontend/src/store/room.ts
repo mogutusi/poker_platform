@@ -8,6 +8,7 @@
 
 import type {
   Card,
+  ChipRequestClosed,
   ErrorCode,
   HandStatus,
   NickAmount,
@@ -17,6 +18,7 @@ import type {
   ServerMessage,
   ShowdownReveal,
   SevenDeuceBounty,
+  TopUpStatus,
 } from '@/types/wire.gen'
 import type { ChipRequestRow, OperationMode } from '@/transport/rest'
 import type { ConnectionState } from '@/transport/ws'
@@ -49,7 +51,7 @@ export interface RoomState {
   smallBlind: number
   bigBlind: number
   buyIn: number
-  /** 买入限制(0128):空座买入在 [min, max];补码后桌上不超过 max */
+  /** 入座和输光后的买入范围。仍有筹码时，补码上限取全桌最高筹码。 */
   buyInMin: number
   buyInMax: number
   roomStatus: RoomStatus
@@ -64,6 +66,9 @@ export interface RoomState {
   turnId: string | null
   actionPending: boolean
   buyInPending: boolean
+  /** 只保存本人的预约。手尾保留 handId 用于核对到账回执，重连后等快照恢复。 */
+  topUp: { handId: string | null; amount: number; version: number } | null
+  topUpResult: Pick<TopUpStatus, 'status' | 'amount' | 'requested' | 'reason'> | null
   /** 本人已确认的局中暂离预约。撤销失败时保留，实际座位状态仍以服务器为准。 */
   sittingOutNext: boolean
   sitOutRequest: 'sent' | 'cancelling' | 'returning' | 'failed' | null
@@ -80,6 +85,8 @@ export interface RoomState {
   yourHoleCards: [Card, Card] | null
 
   reveals: ShowdownReveal[]
+  /** 普通摊牌由服务器指定先亮的人。全下或旧服务器不分先后。 */
+  firstToShow: string | null
   /**
    * 本街每个人最近一次的动作,只为在座位旁边显示「Check / Call 4 / Raise to 12」这类气泡。
    * 由 player_acted 推出的**展示文案**,不参与任何规则判断;换街、新一手、快照时清空。
@@ -123,6 +130,8 @@ export interface RoomState {
   /** 后端 /chips/mine 确认的状态，观战或断线留座也算在房。 */
   grantInRoom: boolean
   grantIssuing: boolean
+  grantFunds: { points: number; holding_limit: number; grant_capacity: number } | null
+  lastManagedGrant: ChipRequestClosed | null
   /** 我上一张申请的结果(批准 / 拒绝),界面提示几秒后清掉。 */
   myRequestResult: { outcome: 'approved' | 'rejected'; amount: number; at: number } | null
   /** 我输光了(服务器私发):在 deadline(本地时刻)前选补筹码 / 观战 / 离开,不选就自动起身观战。 */
@@ -135,7 +144,7 @@ export interface RoomState {
   nextHand: { deadline: number; votes: string[]; eligible: string[] } | null
   /**
    * 别人亮出来的底牌(两手之间主动亮的,可以只亮一张;7-2 奖励也会亮)。没亮的那张为 null。
-   * 摊牌时自动亮的(赢家 / 全下)在 reveals 里。新一手清空。
+   * 摊牌时自动亮的（先亮者、赢家或全下摊牌者）在 reveals 里。新一手清空。
    */
   shownCards: Record<string, [Card | null, Card | null]>
 
@@ -169,6 +178,8 @@ const EMPTY: RoomState = {
   turnId: null,
   actionPending: false,
   buyInPending: false,
+  topUp: null,
+  topUpResult: null,
   sittingOutNext: false,
   sitOutRequest: null,
   boardFromSnapshot: false,
@@ -177,6 +188,7 @@ const EMPTY: RoomState = {
   minRaiseTo: 0,
   yourHoleCards: null,
   reveals: [],
+  firstToShow: null,
   lastActions: {},
   betLevel: 0,
   lastResult: null,
@@ -198,6 +210,8 @@ const EMPTY: RoomState = {
   chipRequests: [],
   grantInRoom: false,
   grantIssuing: false,
+  grantFunds: null,
+  lastManagedGrant: null,
   myRequestResult: null,
   shownCards: {},
   nextHand: null,
@@ -247,8 +261,8 @@ export function setMyChipRequest(row: ChipRequestRow | null): void {
   set({ chipRequests: row ? [...others, { ...row, nickname: me ?? row.nickname }] : others })
 }
 
-export function setGrantStatus(inRoom: boolean, issuing: boolean, mode?: OperationMode): void {
-  set({ grantInRoom: inRoom, grantIssuing: issuing, operationMode: mode ?? state.operationMode })
+export function setGrantStatus(inRoom: boolean, issuing: boolean, mode: OperationMode, funds: RoomState['grantFunds']): void {
+  set({ grantInRoom: inRoom, grantIssuing: issuing, operationMode: mode, grantFunds: funds })
 }
 
 export function removeChipRequest(id: number, approved = false): void {
@@ -280,7 +294,7 @@ export function clearBounty(): void {
 export function setConnection(connection: ConnectionState): void {
   // 新连接在收到服务器快照前不能沿用掉线前的行动资格。
   set(connection === 'open' ? { connection } : {
-    connection, turnId: null, turnStartedAt: null, sitOutRequest: null, pausePending: false,
+    connection, turnId: null, turnStartedAt: null, sitOutRequest: null, pausePending: false, topUp: null,
   })
 }
 
@@ -289,7 +303,11 @@ export function markActionPending(): void {
 }
 
 export function markBuyInPending(): void {
-  set({ buyInPending: true })
+  set({ buyInPending: true, topUpResult: null })
+}
+
+export function clearTopUpResult(result: RoomState['topUpResult']): void {
+  if (state.topUpResult === result) set({ topUpResult: null })
 }
 
 export function markSitOutRequest(request: NonNullable<RoomState['sitOutRequest']>): void {
@@ -332,6 +350,20 @@ export function retainedSeat(s: RoomState) {
   }
 }
 
+export type SeatReadiness = 'ready' | 'waiting' | 'out' | 'offline' | 'buy-in'
+
+/** 手动开局看座位状态，自动开局倒计时看这一次的「下一手」投票。 */
+export function seatReadiness(seat: SeatView, next: RoomState['nextHand']): SeatReadiness | null {
+  if (seat.status === 'offline') return 'offline'
+  if (seat.status === 'sitting_out') return 'out'
+  if (seat.points <= 0) return 'buy-in'
+  if (next) {
+    if (!next.eligible.includes(seat.nickname)) return null
+    return next.votes.includes(seat.nickname) ? 'ready' : 'waiting'
+  }
+  return seat.status === 'ready_to_play' ? 'ready' : 'waiting'
+}
+
 /** 同服务端 next_eligible。未买入、暂离与断线保座都不阻塞手动开局。 */
 export function canStartHand(s: RoomState): boolean {
   if (s.paused || s.handStatus !== null || s.nextHand || s.connection !== 'open') return false
@@ -345,6 +377,22 @@ export function canStartHand(s: RoomState): boolean {
 export function myPlayer(s: RoomState = state): PlayerView | null {
   if (!s.me) return null
   return s.players.find((p) => p.nickname === s.me) ?? null
+}
+
+/** 在手含弃牌和全下，按当前可见的剩余筹码算。两手之间必须忽略留作展示的上一手 players。 */
+export function topUpQuote(s: RoomState) {
+  const seat = mySeat(s)
+  if (!seat || !s.topUp || seat.status === 'offline' || s.connection !== 'open') return null
+  const inHand = s.handStatus !== null
+  const mine = inHand ? myPlayer(s) : null
+  if (inHand ? !mine || !s.topUp.handId : seat.points <= 0) return null
+  const stacks = new Map(inHand ? s.players.map(p => [p.nickname, p.points]) : [])
+  const highest = Math.max(...s.seats.map(p => stacks.get(p.nickname) ?? p.points))
+  const points = mine?.points ?? seat.points
+  return {
+    seat: seat.seat_position, points, highest, limit: highest - points,
+    handId: inHand ? s.topUp.handId : null, reservation: s.topUp,
+  }
 }
 
 /**
@@ -381,6 +429,10 @@ export function applyServerMessage(msg: ServerMessage): void {
         turnId: msg.turn_id,
         actionPending: false,
         buyInPending: false,
+        topUp: msg.hand_id === undefined ? null : {
+          handId: msg.hand_id, amount: msg.top_up_amount ?? 0, version: msg.top_up_version ?? 0,
+        },
+        topUpResult: null,
         sittingOutNext: msg.sitting_out_next ?? false,
         sitOutRequest: null,
         boardFromSnapshot: true,
@@ -429,6 +481,7 @@ export function applyServerMessage(msg: ServerMessage): void {
             }
           : null,
         reveals: [],
+        firstToShow: null,
         lastActions: {},
         // 快照里没有本街的加注历史:有注就当作第一注,只影响气泡的颜色深浅
         betLevel: msg.last_bet > 0 ? 1 : 0,
@@ -449,6 +502,7 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'hand_started':
       set({
+        topUp: msg.hand_id ? { handId: msg.hand_id, amount: 0, version: 0 } : null,
         turnId: msg.turn_id,
         actionPending: false,
         sittingOutNext: false,
@@ -470,6 +524,7 @@ export function applyServerMessage(msg: ServerMessage): void {
         minRaiseTo: msg.min_raise_to,
         yourHoleCards: null,
         reveals: [],
+        firstToShow: null,
         lastActions: {},
         betLevel: 1,
         lastResult: null,
@@ -553,6 +608,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         boardFromSnapshot: false,
         board: msg.board,
         reveals: msg.reveals,
+        firstToShow: msg.first_to_show && msg.reveals[0]?.nickname === msg.first_to_show
+          ? msg.first_to_show : null,
         secondBoard: msg.second_board ?? [],
         boardWinners: msg.board_winners ?? [],
         boardWinners2: msg.board_winners2 ?? [],
@@ -572,6 +629,7 @@ export function applyServerMessage(msg: ServerMessage): void {
       const settled = new Map(msg.stacks.map((x) => [x.nickname, x.points]))
       set({
         handStatus: null,
+        topUp: state.topUp && { ...state.topUp, amount: 0 },
         sittingOutNext: false,
         roomStatus: 'pending_start',
         actingPosition: null,
@@ -647,9 +705,25 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
     }
 
+    case 'top_up_status': {
+      const reservation = state.topUp
+      const settled = msg.status === 'applied' || msg.status === 'skipped'
+      if (!reservation || msg.hand_id !== reservation.handId || msg.version < reservation.version ||
+          settled !== (state.handStatus === null)) return
+      set({
+        topUp: { handId: msg.hand_id, amount: msg.status === 'scheduled' ? msg.amount : 0, version: msg.version },
+        buyInPending: false,
+        topUpResult: msg.status === 'scheduled' ? null : msg,
+      })
+      break
+    }
+
     case 'player_bought_in':
       set({
         buyInPending: state.buyInPending && msg.nickname !== state.me,
+        ...(msg.nickname === state.me && state.buyInPending && (mySeat()?.points ?? 0) > 0 && {
+          topUpResult: { status: 'applied' as const, amount: msg.amount, requested: msg.amount, reason: '' },
+        }),
         seats: state.seats.map((s) =>
           s.seat_position === msg.seat_position ? { ...s, points: msg.seat_points } : s,
         ),
@@ -690,7 +764,13 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'seven_deuce_bounty': {
       // 奖励已经从各家扣、给赢家加——座位筹码以随后的 hand_ended.stacks 为准,这里只留给界面播报。领奖要亮牌。
-      set({ bounty: msg, shownCards: { ...state.shownCards, [msg.nickname]: [msg.hole_cards[0], msg.hole_cards[1]] } })
+      // 已进入摊牌序列时由 reveals 按顺序翻牌，不能用领奖消息提前覆盖中途自愿亮的单张。
+      set({
+        bounty: msg,
+        shownCards: state.reveals.some(r => r.nickname === msg.nickname)
+          ? state.shownCards
+          : { ...state.shownCards, [msg.nickname]: [msg.hole_cards[0], msg.hole_cards[1]] },
+      })
       break
     }
 
@@ -741,8 +821,11 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'chip_request_closed': {
       const patch: Partial<RoomState> = { chipRequests: state.chipRequests.filter((r) => r.id !== msg.id) }
+      if (state.isAdmin) patch.lastManagedGrant = msg
       if (msg.nickname === state.me) patch.grantIssuing = false
       if (msg.nickname === state.me && msg.outcome !== 'cancelled') {
+        // 到账只使账户查询失效。桌额、补码预约、行动权均由独立的牌局消息维护。
+        if (msg.outcome === 'approved') patch.grantFunds = null
         patch.myRequestResult = { outcome: msg.outcome, amount: msg.amount, at: Date.now() }
       }
       set(patch)

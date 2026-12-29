@@ -118,6 +118,12 @@ async function fingerprint(page: Page): Promise<string> {
   }, FACE_UP_CARD)
 }
 
+/** 主动全下必须经过确认。跟注则只在用尽筹码时出现确认框。 */
+export async function goAllIn(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'All-in', exact: true }).click()
+  await page.getByTestId('confirm-all-in').click()
+}
+
 /**
  * 点一个行动按钮,并**等服务器表态**:要么接受(桌面动了),要么拒绝(界面弹出 ErrorCode 提示)。
  * 返回哪一种。
@@ -129,6 +135,8 @@ export async function actAndWait(page: Page, name: RegExp): Promise<'accepted' |
   const err = page.getByTestId('action-error')
   const before = await fingerprint(page)
   await page.getByRole('button', { name }).click()
+  const confirm = page.getByTestId('confirm-all-in')
+  if (await confirm.isVisible()) await confirm.click()
   await expect
     .poll(
       async () => {

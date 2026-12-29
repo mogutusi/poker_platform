@@ -14,7 +14,7 @@
 | `HoleCards` | 私发,只给自己:填自己的两张底牌 |
 | `HandStatusChanged` | 街道推进,带新发的公共牌,以及**本街的 `last_bet` 与 `players[]`**——照抄,别自己推「换街了所以清零」(开局那条 `pre_flop` 上盲注已经在桌上,推错会让整轮 preflop 跟注发成 0,见 [changes/0087](../../service/docs/refactor/changes/0087-reconnect-and-displacement-in-browser.md))|
 | `PlayerActed` | 某人行动:更新其筹码/状态、底池、下一个行动者。座位卡片显示的筹码按「在手取 `players[].points`,不在手取 `seats[].points`」合并——服务器快照就是这个口径(`reduce.py` `_state_snapshot`),0106 之前前端只读 seats,座位数字整手牌不动 |
-| `HandShowDown` | 摊牌:这是**唯一**会出现别人底牌的地方。被亮出来的座位要真的**翻面**——渲染成牌背等于把这条事件白收了(0105 之前正是如此)|
+| `HandShowDown` | 按 `reveals` 显示完整亮出的底牌，`first_to_show` 指定先亮者。主动亮出的单张由 `CardsShown` 单独处理。 |
 | `HandEnded` | 结算:各家筹码回座——**结算后的座位筹码就在 `stacks` 里,照抄进 seats(按昵称匹配),别拿 winnings/refunds 去加**(0106 / BUG-20)。**注意它不是「清屏」信号**:清上一手的展示挂在 `HandStarted`(见上),`HandEnded` 到达后摊牌结果要留在桌上,见下 |
 | `UserJoined` / `UserLeft` / `UserStatusChanged` | 房间成员与状态 |
 | `PlayerBoughtIn` | 某人买入 |
@@ -30,10 +30,11 @@
 
 约定因此是:**`HandEnded` 之后,公共牌与已亮出的底牌继续留在桌上,直到下一手开始。**
 
-- 判据是 `reveals` 非空,不另立状态、也不起计时器:它只由 `HandShowDown` 写入,而清空它的只有 `HandStarted`、`StateSnapshot` 和离房重置(`resetRoom`)——三者都意味着「没有上一手可看了」。所以「非空」精确等于「这一手摊过牌且新一手还没开始」。
+- 普通摊牌标出首亮者。多人亮牌时先亮该玩家的两张牌，约 400 毫秒后显示其余公开牌和结算。已主动公开的单张和本人的底牌保持可见。全下、发两次和没有首亮字段的旧版服务维持同时亮牌。
+- `HandStarted`、`StateSnapshot` 和离房重置（`resetRoom`）会同时清空 `reveals` 与 `firstToShow`，取消未完成的分步显示。
 - **`HandStarted` 那次清空从此是隐私红线,不只是整洁**:漏清的话,上一手对手的底牌会在**整局新牌**里一直朝上。在摊牌还渲染不出来的年代漏清是看不见的,现在看得见了,所以 `room.test.ts` 有两条用例分别钉住 `HandStarted` 与 `StateSnapshot` 这两次清空。
 - **底池不留**:钱已经付出去了,继续显示会让人以为桌上还有筹码;赢了多少由结算面板说。
-- **没摊牌就没有展示期**(有人弃牌收尾的那种):`reveals` 是空的,没有任何别人的牌可亮。
+- 无人跟注时 `reveals` 为空。主动亮牌或领取 7-2 奖励公开的牌仍会保留在 `shownCards`。
 - **展示期中途重连会丢**:`StateSnapshot` 清 `reveals`,因为服务器不保存已结束手牌的摊牌。前端**不许**为此自己留一份——那就是凭空造真相。
 
 这条不违反不变量 1:留在屏幕上的每一张牌都是服务器发过来的,前端只是没有提前把它擦掉。展示窗口本身属于「[UI 局部状态](#ui-局部状态归谁)」那一类。

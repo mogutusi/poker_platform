@@ -103,15 +103,15 @@ class GameLoop:
                     member = self.world.users.get(cmd.origin)
                     if bound and member and member.uid == uid:
                         # 重进原桌只需当前权威快照，不重新装载数据库余额。
-                        points, withdrawing, granting = member.points, False, False
+                        points, withdrawing = member.points, False
                     elif bound and view is not None and view.nickname == cmd.origin:
-                        # 真实入口已校验 WS 身份。在待写期间该 uid 禁止改名、提现或发放。
-                        points, withdrawing, granting = view.points, False, False
+                        # 真实入口已校验 WS 身份。在待写期间该 uid 禁止改名或提现。
+                        points, withdrawing = view.points, False
                     else:
                         try:
                             # 只给入房只读查询限时。余额事务的提交结果不能因超时而被当成失败。
                             async with asyncio.timeout(gameconfig.JOIN_READ_TIMEOUT_MS / 1000), self.balances.ledger.sessions() as db:
-                                points, withdrawing, granting = await room_account(db, uid, cmd.origin, account)
+                                points, withdrawing = await room_account(db, uid, cmd.origin, account)
                         except ValueError:
                             self.dispatcher.send_error(cmd, Err(ErrorCode.INVALID_MESSAGE, "账户信息已变更，请重新入房"))
                             return
@@ -120,9 +120,6 @@ class GameLoop:
                             return
                     if withdrawing:
                         self.dispatcher.send_error(cmd, Err(ErrorCode.WITHDRAWAL_ACTIVE, "提现期间不能入桌"))
-                        return
-                    if granting:
-                        self.dispatcher.send_error(cmd, Err(ErrorCode.CHIP_REQUEST_PENDING, "筹码申请或发放中，暂时无法入房"))
                         return
                     if account is not None:
                         active = {u.uid for u in self.world.users.values()} | self.balances.views.keys()
@@ -189,18 +186,13 @@ class GameLoop:
             if self.balances is not None:
                 batch, events = prepare(self.world, work, cmd, events)
                 journal = self.balances.journal if self.balances.buffered else None
-                if batch is not None and journal is not None:
-                    if isinstance(cmd, GrantChips):
-                        # 发放只影响离桌账户，已有 issuing 任务。提交或拒绝后再通知。
-                        def notify(result: bool | None) -> None:
-                            if result is not False:
-                                self.dispatcher.notify_granted(cmd, blocked=result is None)
-                        journal.grant(batch, notify)
-                        return
+                if batch is not None and journal is not None and not isinstance(cmd, GrantChips):
                     await journal.append(batch, {u.uid: name for name, u in self.world.users.items()})
                     progress.awaiting_world = True
                 elif batch is not None:
-                    applied = await self.balances.commit(batch)
+                    # 发分可能被额度复核拒绝。按顺序等数据库结果再发布账户，
+                    # 防止下一笔买入或退桌在确认前就把错误的余额前值写入日志。
+                    applied = await journal.grant(batch) if journal is not None else await self.balances.commit(batch)
                     if applied is None and isinstance(cmd, GrantChips):
                         self.dispatcher.notify_granted(cmd, blocked=True)
                     if not applied:

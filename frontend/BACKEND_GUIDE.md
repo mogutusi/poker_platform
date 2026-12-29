@@ -142,7 +142,7 @@ REST:  enc_key = KDF_sm3(token‖0x03, 16)    mac_key = KDF_sm3(token‖0x04, 32
 start_hand 后你会收到:
   hand_started(谁在玩、庄位、盲注)→ hole_cards(私发,你的两张牌)
   → hand_status_changed(街推进,翻公共牌)⇄ player_acted(每次有人动)
-  → hand_show_down(摊牌,揭示未弃牌者的牌)→ hand_ended(结算;`stacks` 带各参与者结算后的座位筹码)
+  → hand_show_down(摊牌，揭示完整亮牌者的牌)→ hand_ended(结算，`stacks` 带各参与者结算后的座位筹码)
 ```
 
 **几个最容易理解错的语义**:
@@ -150,7 +150,8 @@ start_hand 后你会收到:
 - `acting_position` 是 `players[]` 数组的**下标**,不是座位号。"轮到谁" = `players[acting_position]`,他坐哪 = `.seat_position`。
 - `player_action` 必须回传本次操作看到的 `turn_id`，取自 `state_snapshot`、`hand_started` 或 `player_acted`。`bet_amount` 是本街目标总额。跟注设成当前 `last_bet`，加注设成更大的数，全下设成本街已投入额与剩余筹码之和。
 - `buy_in.expected_points` 是确认时的座位筹码，首次默认 0。回合或座位余额已经变化时，服务器会拒绝旧请求。[协议指南](../service/docs/wire-protocol-guide.md#回合校验与重复操作)列出了相应错误码和重连计时字段。
-- 你**永远收不到别人的底牌**(广播消息里结构上就没有这个字段),只有三处例外:私发给你的 `hole_cards`、摊牌的 `hand_show_down.reveals`、快照里的 `your_hole_cards`(只有你自己的)。渲染上:**摊牌之前对手的牌在界面上不画**(不是画牌背——协议上那个字段结构性缺位,前端也就没东西可画;要给局中的对手画牌背是一件还没做的界面功能,见 TODO 0105·A);`hand_show_down` 之后按 `reveals` 翻成正面,并**留到下一手开始**(结算展示期,见 [frontend/docs/state.md](docs/state.md))。
+- 自己的底牌来自私发的 `hole_cards` 或快照的 `your_hole_cards`。对手默认显示牌背。主动亮牌按 `cards_shown` 逐张显示，7-2 奖励由 `seven_deuce_bounty` 公开。
+- 普通摊牌按 `hand_show_down.first_to_show` 标出先亮者，再展示 `reveals` 中其他公开的两张牌和结算。河牌最后一次下注或加注被跟注的人先亮。河牌全过时，从庄家左侧顺时针找第一位未弃牌者。全下和旧服务没有首亮者时一起显示。亮出的牌留到下一手开始。详见[结算实现](../service/app/core/handlers/settlement.py)。
 - **开局的底池不是 0**:`hand_started.pot` 就是已下的盲注之和;紧跟着的 `hand_status_changed{status:"pre_flop"}` 带的也是**盲注已在桌上**的下注态(`last_bet` = 大盲、`players[].bet_amount` 是各家的盲)。**别自己推「换街了所以清零」**——那条推断在开局这条上是错的,照着推会让整轮 preflop 的"跟注"发成 `bet_amount: 0` 而被 `ILLEGAL_ACTION` 拒(0087 实测)。每条 `hand_status_changed` 都自带本街的 `last_bet` 与 `players[]`,照抄即可。
 - **座位筹码别自己记账。** 手内的实时筹码逐街来自 `hand_status_changed.players[]`,每次行动由 `player_acted.points`(只有行动者本人的)更新,座位卡片显示按「在手取 `players[].points`,不在手取 `seats[].points`」合并——这正是服务器快照 `seats[].points` 自己的口径。手尾的结算值由 `hand_ended.stacks` 直接给(各参与者结算后的座位筹码,含本手离桌者——他的 `user_left` 随后就到),**别拿 winnings/refunds 去加**:那是在复算结算的记账,而且相对开局前的座位值根本不成立(差了投进池子的部分)。0106 之前 `hand_ended` 不带这个数,座位数字从入座起一动不动(BUG-20)。
 - **加注下限用 `min_raise_to`,别自己算。** 规则是 `last_bet + max(last_raise_size, BB)`,但 `last_raise_size` 不上 wire——服务器直接把**下限本身**告诉你(`hand_started` / `hand_status_changed` / `player_acted` / `state_snapshot` 都带)。它和服务端校验用的是同一个数。**all-in 例外**:筹码不够时把 `bet_amount` 设成自己的全部,低于下限也合法。
@@ -186,17 +187,17 @@ start_hand 后你会收到:
 | `POST /media/favorite` | `{id, favorite}` | 收藏或取消收藏，涵盖内置和公共表情 |
 | `POST /user/password` | `{old_password, new_password}` → `{status}` | 旧密码错误返回 403。新密码应为 9–64 个字符，含英文字母和数字，常见弱密码会被拒。成功后吊销其他会话 |
 | `POST /chips/wallet` | `{before?}` | 本人余额、桌上筹码、持有上限、活动提现、最近拒绝原因及最多 50 条流水。下一页用末条记录的 id |
-| `POST /chips/mine` | `{}` | 本人待批加码、活动提现、当前剩余加码额度和 `operation_mode` |
-| `POST /admin/players` | `{}` | 可选择的其他账号，按 uid 发放 |
+| `POST /chips/mine` | `{}` | 本人的待批申请、发放状态、活动提现、账户余额 `points`、持有上限 `holding_limit`、剩余额度 `grant_capacity` 和 `operation_mode` |
+| `POST /admin/players` | `{}` | 可直发的其他账号，包含 `in_room`、`points` 和 `grant_capacity`，按 UID 发放 |
 | `POST /admin/grant` | `{uid, amount, reason, client_id}` | 直接发到其他玩家账户，保持桌额不变。自己的筹码仍走申请和审批 |
-| `POST /chips/withdraw` | `{amount, client_id}` | 离桌后提交，立即暂停入桌和加码 |
+| `POST /chips/withdraw` | `{amount, client_id}` | 仅正式运营，离桌后提交，立即暂停入桌和加码 |
 | `POST /admin/withdrawals` | `{}` | 查询待处理或待确认的提现 |
 | `POST /admin/withdrawal` | `{id, paid, reference}` | 线下付款成功后填凭证并扣账，拒绝时填原因并解除冻结 |
 | `POST /chips/confirm` | `{id}` | 本人实际收到款项后确认，恢复入桌和加码 |
 | `POST /user/nickname` | `{new_nickname}` → `{status, nickname}` | **只能在大厅改**(在房间里 403);撞名 409 |
 | `POST /user/logout` | `{}` → `{status}` | 登出:吊销**当前这一个**会话。别的设备不受影响 |
 
-当 `operation_mode` 为 `trial` 时，平台只发放初始积分。大厅、牌桌和钱包隐藏申请、审批和直接发放入口。使用账户余额买入和提现流程保持不变。前端通过 `/user/me` 和 `/chips/mine` 确认运营模式，所有权限仍由服务端判断。
+两种运营模式都可以在牌桌申请积分。筹码管理员可审批或向其他玩家直发。待批和发放期间可以正常入房，发放只增加账户余额。收到 `chip_request_closed` 的到账通知后重新读取账户。玩家另点“补码”才能把账户积分转到座位，局中预约在手尾生效。试运营不接受新提现申请，已有单据仍可处理和确认。
 
 媒体接口与其他登录后接口共用 REST 信封。反向代理要覆盖 `/media/*`，请求体上限应计入 Base64 及信封十六进制编码的开销。表情发送仍走 WS 的 `send_emote`，消息只带表情编号。
 

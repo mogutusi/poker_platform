@@ -21,6 +21,7 @@ import {
   markBuyInPending,
   markPausePending,
   markSitOutRequest,
+  myPlayer,
   mySeat,
   removeChipRequest,
   resetRoom,
@@ -29,6 +30,7 @@ import {
   setMe,
   setMyChipRequest,
   setGrantStatus,
+  topUpQuote,
 } from './room'
 
 /**
@@ -158,8 +160,29 @@ export function buyIn(seat: number, amount: number): void {
   const state = getRoomState()
   const me = mySeat(state)
   if (state.connection !== 'open' || state.buyInPending || !me || me.seat_position !== seat || me.points !== 0) return
+  if ((state.handStatus !== null && myPlayer(state)) ||
+      !Number.isSafeInteger(amount) || amount < state.buyInMin || amount > state.buyInMax) return
   send({ type: 'buy_in', seat, amount, expected_points: me.points })
   markBuyInPending()
+}
+
+/** 确认时再查一次。不能把上一手面板里的预约变成手尾即时买入，或覆盖后来确认的版本。 */
+export function submitTopUp(quote: NonNullable<ReturnType<typeof topUpQuote>>, amount: number): boolean {
+  const state = getRoomState()
+  const current = topUpQuote(state)
+  if (!current || state.buyInPending || current.reservation !== quote.reservation ||
+      current.handId !== quote.handId || current.seat !== quote.seat || !Number.isSafeInteger(amount)) return false
+  if (amount === 0) {
+    if (!current.handId || !current.reservation.amount) return false
+  } else if (amount < 1 || amount > current.limit || current.points !== quote.points) {
+    return false
+  }
+  send({
+    type: 'buy_in', seat: current.seat, amount, expected_points: current.points,
+    ...(current.handId && { after_hand_id: current.handId, top_up_version: current.reservation.version }),
+  })
+  markBuyInPending()
+  return true
 }
 
 export function setReady(ready: boolean, seat: number, configVersion: number): void {
@@ -225,7 +248,7 @@ export function setBuyIn(amount: number): void {
   send({ type: 'set_buy_in', amount })
 }
 
-/** 买入限制(0128):空座买入在 [min, max];补码后桌上不超过 max。局中不能改。 */
+/** 限制初次买入和输光后的重新买入。局中不能改。 */
 export function setBuyInLimits(buyInMin: number, buyInMax: number): void {
   send({ type: 'set_buy_in_limits', buy_in_min: buyInMin, buy_in_max: buyInMax })
 }
@@ -241,7 +264,7 @@ export function setSevenDeuce(enabled: boolean): void {
 }
 
 /**
- * 加筹码申请(0117):仅限大厅，走 REST,结果靠 ws 推送(chip_request_opened / closed)更新界面。
+ * 申请积分走 REST，结果靠 ws 推送(chip_request_opened / closed)更新界面。
  * 失败(比如已经有一张待批的)把错误交给调用方显示。
  */
 export async function requestChips(amount: number): Promise<void> {
@@ -254,8 +277,11 @@ export async function requestChips(amount: number): Promise<void> {
 }
 
 export async function cancelChipRequest(): Promise<void> {
+  const before = getRoomState()
+  const mine = before.chipRequests.find((r) => r.nickname === before.me)
+  if (!mine) return
   await postCancelChipRequest()
-  setMyChipRequest(null)
+  if (getRoomState().me === before.me) removeChipRequest(mine.id)
 }
 
 /** 管理员:批准 / 拒绝。处理完先在本地收起,推送随后到达(重复无害)。 */
@@ -270,18 +296,18 @@ export async function resolveChipRequest(requestId: number, approve: boolean): P
   removeChipRequest(requestId, approve)
 }
 
-/** 进大厅 / 牌桌时拉一次申请(管理员拉全部待批,其他人拉自己那张)。 */
+let lastGrantQuery: symbol | null = null
+/** 大厅、牌桌与钱包共用。以最近查询为准，不能覆盖查询期间收到的推送。 */
 export async function loadChipRequests(isAdmin: boolean) {
+  const token = lastGrantQuery = Symbol()
   const before = getRoomState()
-  const { pending: mine, withdrawal, grant_capacity, in_room, issuing, operation_mode } = await fetchMyChipRequest()
+  const { pending: mine, withdrawal, grant_capacity, points, holding_limit, in_room, issuing, operation_mode } = await fetchMyChipRequest()
   const mode = operation_mode ?? before.operationMode ?? 'live'
-  const rows = isAdmin && mode === 'live' ? await fetchPendingChipRequests() : undefined
-  // 在查询期间有更新的申请推送或用户已离开时，不用旧结果覆盖新状态。
+  const rows = isAdmin ? await fetchPendingChipRequests() : undefined
   const current = getRoomState()
-  if (current.me === before.me && current.chipRequests === before.chipRequests) {
-    setGrantStatus(in_room, issuing, mode)
-    if (mode === 'trial') setChipRequests([])
-    else if (rows) setChipRequests(rows)
+  if (token === lastGrantQuery && current.me === before.me && current.chipRequests === before.chipRequests) {
+    setGrantStatus(in_room, issuing, mode, { points, holding_limit, grant_capacity })
+    if (rows) setChipRequests(rows)
     else setMyChipRequest(mine ? { id: mine.id, nickname: current.me ?? '', amount: mine.amount } : null)
   }
   return { withdrawal, grant_capacity }

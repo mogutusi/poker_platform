@@ -8,9 +8,9 @@ import ChipRequests from "@/components/admin/ChipRequests"
 import ChipLedger from "@/components/admin/ChipLedger"
 import { Button } from "@/components/ui/button"
 import { useRoom } from "@/store/useRoom"
-import { grantCapacity } from "@/utils/chips"
 import { useWallet } from "./useWallet"
-import { DirectGrant, WithdrawalQueue } from "./AdminTools"
+import DirectGrant from "@/components/admin/DirectGrant"
+import { WithdrawalQueue } from "./AdminTools"
 import Entries from "./Entries"
 import WithdrawalForm from "./WithdrawalForm"
 
@@ -47,10 +47,10 @@ export default function WalletPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="break-all text-lg font-semibold">{profile.nickname}</p>
                 <div className="flex flex-wrap items-center gap-2">
-                  {live && !wallet.withdrawal && !error && (
-                    <RequestChips state={state} capacity={grantCapacity(wallet, wallet.holding_limit)} />
+                  {!wallet.withdrawal && !error && (
+                    <RequestChips state={state} />
                   )}
-                  {live && profile.is_admin && <ChipLedger state={state} />}
+                  {profile.is_admin && <ChipLedger state={state} />}
                 </div>
               </div>
               <dl className="grid gap-4 sm:grid-cols-3">
@@ -59,17 +59,17 @@ export default function WalletPage() {
                 <Balance label="合计持有" value={wallet.points + wallet.table_points} />
               </dl>
               <p className="text-xs leading-5 text-muted-foreground">
-                {live ? `离房后才可申请，发放后账户余额上限为 ${wallet.holding_limit.toLocaleString()}。牌局赢得的筹码可超过上限。` : "试运营期间仅发放初始积分。"}
+                申请或发放积分时，账户余额与已确认桌额合计不能超过 {wallet.holding_limit.toLocaleString()}。牌局赢得的筹码可超过上限。
               </p>
             </section>
-            <div className="grid items-start gap-5 lg:grid-cols-2">
+            <div className={live || wallet.withdrawal || profile.is_admin ? "grid items-start gap-5 lg:grid-cols-2" : ""}>
               <div className="flex min-w-0 flex-col gap-5">
-                <WithdrawalForm key={wallet.withdrawal?.id ?? "new"} wallet={wallet} hasRequest={mine} live={live} inRoom={state.grantInRoom} {...controls} />
+                {(live || wallet.withdrawal) && <WithdrawalForm key={wallet.withdrawal?.id ?? "new"} wallet={wallet} hasRequest={mine} live={live} inRoom={state.grantInRoom} {...controls} />}
                 {profile.is_admin && (
                   <>
-                    {live && <ChipRequests state={state} floating={false} />}
-                    {live && <DirectGrant players={recipients} limit={wallet.holding_limit} {...controls} />}
-                    <WithdrawalQueue rows={withdrawals} {...controls} />
+                    <ChipRequests state={state} />
+                    <DirectGrant players={recipients} limit={wallet.holding_limit} {...controls} />
+                    {(live || withdrawals.length > 0) && <WithdrawalQueue rows={withdrawals} {...controls} />}
                   </>
                 )}
               </div>

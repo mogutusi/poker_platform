@@ -11,15 +11,15 @@ import RoomConfig from "@/components/RoomConfig"
 import HandResult from "@/components/HandResult"
 import AiPlayers from "@/components/AiPlayers"
 import TableControls from "@/components/table/TableControls"
+import TopUpControl from "@/components/table/TopUpControl"
 import { useBoardReveal } from "@/components/table/useBoardReveal"
 import TurnClock from "@/components/table/TurnClock"
 import RunItTwice from "@/components/table/RunItTwice"
 import TableNotices from "@/components/table/TableNotices"
-import ChipRequests from "@/components/admin/ChipRequests"
+import TableGrants from "@/components/table/TableGrants"
 import BustedPrompt from "@/components/table/BustedPrompt"
 import FlyingCard from "@/components/table/FlyingCard"
 import { zhHandName } from "@/utils/handName"
-import ChipLedger from "@/components/admin/ChipLedger"
 import { FlyingChips } from "@/components/table/Chips"
 import CommunityBoard from "@/components/table/CommunityBoard"
 import { PORTRAIT_SEAT_SPOTS, TABLE_ASPECT, TABLE_SEAT_SPOTS, cardsAbove } from "@/components/tableSeats"
@@ -46,13 +46,12 @@ import type { Card as UiCard } from "@/types/poker"
 import type { Card as WireCard } from "@/types/wire.gen"
 import { getSession } from "@/transport/session"
 import { useRoom } from "@/store/useRoom"
-import { actingPlayer, clearBustPrompt, clearError, clearResult, getRoomState, myPlayer, mySeat, type LastAction } from "@/store/room"
+import { actingPlayer, clearBustPrompt, clearError, clearResult, getRoomState, myPlayer, mySeat, seatReadiness, type LastAction } from "@/store/room"
 import { errorText } from "@/utils/errorText"
 import {
   closeRoom,
   enterRoom,
   leaveRoom,
-  loadChipRequests,
   sitDown,
   openFreeEntryVote,
 } from "@/store/actions"
@@ -156,12 +155,13 @@ function GameView() {
   const lastHandOnTable = !gameStarted && state.players.length > 0
   /** 桌上「有一手牌可谈」没有:进行中的手牌,或上一手还摆着。牌面、Folded 标与变暗都跟它走。 */
   const tableCardsVisible = gameStarted || showingShowdown || lastHandOnTable
+  const { shownBoard, shownSecond, boardDone, showingFirst, bustReady } = useBoardReveal(state)
 
   /** 把服务器的座位/玩家投影成这一页 JSX 期望的形状。空座渲染成「可入座」。 */
   const seats = useMemo(() => {
     // 在手玩家的实时筹码。合并口径照抄服务器自己的快照投影(reduce.py `_state_snapshot`):
     // **在手取 Player.points,不在手取 Seat.points**(BUG-20)。结算展示期显示 hand_ended.stacks 写进 seats 的值。
-    const inHand = new Map(gameStarted ? state.players.map((p) => [p.nickname, p.points]) : [])
+    const inHand = new Map(gameStarted || showingFirst ? state.players.map((p) => [p.nickname, p.points]) : [])
     return Array.from({ length: state.maxSeats }, (_, i) => {
       const seatView = state.seats.find((s) => s.seat_position === i)
       const player = seatView
@@ -169,14 +169,15 @@ function GameView() {
             id: seatView.nickname === state.me ? "current" : seatView.nickname,
             name: seatView.nickname,
             points: inHand.get(seatView.nickname) ?? seatView.points,
-            isReady: seatView.status === "ready_to_play" || seatView.status === "playing",
+            firstToShow: (showingFirst || boardDone) && state.firstToShow === seatView.nickname,
+            readiness: gameStarted ? null : seatReadiness(seatView, state.nextHand),
           }
         : undefined
       // 欠一个入局盲(new_here):服务器给的事实,只做展示——「能不能免」由服务器裁决。
       const owesEntry = seatView?.new_here === true
       return { number: i + 1, player, isButton: i === state.buttonPosition, owesEntry }
     })
-  }, [state.maxSeats, state.seats, state.me, state.buttonPosition, state.players, gameStarted])
+  }, [state.maxSeats, state.seats, state.me, state.buttonPosition, state.players, state.nextHand, gameStarted, state.firstToShow, showingFirst, boardDone])
 
   // 欠入局盲的人(= 免盲投票的候选)。纯展示派生,值来自服务器的 new_here,不复算资格。
   const entryOwers = useMemo(
@@ -184,9 +185,7 @@ function GameView() {
     [seats],
   )
   const currentPlayers = useMemo(() => seats.filter((s) => s.player).length, [seats])
-  const readyPlayers = useMemo(() => seats.filter((s) => s.player?.isReady).length, [seats])
-
-  const { shownBoard, shownSecond, boardDone, bustReady } = useBoardReveal(state)
+  const readyPlayers = seats.filter((s) => s.player?.readiness === "ready").length
 
   /** 这一手每个人的位置(BTN / SB / BB / UTG … CO),按实际发到牌的人数和庄位算,纯展示。 */
   const positions = useMemo(
@@ -360,9 +359,12 @@ function GameView() {
       // 扣着的那张不会画出牌面(isHidden 画牌背),随便拿亮着的那张占位
       byNick.set(nick, { cards: toUiCards([pair[0] ?? known, pair[1] ?? known]), hidden: [pair[0] === null, pair[1] === null] })
     }
-    for (const r of state.reveals) byNick.set(r.nickname, { cards: toUiCards(r.hole_cards), hidden: [false, false] })
+    for (const r of state.reveals) {
+      if (showingFirst && r.nickname !== state.firstToShow) continue
+      byNick.set(r.nickname, { cards: toUiCards(r.hole_cards), hidden: [false, false] })
+    }
     return byNick
-  }, [state.reveals, state.shownCards])
+  }, [state.reveals, state.shownCards, showingFirst, state.firstToShow])
 
   /**
    * 摊牌时每个亮牌者的「这手牌」:用到的 5 张 + 名称(服务器算的,见 service/app/core/deck.py best_hand)。
@@ -459,15 +461,6 @@ function GameView() {
     sitDown(seatNumber - 1, false)
   }
 
-  // 筹码管理员在房内仍可处理其他大厅玩家的申请。
-  useEffect(() => {
-    if (!state.me || !state.isAdmin || state.operationMode !== "live") return
-    const load = () => void loadChipRequests(true).catch(() => undefined)
-    load()
-    const t = setInterval(load, 20_000)
-    return () => clearInterval(t)
-  }, [state.me, state.isAdmin, state.operationMode])
-
   // 输光的选择:筹码补上了、或者已经起身(不在座)就收起,免得以后重新坐下时又弹出来
   useEffect(() => {
     if (state.bustPrompt && (!me || me.points > 0)) clearBustPrompt()
@@ -516,7 +509,11 @@ function GameView() {
               <span className="mx-2 text-line">|</span>
               在座 <span className="num text-ink">{currentPlayers}/{state.maxSeats}</span>
               <span className="mx-2 text-line">|</span>
-              已准备 <span className="num text-ink">{readyPlayers}</span>
+              {gameStarted ? (
+                <>本手 <span className="num text-ink">{state.players.length}</span> 人</>
+              ) : (
+                <>已准备 <span data-testid="ready-count" className="num text-ink">{readyPlayers}</span></>
+              )}
               <span className="mx-2 text-line">|</span>
               每步 <span className="num text-ink">{state.actionTimeout}s</span>
               {state.sevenDeuce && (
@@ -571,8 +568,9 @@ function GameView() {
           {process.env.NODE_ENV === "development" && state.room && (
             <AiPlayers room={state.room} me={state.me} freeSeats={state.maxSeats - currentPlayers} />
           )}
+          <TopUpControl state={state} />
+          {state.room && <TableGrants state={state} />}
           <SoundControl />
-          {state.operationMode === "live" && state.isAdmin && state.room && <ChipLedger state={state} />}
           <RoomConfig />
         </div>
       </header>
@@ -612,9 +610,7 @@ function GameView() {
               />
             )}
 
-            <TableNotices state={state} />
-            {/* 管理员:待批的加筹码申请,收到钱就批准 */}
-            {state.operationMode === "live" && state.isAdmin && <ChipRequests state={state} />}
+            {!showingFirst && <TableNotices state={state} />}
 
             {/* 本街各家的下注:从座位滑到身前的下注线上,筹码堆的高矮/颜色随金额变 */}
             {gameStarted &&
@@ -684,12 +680,12 @@ function GameView() {
               // 这个座位上的人被摊牌亮过牌没有。只用在**别人**的座位上:自己的牌本来就朝上,
               // 该不该扣着由「我弃没弃牌」决定,与摊牌无关(自己也在 reveals 里,但那不是判据)。
               // 摊牌亮出的牌也等公共牌亮完再翻
-              const revealedEntry = boardDone ? revealedHands.get(seat.player.name) : undefined
+              const revealedEntry = boardDone || showingFirst ? revealedHands.get(seat.player.name) : undefined
               const revealed = revealedEntry?.cards
               const isRevealed = revealed !== undefined
               // 自己的座位取自己的底牌,别人的座位只可能取到摊牌亮出来的那份。
               // 别人:摊牌亮了就画亮出来的;否则手牌进行中、他在这手里,就画两张牌背(GG 那样)
-              const dealtIn = gameStarted && state.players.some((p) => p.nickname === seat.player!.name)
+              const dealtIn = (gameStarted || showingFirst) && state.players.some((p) => p.nickname === seat.player!.name)
               const hand =
                 (tableCardsVisible ? (isCurrent ? myHand : (revealed ?? (dealtIn ? backPair : null))) : null) ?? []
               /** 发牌动画还没飞到的那张先不画 */

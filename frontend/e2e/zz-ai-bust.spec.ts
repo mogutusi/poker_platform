@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { login, openTable, whoActs } from './helpers'
+import { checkOrCall, goAllIn, login, openTable, whoActs } from './helpers'
 
 test('busted AI leaves the table; volume slider', async ({ page }) => {
   test.setTimeout(180_000)
@@ -47,9 +47,8 @@ test('busted AI leaves the table; volume slider', async ({ page }) => {
       await page.getByLabel('买入额').fill('800')
       await page.getByRole('button', { name: '买入', exact: true }).click()
     } else if ((await whoActs([page])) === page) {
-      const allin = page.locator('button:enabled').filter({ hasText: /^All-in$/ })
-      if (await allin.count()) await allin.first().click()
-      else await page.locator('button:enabled').filter({ hasText: /^(Call|Check)/ }).first().click()
+      if (await page.getByRole('button', { name: 'All-in', exact: true }).isEnabled()) await goAllIn(page)
+      else await checkOrCall(page)
     } else if (await page.getByTestId('next-hand-vote').isVisible().catch(() => false)) {
       await page.getByTestId('next-hand-vote').click().catch(() => {})
     } else if (await page.getByRole('button', { name: '买入' }).isVisible().catch(() => false)) {

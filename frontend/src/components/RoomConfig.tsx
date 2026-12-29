@@ -79,7 +79,7 @@ function BuyInLimits({ min, max, defaultAmount, disabled }: {
             className={`${amountClass} mt-1.5`} />
         </label>
       </div>
-      <p className="mt-2 leading-relaxed text-muted-ink">留空沿用当前值。补码后桌上筹码也不能超过上限。</p>
+      <p className="mt-2 leading-relaxed text-muted-ink">留空沿用当前值。范围适用于首次买入和输光后重新买入。</p>
       {!valid && <p className="mt-1 text-[#ff9aa2]" role="alert">请输入正整数，下限不能高于上限。</p>}
       {valid && changed && (
         <p className="mt-1 text-amber-200">
@@ -188,6 +188,7 @@ export default function RoomConfig() {
             <span aria-live="polite" data-testid="cfg-active-range" className="mb-1 block text-sm font-semibold tabular-nums text-amber-200">
               {disconnected ? '上次买入范围' : '已生效买入范围'} {state.buyInMin.toLocaleString()}–{state.buyInMax.toLocaleString()}
             </span>
+            <span className="mb-1 block">有筹码时可补到全桌最高筹码，不受买入上限限制。</span>
             7-2 奖励{state.sevenDeuce ? '开启' : '关闭'} · 自动下一手{state.autoNext ? '开启' : '关闭'}
           </p>
 

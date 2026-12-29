@@ -3,7 +3,7 @@
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import gameconfig
@@ -133,6 +133,35 @@ async def load_public_totals(
     rows = (await db.execute(query)).mappings()
     # PostgreSQL 的 SUM(bigint) 是 Decimal，向 REST 提供精确整数。
     return {r["uid"]: {name: float(v) if name == "bb" else int(v) for name, v in r.items()} for r in rows}
+
+
+async def load_public_matchups(
+    db: AsyncSession, through: int, start: datetime | None, end: datetime | None, position: str | None,
+):
+    """每对玩家的双向净额。位置筛选只约束当前行的玩家，不能同时筛掉对手。"""
+    cumulative = (start is None and position is None
+                  and _period(await db.get(StatProgress, 1), None, through) is False)
+    r = RivalTotal if cumulative else RivalShare
+
+    def side(uid, other, delta):
+        query = select(uid.label("uid"), other.label("other"), delta.label("delta"))
+        if cumulative:
+            return query.where(r.daily.is_(False))
+        query = query.where(r.hand_id <= through)
+        if start is not None or position is not None:
+            query = query.join(F, and_(F.hand_id == r.hand_id, F.uid == uid))
+        if start is not None:
+            assert end is not None
+            query = query.where(F.end_time >= start, F.end_time < end)
+        if position is not None:
+            query = query.where(F.position == position)
+        return query
+
+    deltas = union_all(side(r.winner, r.loser, r.amount), side(r.loser, r.winner, -r.amount)).subquery()
+    return (await db.execute(
+        select(deltas.c.uid, deltas.c.other, func.sum(deltas.c.delta))
+        .group_by(deltas.c.uid, deltas.c.other)
+    )).all()
 
 
 async def load_rank_totals(db: AsyncSession, since: datetime | None, through: int):

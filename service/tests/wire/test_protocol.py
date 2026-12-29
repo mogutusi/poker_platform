@@ -113,6 +113,10 @@ def test_parse_and_to_command_maps_every_client_message():
     cases = [
         ('{"type":"sit_down","seat":3}', commands.SitDown(origin="A", seat=3)),
         ('{"type":"buy_in","seat":3,"amount":64}', commands.BuyIn(origin="A", seat=3, amount=64)),
+        ('{"type":"buy_in","seat":3,"amount":80,"expected_points":70,"after_hand_id":"h","top_up_version":2}',
+         commands.BuyIn(origin="A", seat=3, amount=80, expected_points=70, after_hand_id="h", top_up_version=2)),
+        ('{"type":"buy_in","seat":3,"amount":0,"after_hand_id":"h","top_up_version":3}',
+         commands.BuyIn(origin="A", seat=3, amount=0, after_hand_id="h", top_up_version=3)),
         ('{"type":"set_user_status","status":"ready_to_play"}',
          commands.SetUserStatus(origin="A", status=UserStatus.READY_TO_PLAY, seat=None)),
         ('{"type":"set_user_status","status":"sitting_in","seat":2}',
@@ -137,6 +141,16 @@ def test_parse_and_to_command_maps_every_client_message():
     for raw, expected in cases:
         msg = C.parse(raw)
         assert C.to_command(msg, origin="A", now=_NOW) == expected, raw
+
+
+def test_buy_in_rejects_ambiguous_amounts_and_invalid_reservation_ids():
+    import pydantic
+    import pytest
+
+    for bad in ({"seat": True}, {"amount": True}, {"amount": 1.5}, {"amount": "100"},
+                {"after_hand_id": ""}, {"top_up_version": -1}, {"top_up_version": False}):
+        with pytest.raises(pydantic.ValidationError):
+            C.BuyIn.model_validate({"type": "buy_in", "seat": 1, "amount": 10, **bad})
 
 
 def test_parse_rejects_unknown_and_missing_type():

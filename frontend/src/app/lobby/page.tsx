@@ -57,16 +57,13 @@ export default function LobbyPage() {
   const [rooms, setRooms] = useState<RoomMeta[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loginNotice, setLoginNotice] = useState("")
-  // 筹码申请仅限已离房的玩家，待批和发放中不能进房。
+  // 积分申请与牌局互相独立，只有提现会冻结账户。
   const roomState = useRoom()
   const retained = retainedSeat(roomState)
   const live = roomState.operationMode === "live"
   const [withdrawal, setWithdrawal] = useState<Withdrawal | null | undefined>(undefined)
-  const [capacity, setCapacity] = useState(0)
   const [walletError, setWalletError] = useState(false)
-  const mine = roomState.chipRequests.some((row) => row.nickname === roomState.me)
-  const grantActive = live && (mine || roomState.grantIssuing)
-  const entryBlocked = !!retained || withdrawal !== null || grantActive || walletError
+  const entryBlocked = !!retained || withdrawal !== null || walletError
   useEffect(() => {
     if (!roomState.me) return
     let cancelled = false
@@ -74,7 +71,6 @@ export default function LobbyPage() {
       .then((data) => {
         if (cancelled) return
         setWithdrawal(data.withdrawal)
-        setCapacity(data.grant_capacity)
         setWalletError(false)
       })
       .catch(() => { if (!cancelled) setWalletError(true) })
@@ -329,10 +325,6 @@ export default function LobbyPage() {
               提现 {withdrawal.amount.toLocaleString()} 积分，{withdrawal.status === "paid" ? "待你确认到账" : "等待管理员付款"}。
               提现期间暂停入桌{live && "和加码"}。前往钱包查看 →
             </button>
-          ) : grantActive ? (
-            <p className="text-sm text-amber-200">
-              {mine ? "筹码申请待批，撤回或处理完成后可入房。" : "筹码发放中，到账后可入房。"}
-            </p>
           ) : !retained && <p className="text-sm text-muted-foreground">点空位直接坐下,点有人的座位进去观战。</p>}
 
           {loadError && (
@@ -374,9 +366,8 @@ export default function LobbyPage() {
                 </p>
               </div>
               <div className="flex flex-col items-end gap-1.5">
-                {live && withdrawal === null && <RequestChips state={roomState} capacity={capacity} />}
-                {live && roomState.isAdmin && <ChipLedger state={roomState} />}
-                {roomState.operationMode === "trial" && <p className="text-xs text-amber-200">试运营期间仅发放初始积分</p>}
+                {withdrawal === null && <RequestChips state={roomState} />}
+                {roomState.isAdmin && <ChipLedger state={roomState} />}
               </div>
             </div>
             {result && (
@@ -387,12 +378,12 @@ export default function LobbyPage() {
                   result.outcome === "approved" ? "bg-emerald-600/80 text-white" : "bg-red-900/80 text-red-100",
                 )}
               >
-                筹码 +{result.amount.toLocaleString()} {result.outcome === "approved" ? "已批准并入账" : "被拒绝了"}
+                积分 +{result.amount.toLocaleString()} {result.outcome === "approved" ? "已批准并入账" : "被拒绝了"}
               </p>
             )}
             <div className="mt-3 flex items-center justify-between">
               <button type="button" className="text-sm font-medium text-primary hover:underline" onClick={() => router.push("/wallet")}>
-                {withdrawal ? "查看提现进度" : "余额流水与提现"}
+                {withdrawal ? "查看提现进度" : live ? "余额流水与提现" : "余额流水"}
               </button>
               <button
                 type="button"
@@ -404,7 +395,7 @@ export default function LobbyPage() {
             </div>
           </div>
 
-          {live && roomState.isAdmin && <ChipRequests state={roomState} floating={false} />}
+          {roomState.isAdmin && <ChipRequests state={roomState} />}
 
           <div className="rounded-2xl bg-card/90 p-4 ring-1 ring-primary/25">
             <div className="flex items-baseline justify-between">

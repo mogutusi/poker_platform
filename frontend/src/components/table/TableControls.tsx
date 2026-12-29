@@ -7,6 +7,7 @@ import { actingPlayer, canStartHand, isMyTurn, myPlayer, mySeat, type RoomState 
 import type { PlayerActionType } from "@/types/wire.gen"
 import { playYourTurn } from "@/utils/sound"
 import ActionPanel from "./ActionPanel"
+import AllInDialog from "./AllInDialog"
 import MemePicker from "./MemePicker"
 import NextHandBar from "./NextHandBar"
 import ShowCardsBar from "./ShowCardsBar"
@@ -77,6 +78,13 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
   const showActions = gameStarted && !!mine && mine.status !== "folded" && !state.rit
   const myTurnId = boardDone && isMyTurn(state) && state.connection === "open" ? state.turnId : null
   const canAct = myTurnId !== null && !state.actionPending
+  const [allIn, setAllIn] = useState<{ turnId: string; stack: number; total: number } | null>(null)
+  // 只确认点击时看到的回合和金额。断线、超时或筹码变化后，旧的确认不能继续使用。
+  const confirming = allIn && showActions && canAct && allIn.turnId === myTurnId &&
+    mine && allIn.stack === mine.points && allIn.total === mine.bet_amount + mine.points
+  useEffect(() => {
+    if (allIn && !confirming) setAllIn(null)
+  }, [allIn, confirming])
   const lastPrompt = useRef<string | null>(null)
   useEffect(() => {
     if (myTurnId && myTurnId !== lastPrompt.current) playYourTurn()
@@ -84,7 +92,13 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
   }, [myTurnId])
 
   function act(action: PlayerActionType, amount?: number) {
-    if (canAct && myTurnId) playerAction(myTurnId, action, amount)
+    if (!canAct || !myTurnId || allIn) return
+    // All-in 按钮、满额加注和用尽筹码的跟注都走同一个入口。
+    if (action === "bet" && mine && mine.points > 0 && amount === mine.points + mine.bet_amount) {
+      setAllIn({ turnId: myTurnId, stack: mine.points, total: amount })
+      return
+    }
+    playerAction(myTurnId, action, amount)
   }
 
   return (
@@ -104,7 +118,8 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
         )}
 
         {/* 已入座但桌上没筹码:必须先买入才能准备(buy_in)。 */}
-        {me && me.points === 0 && <BuyInBar key={me.seat_position} state={state} seat={me.seat_position} />}
+        {me && me.points === 0 && (!gameStarted || !mine) &&
+          <BuyInBar key={me.seat_position} state={state} seat={me.seat_position} />}
 
         {/* 手牌进行中:只有单挑时能亮**一张**(可收回);不是单挑就灰着 */}
         {gameStarted && mine && mine.status !== "folded" && state.yourHoleCards && (
@@ -182,6 +197,7 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
             {!isReady ? (
               <button
                 type="button"
+                data-testid="ready-toggle"
                 onClick={() => setReady(true, me.seat_position, state.configVersion)}
                 disabled={me.points === 0 || state.connection !== "open"}
                 className="h-11 rounded-xl bg-call px-6 font-condensed text-lg font-semibold text-white shadow-[0_10px_20px_-10px_rgba(0,0,0,0.9)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35 sm:h-12 sm:px-8 sm:text-xl"
@@ -191,6 +207,7 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
             ) : (
               <button
                 type="button"
+                data-testid="ready-toggle"
                 onClick={() => setReady(false, me.seat_position, state.configVersion)}
                 disabled={state.connection !== "open"}
                 title="取消准备"
@@ -251,6 +268,17 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
       )}
       {/* grid 右栏占位,让中间一栏真正居中 */}
       {showActions && <div className="hidden xl:block" />}
+      {confirming && (
+        <AllInDialog
+          stack={allIn.stack}
+          total={allIn.total}
+          isCall={allIn.total <= state.lastBet}
+          startedAt={state.turnStartedAt}
+          timeout={state.actionTimeout}
+          onCancel={() => setAllIn(null)}
+          onConfirm={() => playerAction(allIn.turnId, "bet", allIn.total)}
+        />
+      )}
     </div>
   )
 }

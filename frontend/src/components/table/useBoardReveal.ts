@@ -34,7 +34,22 @@ export function useBoardReveal(state: RoomState) {
     const t = setTimeout(() => setShownSecond(true), 1200)
     return () => clearTimeout(t)
   }, [state.secondBoard, firstDone])
-  const boardDone = firstDone && (state.secondBoard.length === 0 || shownSecond)
+  const communityDone = firstDone && (state.secondBoard.length === 0 || shownSecond)
+  // 普通摊牌先翻服务器指定的两张，再一起显示其他公开牌和结算。
+  // 用本次摊牌数组区分手牌，连续两手同一人先亮也不会跳过等待。
+  const staged = communityDone && !state.secondBoard.length && state.firstToShow && state.reveals.length > 1
+    ? state.reveals : null
+  const [finished, setFinished] = useState<RoomState["reveals"] | null>(null)
+  useEffect(() => {
+    if (!staged) {
+      setFinished(null)
+      return
+    }
+    const timer = setTimeout(() => setFinished(staged), 400)
+    return () => clearTimeout(timer)
+  }, [staged])
+  const showingFirst = staged !== null && finished !== staged
+  const boardDone = communityDone && !showingFirst
   /**
    * 输光提示(0128):服务器在手牌结算时就发了,但画面上公共牌还在一张张发(全下跑牌 / 发两次)。
    * 等牌全部亮完(两块都亮完)再停 1 秒才弹,别抢在河牌前面。只看「有没有提示」,不看提示对象——
@@ -51,5 +66,5 @@ export function useBoardReveal(state: RoomState) {
     const t = setTimeout(() => setBustReady(true), 1000)
     return () => clearTimeout(t)
   }, [hasBustPrompt, boardDone, bustReady])
-  return { shownBoard, shownSecond, boardDone, bustReady }
+  return { shownBoard, shownSecond, boardDone, showingFirst, bustReady }
 }

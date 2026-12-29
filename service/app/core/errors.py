@@ -3,7 +3,7 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
-    CHIP_REQUEST_PENDING = "CHIP_REQUEST_PENDING"  # 申请待批或发放中均不能入房
+    CHIP_REQUEST_PENDING = "CHIP_REQUEST_PENDING"  # 保留旧版协议值
     WITHDRAWAL_ACTIVE = "WITHDRAWAL_ACTIVE"  # 待处理或待确认的提现冻结入桌
     INTERNAL = "INTERNAL"  # 未预期 bug;reduce 抛异常被 GameLoop 归一
     NO_SUCH_ROOM = "NO_SUCH_ROOM"  # JoinRoom 目标房不存在

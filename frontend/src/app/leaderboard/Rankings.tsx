@@ -6,7 +6,7 @@ import {
 } from "@/transport/rest"
 import { Board, EndNote, Player, Rank, RankOrderPicker, type Progress } from "./Board"
 import EmoteUsage from "./EmoteUsage"
-import { displayMetric, GROUPS, isRatio, leaders, METRICS, RATIO_OPTIONS, sortMetric, type RatioView } from "./metrics"
+import { displayMetric, GROUPS, isRatio, leaders, METRICS, RATIO_OPTIONS, RIVAL_METRICS, sortMetric, type RatioView } from "./metrics"
 
 const metricNotes: Partial<Record<BaseMetric, string>> = {
   avg_think_seconds: "从轮到玩家行动算到服务器处理操作，包含网络延迟。自动操作和发两次投票不计入。",
@@ -65,6 +65,11 @@ export default function Rankings({ query, me, setCurrent }: {
             <p className="text-xs leading-5 text-muted-foreground">
               点击玩家昵称，查看常用表情、发送次数和其他公开数据。相同成绩并列，无样本显示「—」。
               {metricNotes[metric]}
+              <span className="block">
+                赢谁最多、输谁最多按两人累计净输赢计算。多人赢牌时，按各赢家的盈利比例估算。
+                {position && `只统计榜上玩家坐在 ${position} 的牌局，对手位置不限。`}
+                {metric === "most_lost_to" && "按净输金额大小排序，降序时输得最多的排在前面。"}
+              </span>
             </p>
             <ol data-testid="leaderboard-list" className="divide-y divide-white/10">
               {entries.map(row => <PlayerRow key={row.nickname} row={row} metric={metric} mode={mode} me={me}
@@ -109,6 +114,25 @@ function Highlights({ rows, truncated }: { rows: PublicStatsEntry[]; truncated: 
   )
 }
 
+function RivalSummary({ row }: { row: PublicStatsEntry }) {
+  return (
+    <span data-testid="rival-summary" className="order-last grid w-full grid-cols-2 gap-2 text-xs lg:order-none lg:w-72 lg:gap-4">
+      {RIVAL_METRICS.map(key => {
+        const { text, sample, color } = displayMetric(row, key)
+        return (
+          <span key={key} className="min-w-0 rounded-md bg-secondary/30 px-2 py-1 lg:bg-transparent lg:p-0">
+            <span className="block text-muted-foreground">{METRICS[key]}</span>
+            <span className="flex items-baseline gap-1">
+              {sample && <span title={sample} className="truncate">{sample}</span>}
+              <span className={cn("num text-sm font-semibold", color)}>{text}</span>
+            </span>
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
 function PlayerRow({ row, metric, mode, me, query, position }: {
   row: PublicStatsEntry; metric: BaseMetric; mode: RatioView; me: string | null
   query: BoardPeriod; position?: BoardPosition
@@ -118,12 +142,13 @@ function PlayerRow({ row, metric, mode, me, query, position }: {
   const secondary = metric === "net" ? "win_rate" : "net"
   return (
     <li data-testid="leaderboard-row" className={cn("rounded-lg", row.nickname === me && "bg-primary/10")}>
-      <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 rounded-lg px-1 py-3 text-left hover:bg-white/5 sm:gap-4 sm:px-3"
+      <button type="button" aria-expanded={open} className="flex w-full flex-wrap items-center gap-2 rounded-lg px-1 py-3 text-left hover:bg-white/5 sm:gap-4 sm:px-3 lg:flex-nowrap"
         onClick={() => setOpen(!open)}>
         <Rank rank={row.rank} />
         <Player name={row.nickname} me={me}>
           <span className="mt-0.5 block text-xs text-muted-foreground">{row.summary.hands.toLocaleString()} 手</span>
         </Player>
+        {metric !== "most_won_from" && metric !== "most_lost_to" && <RivalSummary row={row} />}
         <span className="hidden w-28 text-right text-xs text-muted-foreground sm:block">
           {METRICS[secondary]}<span className="num block text-sm text-card-foreground">{displayMetric(row, secondary).text}</span>
         </span>

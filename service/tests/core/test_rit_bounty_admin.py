@@ -329,7 +329,7 @@ def test_busted_player_getting_chips_starts_the_countdown():
 def _river_showdown(*, all_in=False):
     # A 下注 10,B 跟 → 摊牌:A 三条 A 赢,B 三条 K 输
     b_status = PlayerStatus.ALLIN if all_in else PlayerStatus.ACTIVE
-    return hand_world(
+    world = hand_world(
         [
             player("A", 40, seat=0, bet_amount=10, has_acted=True, hole=TRIP_ACES),
             player("B", 50, seat=1, bet_amount=0, has_acted=False, hole=TRIP_KINGS, status=b_status),
@@ -337,12 +337,15 @@ def _river_showdown(*, all_in=False):
         button=0, status=HandStatus.RIVER, last_bet=10, acting_position=1,
         contributed={"A": 10, "B": 10}, flop=FLOP, turn=TURN, river=RIVER,
     )
+    world.rooms["r1"].hand.log.extend([("river", "B", "check", 0), ("river", "A", "bet", 10)])
+    return world
 
 
 def test_showdown_shows_the_winner_and_mucks_the_loser():
     world, events, err = act(_river_showdown(), origin="B", action=BET, bet_amount=10)
     assert err is None
     sd = msgs(events, HandShowDown)[0]
+    assert sd.first_to_show == "A"
     assert [r.nickname for r in sd.reveals] == ["A"]  # 输家 B 自动盖牌
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     parts = {p.seat_position: p for p in record.participants}
@@ -392,6 +395,7 @@ def test_heads_up_player_can_show_one_card_mid_hand():
     assert (shown.nickname, shown.left, shown.right) == ("B", card("Kc"), None)
     # 亮了就算:B 输了也照样留着这张(结算记录里 ??)
     world, events, _ = act(world, origin="B", action=BET, bet_amount=10)
+    assert [r.nickname for r in msgs(events, HandShowDown)[0].reveals] == ["A"]
     record = next(e.payload for e in events if isinstance(e, Persist) and isinstance(e.payload, HandRecordWrite))
     assert next(p for p in record.participants if p.seat_position == 1).shown == "Kc??"
 
@@ -564,10 +568,10 @@ def test_watcher_cannot_emote():
 
 
 # ── 买入限制(0128)──
-def _limited_table(stack):
+def _limited_table(stack, other_stack=100):
     from app.core.domain import UserState as _US
 
-    world = make_table({0: seat("yang", stack, new_here=False), 1: seat("bob", 100, new_here=False)})
+    world = make_table({0: seat("yang", stack, new_here=False), 1: seat("bob", other_stack, new_here=False)})
     room = world.rooms["r1"]
     room.buy_in_min, room.buy_in_max = 2000, 10000
     world.users["yang"] = _US(uid=0, nickname="yang", points=50000, room="r1")
@@ -585,16 +589,18 @@ def test_buy_in_to_empty_seat_must_be_within_limits():
         assert err is None and world.rooms["r1"].seats[0].points == ok
 
 
-def test_top_up_cannot_take_the_stack_over_the_max():
+def test_top_up_cannot_take_the_stack_over_table_leader():
     from app.core.commands import BuyIn
 
-    _, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=1001))
+    _, _, err = run(_limited_table(9000, 12000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=3001))
     assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
-    world, _, err = run(_limited_table(9000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=1000))
-    assert err is None and world.rooms["r1"].seats[0].points == 10000
-    # 补码可以少于下限(只要补完不超过上限)
-    world, _, err = run(_limited_table(500), BuyIn(origin="yang", seat=0, expected_points=500, amount=100))
+    world, _, err = run(_limited_table(9000, 12000), BuyIn(origin="yang", seat=0, expected_points=9000, amount=3000))
+    assert err is None and world.rooms["r1"].seats[0].points == 12000
+    # 尚有筹码时可低于首次买入下限，但不能超过桌上最高筹码。
+    world, _, err = run(_limited_table(500, 600), BuyIn(origin="yang", seat=0, expected_points=500, amount=100))
     assert err is None and world.rooms["r1"].seats[0].points == 600
+    _, _, err = run(world, BuyIn(origin="yang", seat=0, expected_points=600, amount=1))
+    assert err is not None and err.code == ErrorCode.INVALID_BUY_IN
 
 
 # ── 买入限制可以在房间设置里改(0128)──

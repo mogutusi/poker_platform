@@ -135,12 +135,12 @@ class _Hub:
         self.submitted: list[object] = []
 
 
-def _chips(sm, hub, nick, *, nickname=None, in_room=lambda uid: False, join_gate=None):
+def _chips(sm, hub, nick, *, nickname=None, in_room=lambda uid: False, join_gate=None, views=None):
     store = SessionStore(3600)
-    sid, session = store.create(nick, nickname or nick, 1_000_000.0, uid={"yang": 1, "bob": 2, "carol": 3}[nick])
+    sid, session = store.create(nick, nickname or nick, 1_000_000.0, uid={"yang": 1, "alice": 1, "bob": 2, "carol": 3}[nick])
     router = make_chips_router(
         lambda: sm, store, notify=lambda n, m: hub.pushed.append((n, m)), submit=hub.submitted.append, now=lambda: 1_000_000.0,
-        join_gate=join_gate or AccountLocks(), in_room=in_room,
+        join_gate=join_gate or AccountLocks(), in_room=in_room, views=views,
     )
     eps = {r.path: r.endpoint for r in router.routes}
 
@@ -293,33 +293,38 @@ async def test_role_uses_login_name_only():
     assert hub.submitted[0].admin_uid == hub.submitted[0].target_uid == 1
 
 
-@pytest.mark.parametrize("table_balance", [False, True])
-async def test_request_and_direct_require_lobby_and_approval_rechecks_target(table_balance):
+@pytest.mark.parametrize("held", [0, 100])
+async def test_in_room_grants_include_watchers_and_count_locked_chips(held, monkeypatch):
     from app.db.models import TableBalance
+    monkeypatch.setattr(gameconfig.config, "CHIP_HOLDING_LIMIT", 1_000)
     sm, hub = await _db(), _Hub()
-    present = {1}  # 筹码管理员可以坐在桌上处理其他人的申请
+    present = {1, 2}
     bob = _chips(sm, hub, "bob", in_room=present.__contains__)
     owner = _chips(sm, hub, "yang", in_room=present.__contains__)
-    direct = dict(uid=2, amount=100, reason="payment", client_id="c" * 24)
-    rid = (await bob("/chips/request", dict(amount=100)))["id"]
-    if table_balance:
+    if held:
         async with sm.begin() as db:
-            db.add(TableBalance(uid=2, points=100, room="r"))
-    else:
-        present.add(2)  # 观战者没有桌额
-    with pytest.raises(HTTPException, match="leave room"):
-        await owner("/admin/resolve", {"id": rid, "approve": True})
-    await bob("/chips/cancel")
-    assert (await bob("/chips/mine"))["in_room"]
-    assert (await bob("/chips/mine"))["grant_capacity"] == 0
-    assert [p["uid"] for p in (await owner("/admin/players"))["players"]] == [3]
-    with pytest.raises(HTTPException, match="leave room"):
-        await bob("/chips/request", dict(amount=100))
-    with pytest.raises(HTTPException, match="leave room"):
+            db.add(TableBalance(uid=2, points=held, room="r"))
+    capacity = 1_000 - held
+    mine = await bob("/chips/mine")
+    assert mine["in_room"] and mine["points"] == 0
+    assert (mine["holding_limit"], mine["grant_capacity"]) == (1_000, capacity)
+    players = (await owner("/admin/players"))["players"]
+    assert [p["uid"] for p in players] == [2, 3]
+    assert players[0]["in_room"] and players[0]["grant_capacity"] == capacity
+    assert not players[1]["in_room"]
+    direct = dict(uid=2, amount=capacity + 1, reason="test", client_id="c" * 24)
+    with pytest.raises(HTTPException, match="holding limit"):
+        await bob("/chips/request", dict(amount=capacity + 1))
+    with pytest.raises(HTTPException, match="holding limit"):
         await owner("/admin/grant", direct)
-    assert not hub.submitted
-    await owner("/admin/grant", {**direct, "uid": 3})
-    assert hub.submitted[0].target_uid == 3
+    await bob("/chips/request", dict(amount=capacity))
+    assert [p["uid"] for p in (await owner("/admin/players"))["players"]] == [3]
+    with pytest.raises(HTTPException, match="pending"):
+        await owner("/admin/grant", {**direct, "amount": capacity})
+    await bob("/chips/cancel")
+    await owner("/admin/grant", {**direct, "amount": capacity})
+    [cmd] = hub.submitted
+    assert (cmd.target_uid, cmd.amount) == (2, capacity)
 
 
 async def test_holdings_cap_checks_account_at_request_and_approval(monkeypatch):

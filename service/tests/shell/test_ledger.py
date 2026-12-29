@@ -1,7 +1,10 @@
 """真实 SQL 事务、独立的文件数据库和模拟崩溃。不连接开发库。"""
 import asyncio
+from copy import deepcopy
+from dataclasses import replace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app import gameconfig
@@ -9,14 +12,18 @@ from app.core.commands import (
     BuyIn, GrantChips, LeaveRoom, PlayerAction, RoomCreate, SetUserStatus, SitDown, StartHand,
 )
 from app.core.enums import PlayerActionType as Act, UserStatus
-from app.core.turn import turn_id
+from app.core.turn import hand_key, turn_id
 from app.db.dm_records import DMWrite
 from app.db.engine import make_engine
-from app.db.models import BalanceReceipt, ChipGrant, ChipRequest, DMMessage, HandRecord, TableBalance, User
+from app.db.models import (
+    BalanceReceipt, ChipGrant, ChipRequest, DMMessage, HandParticipant, HandRecord, TableBalance, User, WalletEntry,
+)
+from app.db.reconciliation import reconcile
 from app.shell.finance import LoadRoom
 from app.shell.lifespan import DevShell
 from tests.builders import DECK, T0
 from tests.shell._fakes import drain, make_conn
+from tests.shell.test_admin_chips import _Hub, _chips
 
 START = gameconfig.DEV_START_POINTS
 pytestmark = pytest.mark.usefixtures("dev_accounts")
@@ -32,12 +39,12 @@ async def _send(app, cmd):
     await asyncio.wait_for(app.gameloop.handle(cmd), timeout=4)
 
 
-async def _seat(app, nick="alice", index=0, room="one"):
+async def _seat(app, nick="alice", index=0, room="one", amount=5000):
     await _send(app, LoadRoom(nick, room, RoomCreate(10, 5000, 9), app.sessionmaker))
     await _send(app, SitDown(nick, index))
-    await _send(app, BuyIn(nick, index, 5000))
+    await _send(app, BuyIn(nick, index, amount))
     await _send(app, SetUserStatus(nick, UserStatus.READY_TO_PLAY, index))
-    assert app.world.rooms[room].seats[index].points == 5000
+    assert app.world.rooms[room].seats[index].points == amount
 
 
 async def _heads_up(app):
@@ -179,23 +186,23 @@ async def test_duplicate_grant_and_durable_delivery_in_two_rooms(tmp_path, in_ro
     await _seat(app, "bob", room="two")
     await _approved(app)
     cmd, = await app.balances.ledger.pending_grants()
+    # 投递时旧昵称已被另一桌的玩家使用。入账、更新在房余额和推送都应按 UID。
+    cmd = replace(cmd, target="bob")
     conn = make_conn("alice")
     _, conn.session = app.session_store.create("alice", "alice", 123.0, uid=1)
     app.conns.register(conn)
     await _send(app, cmd)
     await _send(app, cmd)
-    assert [msg.id for msg in drain(conn) if msg.type == "chip_request_closed"] == [cmd.request_id]
+    assert [(m.id, m.outcome) for m in drain(conn) if m.type == "chip_request_closed"] == [(cmd.request_id, "approved")]
     assert not await app.balances.ledger.pending_grants()
-    if in_room:
-        assert await _count(app, ChipGrant) == 0
-        assert app.world.rooms["one"].seats[0].points == 5000
-        assert await _funds(app) == (START - 5000, 5000)
-    else:
-        assert await _count(app, ChipGrant) == 1
+    assert await _count(app, ChipGrant) == 1
+    if not in_room:
         assert await _funds(app) == (START + 70, 0)
         await _seat(app)
         await _send(app, cmd)  # 已完成的重复补投不能影响后来入座的玩家
-        assert await _funds(app) == (START + 70 - 5000, 5000)
+    assert app.world.rooms["one"].seats[0].points == 5000
+    assert app.world.users["alice"].points == START + 70 - 5000
+    assert await _funds(app) == (START + 70 - 5000, 5000)
     assert await _funds(app, 2) == (START - 5000, 5000)
     await app.stop()
 
@@ -328,26 +335,78 @@ async def test_health_and_delivered_after_restart(tmp_path):
         await app.stop()
     assert not app.health()["ready"]
 
-async def test_direct_grant_never_changes_a_seated_players_stack(tmp_path):
-    from app.db.models import DirectGrant
+
+@pytest.mark.parametrize("mode", ["live", "trial"])
+@pytest.mark.parametrize("direct", [False, True])
+async def test_in_hand_grant_and_reserved_top_up_are_separate(tmp_path, monkeypatch, mode, direct):
+    monkeypatch.setattr(gameconfig.config, "OPERATION_MODE", mode)
+    monkeypatch.setattr(gameconfig.config, "TRIAL_INITIAL_POINTS", START)
+    monkeypatch.setattr(gameconfig.config, "CHIP_ADMIN_NAME", "alice")
+    monkeypatch.setattr(gameconfig.config, "CHIP_HOLDING_LIMIT", START + 70)
     app = await _open(tmp_path)
-    await _heads_up(app)
-    grant = await _approved(app)
-    async with app.sessionmaker.begin() as db:
-        db.add(DirectGrant(request_id=grant.request_id, client_id="a" * 16, reason="transfer"))
-    cmd, = await app.balances.ledger.pending_grants()
-    room = app.world.rooms["one"]
-    await _send(app, cmd)
-    assert app.world.rooms["one"] is room
-    assert app.world.users["alice"].points == START - 5000
-    assert await _funds(app) == (START - 5000, 5000)
-    assert await _count(app, ChipGrant) == 0
-    await _act(app, Act.FOLD)
-    assert (await _funds(app))[0] == START - 5000
-    await app.stop()
+    hub = _Hub()
+    kwargs = dict(join_gate=app.balances.join_gate,
+                  in_room=lambda uid: any(u.uid == uid for u in app.world.users.values()))
+    bob = _chips(app.sessionmaker, hub, "bob", **kwargs)
+    admin = _chips(app.sessionmaker, hub, "alice", **kwargs)
+    try:
+        issued = (await reconcile(app.sessionmaker)).issued
+        await _seat(app)
+        await _seat(app, "bob", 1, amount=4000)
+        await _send(app, StartHand("alice", 0, T0, list(DECK)))
+        hand = app.world.rooms["one"].hand
+        player = next(p for p in hand.players if p.nickname == "bob")
+        await _send(app, BuyIn("bob", 1, 100, expected_points=player.points, after_hand_id=hand_key("one", hand)))
+        before = deepcopy(app.world.rooms["one"])
+        assert next(p for p in before.hand.players if p.nickname == "bob").top_up_amount == 100
+        # 盲注已从后手扣除，额度仍用锁入本手的完整 4,000，预约尚未扣分。
+        assert (await bob("/chips/mine"))["grant_capacity"] == 70
+        with pytest.raises(HTTPException, match="holding limit"):
+            await bob("/chips/request", dict(amount=71))
+        if direct:
+            params = dict(uid=2, amount=70, reason="奖励", client_id="x" * 24)
+            rid = (await admin("/admin/grant", params))["id"]
+        else:
+            rid = (await bob("/chips/request", dict(amount=70)))["id"]
+            await admin("/admin/resolve", dict(id=rid, approve=True))
+        [cmd] = hub.submitted
+        assert (await bob("/chips/mine"))["issuing"]
+        assert app.world.users["bob"].points == START - 4000
+        await _send(app, cmd)
+        await _send(app, cmd)
+        if direct:
+            assert (await admin("/admin/grant", params))["status"] == "approved"
+        assert app.world.rooms["one"] == before
+        balance = START - 4000 + 70
+        assert app.world.users["bob"].points == balance
+        assert await _funds(app, 2) == (balance, 4000)
+        assert (await bob("/chips/mine"))["grant_capacity"] == 0
+        await _act(app, Act.FOLD)
+        async with app.sessionmaker() as db:
+            grant = (await db.scalars(select(ChipGrant))).one()
+            assert (grant.grant_key, grant.target_uid, grant.applied) == (f"req:{rid}", 2, "account")
+            final = await db.scalar(select(HandParticipant.final_points).where(HandParticipant.uid == 2))
+            rows = (await db.scalars(select(WalletEntry).where(WalletEntry.uid == 2)
+                                     .order_by(WalletEntry.id.desc()).limit(3))).all()
+            buy, settlement, credit = rows
+            assert credit.kind == ("direct_grant" if direct else "grant")
+            assert (credit.actor_uid, credit.reference) == (1, f"req:{rid}")
+            assert credit.table_before == credit.table_points == 4000
+            assert (credit.points_before, credit.points) == (balance - 70, balance)
+            assert (settlement.kind, settlement.table_points) == ("settlement", final)
+            assert (buy.kind, buy.points, buy.table_points) == ("BuyIn", balance - 100, final + 100)
+        assert app.world.users["bob"].points == balance - 100
+        assert await _funds(app, 2) == (balance - 100, final + 100)
+        await _send(app, LeaveRoom("bob"))
+        assert await _funds(app, 2) == (balance + final, 0)
+        report = await reconcile(app.sessionmaker)
+        assert report.ok and report.issued == issued + 70
+    finally:
+        await app.stop()
 
 
-async def test_late_win_rejects_queued_grant_without_stalling_the_game(tmp_path, monkeypatch):
+@pytest.mark.parametrize("leave", [False, True])
+async def test_late_win_rejects_queued_grant_without_stalling_the_game(tmp_path, monkeypatch, leave):
     app = await _open(tmp_path)
     await _heads_up(app)
     hand = app.world.rooms["one"].hand
@@ -359,11 +418,14 @@ async def test_late_win_rejects_queued_grant_without_stalling_the_game(tmp_path,
         db.add(row)
     grant, = await app.balances.ledger.pending_grants()
     await _act(app, Act.FOLD)
-    await _send(app, LeaveRoom(winner.nickname))
+    if leave:
+        await _send(app, LeaveRoom(winner.nickname))
     before = await _funds(app, uid)
-    assert before[0] > START and not before[1]
+    assert sum(before) > START
     await _send(app, grant)
     assert await _funds(app, uid) == before
+    if not leave:
+        assert app.world.users[winner.nickname].points == before[0]
     assert await _count(app, ChipGrant) == 0
     assert not await app.balances.ledger.pending_grants()
     async with app.sessionmaker() as db:
@@ -375,7 +437,7 @@ async def test_late_win_rejects_queued_grant_without_stalling_the_game(tmp_path,
 async def test_hand_review_tracks_timeout_and_private_settlement(tmp_path):
     import json
     from app.core.commands import Timeout
-    from app.db.models import HandAudit, WalletEntry
+    from app.db.models import HandAudit
     app = await _open(tmp_path)
     await _heads_up(app)
     hand = app.world.rooms["one"].hand
@@ -400,8 +462,6 @@ async def test_hand_review_tracks_timeout_and_private_settlement(tmp_path):
 
 @pytest.mark.parametrize("withdraw_first", [True, False])
 async def test_join_and_withdraw_serialized_through_restart(tmp_path, withdraw_first):
-    from fastapi import HTTPException
-    from tests.shell.test_admin_chips import _Hub, _chips
     app = await _open(tmp_path)
     gate = app.balances.join_gate
     bob = _chips(app.sessionmaker, _Hub(), "bob", join_gate=gate,
@@ -427,15 +487,13 @@ async def test_join_and_withdraw_serialized_through_restart(tmp_path, withdraw_f
 
 @pytest.mark.parametrize("first", ["join", "request", "direct"])
 async def test_join_and_grant_races_are_serialized(tmp_path, first, monkeypatch):
-    from fastapi import HTTPException
-    from tests.shell.test_admin_chips import _Hub, _chips
-    monkeypatch.setattr(gameconfig.config, "CHIP_ADMIN_NAME", "yang")
+    monkeypatch.setattr(gameconfig.config, "CHIP_ADMIN_NAME", "alice")
     monkeypatch.setattr(gameconfig.config, "CHIP_HOLDING_LIMIT", START + 100)
     app = await _open(tmp_path)
     gate, hub = app.balances.join_gate, _Hub()
     kwargs = dict(join_gate=gate, in_room=lambda uid: any(u.uid == uid for u in app.world.users.values()))
     bob = _chips(app.sessionmaker, hub, "bob", **kwargs)
-    admin = _chips(app.sessionmaker, hub, "yang", **kwargs)
+    admin = _chips(app.sessionmaker, hub, "alice", **kwargs)
     intent = LoadRoom("bob", "one", RoomCreate(10, 5000, 9), app.sessionmaker, "bob", 2)
     direct = dict(uid=2, amount=100, client_id="c" * 24, reason="test")
     async with gate.for_uid(2):
@@ -443,26 +501,19 @@ async def test_join_and_grant_races_are_serialized(tmp_path, first, monkeypatch)
         jobs = [submit, app.gameloop.handle(intent)]
         tasks = [asyncio.create_task(job) for job in (jobs[::-1] if first == "join" else jobs)]
         await asyncio.sleep(0)
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    if first == "join":
-        assert isinstance(results[1], HTTPException) and results[1].detail == "leave room first"
-        assert "bob" in app.world.users
-        with pytest.raises(HTTPException, match="leave room"):
-            await admin("/admin/grant", direct)
-    else:
-        assert isinstance(results[0], dict) and "bob" not in app.world.users
-        if first == "request":
-            await bob("/chips/cancel")
-        else:
-            await _send(app, hub.submitted[0])
-        await _send(app, intent)
-        expected = START + (100 if first == "direct" else 0)
-        assert app.world.users["bob"].points == expected
-        assert await _funds(app, 2) == (expected, 0)
+    results = await asyncio.gather(*tasks)
+    assert app.world.users["bob"].points == START
+    if first != "direct":
+        rid = results[1 if first == "join" else 0]["id"]
+        await admin("/admin/resolve", dict(id=rid, approve=True))
+    [grant] = hub.submitted
+    await _send(app, grant)
+    assert app.world.users["bob"].points == START + 100
+    assert await _funds(app, 2) == (START + 100, 0)
     await app.stop()
 
 
-async def test_approval_prevents_join_through_restart_until_delivery(tmp_path, monkeypatch):
+async def test_pending_delivery_survives_restart_and_join(tmp_path, monkeypatch):
     monkeypatch.setattr(gameconfig.config, "CHIP_HOLDING_LIMIT", START + 70)
     app = await _open(tmp_path)
     await _approved(app)
@@ -470,7 +521,7 @@ async def test_approval_prevents_join_through_restart_until_delivery(tmp_path, m
     app = await _open(tmp_path)
     intent = LoadRoom("alice", "one", RoomCreate(10, 5000, 9), app.sessionmaker, "alice", 1)
     await _send(app, intent)
-    assert not app.world.users and not app.world.rooms
+    assert app.world.users["alice"].points == START
     cmd, = await app.balances.ledger.pending_grants()
     await _send(app, cmd)
     await _send(app, intent)

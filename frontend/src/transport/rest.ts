@@ -196,7 +196,7 @@ export interface PlayerStats {
 
 // 排行榜仅使用公开的动作与结算汇总。个人接口中的底牌、组合、位置和逐手记录不属于排行榜。
 export type BaseMetric = keyof PlayerStats['summary'] | 'bb_hands' | 'aggressive' | 'calls' | 'avg_think_seconds' | 'seven_deuce_wins'
-  | 'emotes' | 'emotes_per_hand'
+  | 'emotes' | 'emotes_per_hand' | 'most_won_from' | 'most_lost_to'
 export type RatioMetric = {
   [K in keyof PlayerStats['summary']]: PlayerStats['summary'][K] extends Ratio ? K : never
 }[keyof PlayerStats['summary']]
@@ -204,6 +204,12 @@ export type StatsMetric = BaseMetric | `${RatioMetric}_${'made' | 'chances'}`
 
 export const BOARD_POSITIONS = ['BTN', 'BTN/SB', 'SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO'] as const
 export type BoardPosition = typeof BOARD_POSITIONS[number]
+
+/** 两人净输赢估值，正数表示金额大小，方向由字段名确定。 */
+interface Rival {
+  nickname: string
+  amount: number
+}
 
 export interface PublicStatsEntry {
   rank: number | null
@@ -218,6 +224,8 @@ export interface PublicStatsEntry {
   emotes: number
   emote_hands: number
   emotes_per_hand: number | null
+  most_won_from?: Rival | null
+  most_lost_to?: Rival | null
 }
 
 export interface PublicLeaderboard extends BoardRange {
@@ -420,7 +428,7 @@ export function logout(): Promise<{ status: string }> {
   return postSealed<{ status: string }>('/user/logout', {})
 }
 
-// ── 大厅加筹码申请，结果由服务器通过 ws 私发 ──
+// ── 账户积分申请，结果由服务器通过 ws 私发 ──
 
 export interface ChipRequestRow {
   id: number
@@ -429,7 +437,7 @@ export interface ChipRequestRow {
   amount: number
 }
 
-/** 开一张申请(在别处付款后)。一人同时一张,已有待批的回 409。 */
+/** 每人同时一张申请，已有待批的回 409。 */
 export function postChipRequest(amount: number): Promise<{ id: number; amount: number }> {
   return postSealed('/chips/request', { amount })
 }
@@ -439,13 +447,15 @@ export function postCancelChipRequest(): Promise<{ status: string }> {
   return postSealed('/chips/cancel', {})
 }
 
-/** 待批加码和未完成提现共用一次读取，大厅据此提示冻结。 */
+/** 额度由服务器按账户与已确认桌额合计计算，局中不能用剩余筹码反推。 */
 export function fetchMyChipRequest(): Promise<{
   operation_mode?: OperationMode
   pending: { id: number; amount: number } | null
   in_room: boolean
   issuing: boolean
   withdrawal: Withdrawal | null
+  points: number
+  holding_limit: number
   grant_capacity: number
 }> {
   return postSealed('/chips/mine', {})

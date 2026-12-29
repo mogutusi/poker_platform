@@ -4,7 +4,7 @@ import { fetchWallet, type WalletEntry } from "@/transport/wallet"
 
 const KINDS: Record<string, string> = {
   initial_credit: "开户初始积分",
-  grant: "申请加码", direct_grant: "直接发放", withdrawal: "提现扣款", settlement: "牌局结算",
+  grant: "申请积分", direct_grant: "直接发放", withdrawal: "提现扣款", settlement: "牌局结算",
   BuyIn: "买入", LeaveRoom: "离桌", Cleanup: "离线清桌", SetUserStatus: "座位变更", refund: "退回筹码",
 }
 

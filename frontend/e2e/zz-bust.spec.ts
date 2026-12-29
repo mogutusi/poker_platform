@@ -1,6 +1,6 @@
 // 0125:真人输光 → 「补充筹码 / 观战 / 离开」+ 60 秒倒计时(不选自动观战,倒计时在服务器,单元测试覆盖)。
 import { expect, test, type Page } from '@playwright/test'
-import { dropGameSocket, gameSockets, installWsProbe, joinTable, seatPoints, whoActs } from './helpers'
+import { checkOrCall, dropGameSocket, gameSockets, goAllIn, installWsProbe, joinTable, seatPoints, whoActs } from './helpers'
 
 /** 两个人一直全下,直到有人输光;返回输光的那一页和他的座位号 */
 async function playUntilBust(a: Page, b: Page): Promise<[Page, number]> {
@@ -14,10 +14,10 @@ async function playUntilBust(a: Page, b: Page): Promise<[Page, number]> {
     }
     await expect(a.locator('text=/In game/i')).toBeVisible({ timeout: 10_000 })
     const first = await whoActs([a, b])
-    await first!.getByRole('button', { name: /^All-in$/ }).click()
+    await goAllIn(first!)
     const second = first === a ? b : a
     await expect.poll(async () => (await whoActs([a, b])) === second, { timeout: 10_000 }).toBe(true)
-    await second.locator('button:enabled').filter({ hasText: /^(Call|All-in)/ }).first().click()
+    await checkOrCall(second)
     await expect(a.getByTestId('rit-prompt')).toBeVisible({ timeout: 10_000 })
     await a.getByTestId('rit-no').click()
     // 0128:跑牌还在一张张发的时候不弹输光提示(河牌亮完再等 1 秒才弹)

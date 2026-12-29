@@ -1,129 +1,115 @@
 "use client"
 
-// 申请加筹码(0116):在别处付了钱,在这里开一张申请,管理员收到钱后批准才加上。
-// 仅在大厅申请，批准后入账户。待批期间可以撤回，发放中不可撤回。
-
-import { useEffect, useRef, useState } from "react"
-import { cancelChipRequest, requestChips } from "@/store/actions"
+import * as Popover from "@radix-ui/react-popover"
+import { useEffect, useState } from "react"
+import { cancelChipRequest, loadChipRequests, requestChips } from "@/store/actions"
 import type { RoomState } from "@/store/room"
-import { formatChips } from "@/utils/poker"
 import { chipAmount, MAX_GRANT } from "@/utils/chips"
 
-export default function RequestChips({
-  state,
-  capacity = MAX_GRANT,
-}: {
-  state: RoomState
-  capacity?: number
-}) {
+export default function RequestChips({ state, busted = false }: { state: RoomState; busted?: boolean }) {
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState("")
-  const [err, setErr] = useState<string | null>(null)
+  const [err, setErr] = useState("")
   const [sending, setSending] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
   const mine = state.chipRequests.find((r) => r.nickname === state.me)
+  const funds = state.grantFunds
+  const maximum = Math.min(funds?.grant_capacity ?? 0, MAX_GRANT)
+  const n = chipAmount(custom, maximum)
 
   useEffect(() => {
-    if (!open) return
-    const close = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener("mousedown", close)
-    return () => document.removeEventListener("mousedown", close)
-  }, [open])
-  useEffect(() => {
-    if (mine || state.grantIssuing || state.grantInRoom) setOpen(false)
-  }, [mine, state.grantIssuing, state.grantInRoom])
+    if (mine || state.grantIssuing) setOpen(false)
+  }, [mine, state.grantIssuing])
 
   if (!state.me) return null
 
+  const submit = async (amount: number | null) => {
+    if (sending || (amount !== null && amount > maximum)) return
+    setSending(true)
+    setErr("")
+    try {
+      if (amount === null) await cancelChipRequest()
+      else await requestChips(amount)
+      setCustom("")
+      setOpen(false)
+    } catch (e) {
+      setErr((e as { status?: number })?.status === 409
+        ? "请核对剩余额度和申请状态。"
+        : "暂时无法确认结果，请先核对申请和余额。")
+      await loadChipRequests(state.isAdmin).catch(() => undefined)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  // 输光时提供靠近买入按钮的快捷入口，待批与撤回只在顶栏展示一次。
+  if (busted && (mine || state.grantIssuing)) return null
   if (mine) {
     return (
-      <div
-        data-testid="my-chip-request"
-        className="flex items-center gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-100"
-      >
-        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
-        申请 <b className="num">+{formatChips(mine.amount)}</b> 等待批准
-        <button type="button" onClick={() => void cancelChipRequest().catch(() => undefined)} className="ml-1 rounded px-1.5 text-amber-300 underline-offset-2 hover:underline">
+      <div data-testid="my-chip-request" className="flex flex-wrap items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/10 px-2 py-1 text-xs text-amber-100">
+        待批 <b className="num">+{mine.amount.toLocaleString()}</b>
+        <button type="button" disabled={sending} onClick={() => void submit(null)} className="rounded px-1 text-amber-300 hover:underline disabled:opacity-50">
           撤回
         </button>
+        {err && <span role="alert">{err}</span>}
       </div>
     )
   }
+  if (state.grantIssuing) return <p role="status" className="text-xs text-amber-200">积分发放中</p>
 
-  if (state.grantIssuing) return <p className="text-xs text-amber-200">正在发放到账户，请稍候</p>
-  if (state.grantInRoom) return <p className="text-xs text-amber-200">离开房间后可申请筹码</p>
-
-  // 0128:固定三档 2000 / 5000 / 10000(也可以填别的数)
-  const presets = [2000, 5000, 10000]
-  const maximum = Math.min(capacity, MAX_GRANT)
-  const n = chipAmount(custom, maximum)
-  const send = (amount: number) => {
-    if (sending || amount > maximum) return
-    setSending(true)
-    setErr(null)
-    requestChips(amount)
-      .then(() => setCustom(""))
-      .catch((e: { status?: number }) => setErr(e?.status === 409
-        ? "请确认已离房，并核对账户上限、待批申请和提现状态。"
-        : "未确认申请结果，请稍后查看钱包。"))
-      .finally(() => setSending(false))
-  }
   return (
-    <div ref={box} className="relative">
-      <button
+    <Popover.Root open={open} onOpenChange={(next) => {
+      setOpen(next)
+      if (next) {
+        setErr("")
+        void loadChipRequests(state.isAdmin).catch(() => setErr("未能更新额度，请重新打开。"))
+      }
+    }}>
+      <Popover.Trigger
         type="button"
-        data-testid="request-chips"
-        onClick={() => setOpen((v) => !v)}
-        className="rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20"
+        data-testid={busted ? "busted-request" : "request-chips"}
+        disabled={sending}
+        className="rounded-lg border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
       >
-        申请筹码
-      </button>
-      {open && (
-        <div
-          className="absolute z-50 w-60 rounded-xl border border-emerald-400/50 bg-black/95 p-3 text-left shadow-2xl right-0 top-10"
-        >
-          <p className="mb-2 text-xs text-slate-300">请付款后申请，筹码管理员确认后只发至账户。待批和发放期间无法入房。</p>
-          {capacity < MAX_GRANT && <p className="mb-2 text-xs text-amber-200">当前账户最多可再加 {maximum.toLocaleString()}。</p>}
-          {err && <p className="mb-2 text-xs text-red-300">{err}</p>}
+        申请积分
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content align="end" sideOffset={8} collisionPadding={8} aria-label="申请积分"
+          className="z-[65] max-h-[var(--radix-popover-content-available-height)] w-[min(19rem,94vw)] overflow-y-auto rounded-xl border border-emerald-400/50 bg-panel p-4 text-left text-xs text-ink shadow-2xl">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-emerald-200">申请积分</h2>
+            <Popover.Close type="button" aria-label="关闭申请积分" className="size-7 rounded-lg text-xl hover:bg-white/10">×</Popover.Close>
+          </div>
+          <p className="my-2 leading-relaxed text-muted-ink">
+            {state.operationMode === "live" && "请付款后申请。"}筹码管理员批准后，积分只到账户。上桌请另点补码或买入。
+          </p>
+          {funds?.points != null ? (
+            <p className="mb-2 text-amber-200">账户余额 {funds.points.toLocaleString()} · 可申请 {maximum.toLocaleString()}</p>
+          ) : !err && <p className="mb-2">正在读取账户…</p>}
+          {err && <p role="alert" className="mb-2 text-red-300">{err}</p>}
           <div className="grid grid-cols-3 gap-1.5">
-            {presets.map((a) => (
-              <button
-                key={a}
-                type="button"
-                data-request-preset={a}
-                disabled={sending || a > maximum}
-                onClick={() => send(a)}
-                className="num h-9 rounded-lg bg-emerald-600/80 text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
-              >
-                {formatChips(a)}
+            {[2000, 5000, 10000].map((a) => (
+              <button key={a} type="button" data-request-preset={a} disabled={sending || a > maximum}
+                onClick={() => void submit(a)}
+                className="num h-9 rounded-lg bg-emerald-600/80 text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-40">
+                {a.toLocaleString()}
               </button>
             ))}
           </div>
-          <div className="mt-2 flex gap-1.5">
+          <form className="mt-2 flex gap-1.5" onSubmit={(e) => { e.preventDefault(); if (n !== null) void submit(n) }}>
             <input
-              type="number"
-              min={1}
-              max={maximum}
-              value={custom}
+              type="text" inputMode="numeric" value={custom}
               onChange={(e) => setCustom(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && n !== null && send(n)}
-              placeholder="其他数额"
-              aria-label="申请数额"
-              className="num h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
+              placeholder="其他数额" aria-label="申请数额" disabled={sending}
+              className="num h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-2 text-base text-white focus:border-emerald-400 focus:outline-none"
             />
-            <button
-              type="button"
-              disabled={sending || n === null}
-              onClick={() => n !== null && send(n)}
-              className="h-9 rounded-lg bg-white/10 px-3 text-sm font-semibold text-white disabled:opacity-40"
-            >
+            <button type="submit" disabled={sending || n === null}
+              className="h-9 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white disabled:opacity-40">
               申请
             </button>
-          </div>
-        </div>
-      )}
-    </div>
+          </form>
+          {custom && n === null && <p className="mt-2 text-amber-200">请输入额度内的正整数。</p>}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

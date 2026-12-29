@@ -43,12 +43,20 @@ def prepare(world: World, work: Work, cmd: Command, events: list[Event]) -> tupl
             changes.append(BalanceChange(user.uid, old, new, delta, user.points))
     if accounts:
         raise ValueError("account write with no matching table participant")
+    member = None
     if grant:
-        changes.append(BalanceChange(grant.target_uid, 0, 0, grant.amount))
+        # 发分只修改收款人的工作副本。排队期间可能改名、进出房，不能按旧昵称找人。
+        member = next((u for u in world.users.values() if u.uid == grant.target_uid), None)
+        held = 0
+        if member is not None:
+            room = member.room
+            held = _stacks(world.rooms[room]).get(member.nickname, 0)
+            work.users.write(member.nickname, points=member.points + grant.amount)
+        changes.append(BalanceChange(grant.target_uid, held, held, grant.amount, member.points if member else None))
         grant = replace(grant, created_at=now, credit=False)
     batch = Settlement(
         uuid4().hex, "settlement" if hand else type(cmd).__name__, room, now, tuple(changes),
         hand, grant, cmd.request_id if isinstance(cmd, GrantChips) else None,
-        target_in_room=grant is not None and any(user.uid == grant.target_uid for user in world.users.values()),
+        target_in_room=member is not None,
     )
     return batch, [e for e in events if not (isinstance(e, Persist) and isinstance(e.payload, urgent))]

@@ -35,6 +35,8 @@ export interface GrantRecipient {
   uid: number
   nickname: string
   points: number
+  in_room: boolean
+  grant_capacity: number
 }
 
 export function fetchWallet(before?: number): Promise<Wallet> {

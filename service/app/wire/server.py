@@ -80,6 +80,7 @@ class SeatView(_Frozen):
 
 class HandStarted(ServerMessage):
     type: Literal["hand_started"] = "hand_started"
+    hand_id: str | None = None
     turn_id: str | None  # 与 acting_position 同步，无人行动时为 null
     hand_seq: int  # 本手房内单调标识(= room.hand_seq)
     button_position: int  # 本手庄家座位
@@ -128,7 +129,8 @@ class PlayerActed(ServerMessage):
 class HandShowDown(ServerMessage):
     type: Literal["hand_show_down"] = "hand_show_down"
     board: tuple[Card, ...]  # 完整 5 张公共牌
-    reveals: tuple[ShowdownReveal, ...]  # 未弃牌者底牌(底牌唯一合法公开点,见 core.md 不变量 3)
+    reveals: tuple[ShowdownReveal, ...]  # 仅含两张都公开的玩家。普通摊牌从首亮者起按顺时针排列。
+    first_to_show: str | None = None  # 首亮者昵称。全下同时亮牌时为空。
     second_board: tuple[Card, ...] = ()  # 发两次时的第二块完整牌面(0115;只发一次为空)
     # 每块牌面上牌力最大的人(0120,纯展示:高亮赢的那 5 张用;平手可能多人)。只算亮出来的人里比,
     # 不等于谁分到多少钱(边池另算,见 HandEnded)。发两次时 board_winners2 是第二块的。
@@ -174,6 +176,17 @@ class PlayerBoughtIn(ServerMessage):
     seat_points: int  # 买入后座位的可用筹码(快照)
 
 
+class TopUpStatus(ServerMessage):
+    """只发给本人。预约中不改变账户、座位或在手玩家的筹码。"""
+    type: Literal["top_up_status"] = "top_up_status"
+    hand_id: str
+    version: int
+    status: Literal["scheduled", "cancelled", "applied", "skipped"]
+    amount: int
+    requested: int
+    reason: str
+
+
 class RitView(_Frozen):
     # 进行中的「发两次」征求(0115):要表态的人、已同意的人、窗口秒数。重连靠 StateSnapshot 带上它。
     players: tuple[str, ...]
@@ -210,7 +223,7 @@ class SevenDeuceBounty(ServerMessage):
 
 
 class ChipRequestOpened(ServerMessage):
-    # 大厅筹码申请。私发给在线的管理员和申请人本人。
+    # 大厅或牌桌内的积分申请。私发给在线的筹码管理员和申请人本人。
     type: Literal["chip_request_opened"] = "chip_request_opened"
     id: int
     nickname: str
@@ -296,6 +309,9 @@ class StateSnapshot(ServerMessage):
     # 进房/重连私发(Personal):一次性对齐整桌当前态。逐收件人构造——your_hole_cards 仅自己的底牌,
     # 在手玩家投影为 players(PlayerView 结构上无 hole_cards ⇒ 他人底牌不泄露,见 wire.md 隐私)。
     type: Literal["state_snapshot"] = "state_snapshot"
+    hand_id: str | None = None
+    top_up_amount: int = 0
+    top_up_version: int = 0
     host: str
     paused: bool = False
     config_version: int = 0
@@ -314,7 +330,7 @@ class StateSnapshot(ServerMessage):
     big_blind: int  # 大盲额(= 2×小盲)
     buy_in: int  # 房间默认买入额(重连也能拿到当前值;SetBuyIn 改后随快照对齐,见 changes/0043)
     buy_in_min: int = 1  # 买入限制(0128):空座买入下限
-    buy_in_max: int = 1_000_000_000  # 买入上限 / 桌上筹码上限
+    buy_in_max: int = 1_000_000_000  # 首次或输光后的买入上限
     room_status: RoomStatus  # PENDING_START / HAND_STARTED
     seats: tuple[SeatView, ...]  # 仅已占座位(各带 seat_position;空座由 max_seats 推)
     watchers: tuple[str, ...]  # 在房观战者(无座位)nick
@@ -400,6 +416,7 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     UserJoined,
     UserLeft,
     PlayerBoughtIn,
+    TopUpStatus,
     HostChanged,
     TablePauseChanged,
     RoomConfigChanged,

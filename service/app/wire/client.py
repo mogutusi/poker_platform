@@ -32,8 +32,10 @@ class SitDown(ClientMessage):
 class BuyIn(ClientMessage):
     type: Literal["buy_in"] = "buy_in"
     expected_points: int = Field(default=0, ge=0, strict=True)
-    seat: int  # 要充值的座位
-    amount: int  # 从全局积分转入座位筹码的额度
+    seat: int = Field(strict=True)
+    amount: int = Field(strict=True)  # 有手牌标识时，0 表示撤销本手预约
+    after_hand_id: str | None = Field(default=None, min_length=1, max_length=128)
+    top_up_version: int = Field(default=0, ge=0, strict=True)
 
 
 class SetUserStatus(ClientMessage):
@@ -215,7 +217,10 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case SitDown():
             return commands.SitDown(origin=origin, seat=msg.seat, wait_for_big_blind=msg.wait_for_big_blind)
         case BuyIn():
-            return commands.BuyIn(origin=origin, seat=msg.seat, amount=msg.amount, expected_points=msg.expected_points)
+            return commands.BuyIn(
+                origin=origin, seat=msg.seat, amount=msg.amount, expected_points=msg.expected_points,
+                after_hand_id=msg.after_hand_id, top_up_version=msg.top_up_version,
+            )
         case SetUserStatus():
             return commands.SetUserStatus(
                 origin=origin, status=msg.status, seat=msg.seat,

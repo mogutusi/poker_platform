@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   playerAction, buyIn, setReady, transferHost, connectLobby, sendEmote, sitDown, setSittingOut,
-  setTablePaused, startHand, voteNextHand, extendNextHand,
+  setTablePaused, startHand, voteNextHand, extendNextHand, submitTopUp,
 } from './actions'
 import { connect, send } from '@/transport/ws'
 
@@ -21,10 +21,30 @@ import {
   mySeat,
   resetRoom,
   retainedSeat,
+  seatReadiness,
+  topUpQuote,
   setConnection,
   setMe,
 } from './room'
 import { decideJoinMessage } from './joinFlow'
+
+describe('座位准备状态', () => {
+  const seat = { nickname: 'alice', points: 100, seat_position: 0, new_here: false, status: 'sitting_in' } as const
+  const next = { deadline: 5000, votes: ['alice'], eligible: ['alice', 'bob'] }
+  it('手动准备与下一手投票分开显示', () => {
+    const ready = { ...seat, status: 'ready_to_play' } as const
+    expect(seatReadiness(seat, null)).toBe('waiting')
+    expect(seatReadiness(ready, null)).toBe('ready')
+    expect(seatReadiness(ready, { ...next, votes: [] })).toBe('waiting')
+    expect(seatReadiness(seat, next)).toBe('ready')
+    expect(seatReadiness(seat, { ...next, eligible: ['bob'] })).toBeNull()
+  })
+  it('离线、暂离或无筹码优先于旧投票', () => {
+    expect(seatReadiness({ ...seat, status: 'offline' }, next)).toBe('offline')
+    expect(seatReadiness({ ...seat, status: 'sitting_out' }, next)).toBe('out')
+    expect(seatReadiness({ ...seat, points: 0 }, next)).toBe('buy-in')
+  })
+})
 
 function snapshot(over: Partial<StateSnapshot> = {}): StateSnapshot {
   return {
@@ -66,6 +86,101 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetRoom()
   setMe('alice')
+})
+
+describe('桌内补码', () => {
+  beforeEach(() => {
+    setConnection('open')
+    applyServerMessage(snapshot({ hand_id: 'hand-1', buy_in_min: 100, buy_in_max: 500 }))
+  })
+
+  it('仅按实时剩余筹码和全桌最高筹码限制，发出后本手下注不受影响', () => {
+    const quote = topUpQuote(getRoomState())!
+    expect(quote).toMatchObject({ points: 490, highest: 680, limit: 190 })
+    for (const invalid of [-1, 0, 1.5, 191, Infinity, NaN]) expect(submitTopUp(quote, invalid)).toBe(false)
+    expect(submitTopUp(quote, 190)).toBe(true)
+    expect(submitTopUp(quote, 100)).toBe(false)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({
+      type: 'buy_in', seat: 3, expected_points: 490, amount: 190, after_hand_id: 'hand-1', top_up_version: 0,
+    })
+    expect(myPlayer()?.points).toBe(490)
+    expect(getRoomState().actionPending).toBe(false)
+    applyServerMessage({ type: 'top_up_status', status: 'scheduled', hand_id: 'hand-1', version: 1, amount: 190, requested: 190, reason: '' })
+    expect(getRoomState().buyInPending).toBe(false)
+    expect(getRoomState().topUp?.amount).toBe(190)
+    expect(submitTopUp(quote, 120)).toBe(false)
+    expect(submitTopUp(topUpQuote(getRoomState())!, 120)).toBe(true)
+    applyServerMessage({ type: 'error', code: 'STALE_STACK', rejected_buy_in: true })
+    expect(getRoomState().topUp?.amount).toBe(190)
+    expect(myPlayer()?.points).toBe(490)
+  })
+
+  it('全下后重连不能当空座买入，恢复预约后可取消，旧版本回执不覆盖新状态', () => {
+    const original = topUpQuote(getRoomState())!
+    setConnection('reconnecting')
+    setConnection('open')
+    expect(submitTopUp(original, 100)).toBe(false)
+    const { seats, players } = snapshot()
+    applyServerMessage(snapshot({
+      hand_id: 'hand-1', top_up_amount: 120, top_up_version: 3,
+      seats: [{ ...seats[0], points: 0 }, seats[1]],
+      players: [{ ...players[0], points: 0, status: 'allin' }, players[1]],
+    }))
+    buyIn(3, 100)
+    expect(send).not.toHaveBeenCalled()
+    const quote = topUpQuote(getRoomState())!
+    expect(quote.reservation.amount).toBe(120)
+    expect(submitTopUp(quote, 0)).toBe(true)
+    expect(send).toHaveBeenCalledWith({
+      type: 'buy_in', seat: 3, amount: 0, expected_points: 0, after_hand_id: 'hand-1', top_up_version: 3,
+    })
+    applyServerMessage({ type: 'top_up_status', status: 'cancelled', hand_id: 'hand-1', version: 4, amount: 0, requested: 120, reason: '' })
+    applyServerMessage({ type: 'top_up_status', status: 'scheduled', hand_id: 'hand-1', version: 3, amount: 120, requested: 120, reason: '' })
+    expect(getRoomState().topUp).toMatchObject({ amount: 0, version: 4 })
+    expect(getRoomState().topUpResult?.status).toBe('cancelled')
+  })
+
+  it('手尾以新桌筹为准，过期预约不能变成即时扣款，旧手结果不覆盖新手预约', () => {
+    const quote = topUpQuote(getRoomState())!
+    applyServerMessage({ type: 'hand_ended', winnings: [], refunds: [], stacks: [
+      { nickname: 'alice', seat_position: 3, points: 550 }, { nickname: 'bob', seat_position: 5, points: 650 },
+    ] })
+    expect(submitTopUp(quote, 50)).toBe(false)
+    const next = topUpQuote(getRoomState())!
+    expect(next).toMatchObject({ handId: null, highest: 650, points: 550, limit: 100 })
+    expect(submitTopUp(next, 101)).toBe(false)
+    expect(submitTopUp(next, 100)).toBe(true)
+    expect(send).toHaveBeenCalledWith({ type: 'buy_in', seat: 3, amount: 100, expected_points: 550 })
+    applyServerMessage({ type: 'player_bought_in', nickname: 'alice', seat_position: 3, amount: 100, seat_points: 650 })
+    expect(topUpQuote(getRoomState())!.limit).toBe(0)
+    applyServerMessage(snapshot({ hand_id: 'hand-2', top_up_amount: 10, top_up_version: 1 }))
+    applyServerMessage({ type: 'top_up_status', status: 'applied', hand_id: 'hand-1', version: 1, amount: 50, requested: 120, reason: '' })
+    expect(getRoomState().topUp).toMatchObject({ handId: 'hand-2', amount: 10 })
+    expect(getRoomState().topUpResult).toBeNull()
+  })
+
+  it('未参与本手的席位也计入全桌最高，观战者和局中等牌者不能预约', () => {
+    const seats = [...snapshot().seats, { nickname: 'carol', points: 12000, seat_position: 6, status: 'sitting_out' as const, new_here: false }]
+    applyServerMessage(snapshot({ hand_id: 'hand-1', seats }))
+    expect(topUpQuote(getRoomState())).toMatchObject({ highest: 12000, limit: 11510 })
+    setMe('carol')
+    expect(topUpQuote(getRoomState())).toBeNull()
+    setMe('watcher')
+    expect(topUpQuote(getRoomState())).toBeNull()
+  })
+
+  it('结算时预约部分到账，面板显示实际金额，桌筹只跟随服务器广播更新一次', () => {
+    applyServerMessage(snapshot({ hand_id: 'hand-1', top_up_amount: 190, top_up_version: 1 }))
+    applyServerMessage({ type: 'hand_ended', winnings: [], refunds: [], stacks: [
+      { nickname: 'alice', seat_position: 3, points: 550 }, { nickname: 'bob', seat_position: 5, points: 650 },
+    ] })
+    expect(topUpQuote(getRoomState())?.reservation.amount).toBe(0)
+    applyServerMessage({ type: 'player_bought_in', nickname: 'alice', seat_position: 3, amount: 100, seat_points: 650 })
+    applyServerMessage({ type: 'top_up_status', status: 'applied', hand_id: 'hand-1', version: 1, amount: 100, requested: 190, reason: '' })
+    expect(mySeat()?.points).toBe(650)
+    expect(getRoomState().topUpResult).toMatchObject({ status: 'applied', amount: 100, requested: 190 })
+  })
 })
 
 it('入座只允许房间内的整数座位，最大座位号为 9', () => {
@@ -299,6 +414,7 @@ describe('回合与确认', () => {
   it('重复买入只发一次，其他玩家的回执不能解锁', () => {
     setConnection('open')
     applyServerMessage(snapshot({
+      players: [],
       seats: [{ nickname: 'alice', seat_position: 3, points: 0, status: 'sitting_in', new_here: true }],
     }))
     buyIn(3, 1000)
@@ -526,7 +642,7 @@ describe('隐私', () => {
     expect(getRoomState().reveals).toEqual([])
   })
 
-  it('摊牌是别人底牌唯一的来源', () => {
+  it('旧版摊牌没有指定首亮者时直接显示已公开的牌', () => {
     applyServerMessage(snapshot())
     applyServerMessage({
       type: 'hand_show_down',
@@ -545,7 +661,30 @@ describe('隐私', () => {
     const s = getRoomState()
     expect(s.handStatus).toBe('showdown')
     expect(s.reveals).toHaveLength(1)
+    expect(s.firstToShow).toBeNull()
     expect(s.actingPosition).toBeNull() // 摊牌后没人该行动
+  })
+
+  it('普通摊牌的 7-2 领奖消息不会让第二个亮牌者提前翻开另一张', () => {
+    applyServerMessage(snapshot())
+    const seven = { rank: '7', suit: 'c' } as const
+    const two = { rank: '2', suit: 'd' } as const
+    applyServerMessage({ type: 'cards_shown', nickname: 'bob', left: seven, right: null })
+    applyServerMessage({
+      type: 'hand_show_down', board: [], first_to_show: 'alice',
+      reveals: [
+        { seat_position: 3, nickname: 'alice', hole_cards: [{ rank: 'Q', suit: 'c' }, { rank: 'J', suit: 'c' }] },
+        { seat_position: 5, nickname: 'bob', hole_cards: [seven, two] },
+      ],
+    })
+    applyServerMessage({
+      type: 'seven_deuce_bounty', nickname: 'bob', hole_cards: [seven, two],
+      per_player: 4, payers: [{ nickname: 'alice', amount: 4 }], total: 4,
+    })
+    const s = getRoomState()
+    expect(s.firstToShow).toBe('alice')
+    expect(s.shownCards.bob).toEqual([seven, null])
+    expect(s.reveals[1].hole_cards).toEqual([seven, two])
   })
 
   it('新一手开始必须清掉上一手的亮牌,否则上一手对手的底牌会一直挂在新牌局上', () => {
@@ -555,6 +694,7 @@ describe('隐私', () => {
     applyServerMessage(snapshot())
     applyServerMessage({
       type: 'hand_show_down',
+      first_to_show: 'bob',
       board: [],
       reveals: [
         {
@@ -569,6 +709,7 @@ describe('隐私', () => {
     })
     applyServerMessage({ type: 'hand_ended', winnings: [], refunds: [], stacks: [] })
     expect(getRoomState().reveals).toHaveLength(1) // 结算展示期:牌还留着
+    expect(getRoomState().firstToShow).toBe('bob')
 
     applyServerMessage({
       type: 'hand_started', turn_id: 'turn-1',
@@ -583,12 +724,14 @@ describe('隐私', () => {
       min_raise_to: 40,
     })
     expect(getRoomState().reveals).toEqual([]) // 新一手:必须清干净
+    expect(getRoomState().firstToShow).toBeNull()
   })
 
   it('重连拿到的快照也清亮牌:服务器不保存已结束手牌的摊牌,前端不许自己留一份', () => {
     applyServerMessage(snapshot())
     applyServerMessage({
       type: 'hand_show_down',
+      first_to_show: 'bob',
       board: [],
       reveals: [
         {
@@ -601,8 +744,10 @@ describe('隐私', () => {
         },
       ],
     })
+    expect(getRoomState().firstToShow).toBe('bob')
     applyServerMessage(snapshot())
     expect(getRoomState().reveals).toEqual([])
+    expect(getRoomState().firstToShow).toBeNull()
   })
 })
 

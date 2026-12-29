@@ -5,6 +5,7 @@
 // 筹码一补上、或者起身了,这个面板就自己收起。
 
 import { useEffect, useState } from "react"
+import RequestChips from "@/components/RequestChips"
 import { cn } from "@/lib/utils"
 import { bustChoice, buyIn } from "@/store/actions"
 import type { RoomState } from "@/store/room"
@@ -43,6 +44,7 @@ export default function BustedPrompt({
           秒内不选，自动起身观战
         </p>
       </div>
+      <RequestChips state={state} busted />
       {!prompt.adding ? (
         <div className="flex items-center gap-2">
           <button
@@ -89,7 +91,7 @@ export default function BustedPrompt({
             onClick={onLeave}
             className="h-10 rounded-xl border border-white/15 bg-white/5 text-sm text-slate-100 hover:bg-white/10"
           >
-            {state.operationMode === "live" ? "余额不足？离桌后到大厅申请筹码" : "余额不足？离开牌桌"}
+            离开牌桌
           </button>
           <button
             type="button"

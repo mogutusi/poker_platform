@@ -11,6 +11,8 @@ export const BALANCES = {
 // 同一份清单供排序选择和行详情使用。只允许公开字段，避免误展示服务端以后添加的数据。
 export const METRICS = {
   net: "净盈亏",
+  most_won_from: "赢谁最多",
+  most_lost_to: "输谁最多",
   hands: "手数",
   won_hands: "赢牌手数",
   seven_deuce_wins: "27 赢牌局数",
@@ -36,9 +38,11 @@ export const METRICS = {
   emotes: "发送表情数",
 } satisfies Record<BaseMetric, string>
 
+export const RIVAL_METRICS = ["most_won_from", "most_lost_to"] as const
+
 export const GROUPS: { title: string; keys: BaseMetric[] }[] = [
   { title: "牌局成绩", keys: [
-    "net", "hands", "won_hands", "seven_deuce_wins", "win_rate", "bb_per_100", "bb_hands",
+    "net", ...RIVAL_METRICS, "hands", "won_hands", "seven_deuce_wins", "win_rate", "bb_per_100", "bb_hands",
     "showdown_net", "non_showdown_net", "avg_think_seconds",
   ] },
   { title: "翻牌前", keys: ["vpip", "pfr", "three_bet", "fold_to_three_bet"] },
@@ -70,6 +74,17 @@ function formatAverage(value: number | null, unit = "") {
 export function displayMetric(entry: PublicStatsEntry, metric: BaseMetric, mode: RatioView = "pct"): { text: string; sample?: string; color?: string } {
   const s = entry.summary
   switch (metric) {
+    case "most_won_from":
+    case "most_lost_to": {
+      const rival = entry[metric]
+      if (!rival) return { text: "—" }
+      const won = metric === "most_won_from"
+      return {
+        text: signed.format(won ? rival.amount : -rival.amount),
+        sample: rival.nickname,
+        color: won ? "text-emerald-300" : "text-rose-300",
+      }
+    }
     case "net":
     case "showdown_net":
     case "non_showdown_net":

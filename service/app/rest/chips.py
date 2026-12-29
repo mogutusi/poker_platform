@@ -15,9 +15,10 @@ from app.shell.journal import BalanceView
 from app.shell.account_locks import AccountLocks
 from app.auth.session import Session, SessionStore
 from app.core.commands import Command, GrantChips
+from app.db.accounts import enabled
 from app.db.models import ChipRequest, DirectGrant, TableBalance, User
 from app.db.queries import as_utc
-from app.db.wallet import active_grant, active_withdrawal, lock_account, within_limit
+from app.db.wallet import active_grant, active_withdrawal, grant_capacity, lock_account
 from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_response
 from app.rest.wallet import client_id, make_wallet_router, note, positive, require_admin, require_supply, view
 from app.wire.server import ChipRequestClosed, ChipRequestOpened, ServerMessage
@@ -26,24 +27,27 @@ log = logging.getLogger(__name__)
 MAX_REQUEST = 1_000_000
 
 
-def _require_live() -> None:
-    if gameconfig.OPERATION_MODE != "live":
-        raise HTTPException(403, "grants disabled in trial")
+def _balances(uid: int, points: int, table: int | None, views: dict[int, BalanceView] | None) -> tuple[int, int]:
+    # 日志已落盘但还未写回数据库时，以同一份最新快照的账户和桌额为准。
+    projected = views.get(uid) if views else None
+    return (projected.points, projected.table) if projected else (points, table or 0)
 
 
 async def _check_grant(
-    db: AsyncSession, uid: int, amount: int, in_room: Callable[[int], bool], *, opening: bool
+    db: AsyncSession, uid: int, amount: int, views: dict[int, BalanceView] | None, *, opening: bool
 ) -> None:
-    # 与 GameLoop 入房共用 join_gate，直到 pending 或 issuing 提交后再放行。
-    # 在房观战和断线留座也算未离房。管理员作为操作者无需离房。
-    if in_room(uid) or await db.get(TableBalance, uid) is not None:
-        raise HTTPException(409, "leave room first")
     if await db.scalar(active_withdrawal(uid)):
         raise HTTPException(409, "withdrawal active")
     statuses = ("pending", "issuing") if opening else ("issuing",)
     if await db.scalar(select(ChipRequest.id).where(ChipRequest.uid == uid, ChipRequest.status.in_(statuses))):
         raise HTTPException(409, "already pending")
-    if not await within_limit(db, uid, amount):
+    balances = (await db.execute(
+        select(User.points, TableBalance.points).outerjoin(TableBalance, TableBalance.uid == User.id)
+        .where(User.id == uid, User.name.is_not(None), enabled())
+    )).one_or_none()
+    if balances is None:
+        raise HTTPException(404, "no such player")
+    if amount > grant_capacity(*_balances(uid, *balances, views)):
         raise HTTPException(409, "holding limit")
 
 
@@ -84,7 +88,6 @@ def make_chips_router(
     @router.post("/chips/request")
     async def request_chips(req: SecureRequest) -> SecureResponse:
         session, context, params = open_request(session_store, req, now(), "/chips/request")
-        _require_live()
         amount = positive(params.get("amount"), MAX_REQUEST)
         uid = session.uid
         async with join_gate.for_uid(uid), sm().begin() as db:
@@ -92,7 +95,7 @@ def make_chips_router(
             target = await lock_account(db, uid)
             if not target or target.name != session.name:
                 raise HTTPException(401, "unauthorized")
-            await _check_grant(db, uid, amount, in_room, opening=True)
+            await _check_grant(db, uid, amount, views, opening=True)
             row = ChipRequest(uid=uid, amount=amount, created_at=datetime.fromtimestamp(now(), timezone.utc))
             db.add(row)
             await db.flush()
@@ -129,15 +132,14 @@ def make_chips_router(
                 .where(User.id == uid)
             )).one()
         pending = {"id": row.id, "amount": row.amount} if row and row.status == "pending" else None
-        if views and uid in views:
-            account = views[uid].points
-        seated = in_room(uid) or held is not None
-        capacity = max(0, gameconfig.config.CHIP_HOLDING_LIMIT - account)
+        account, table = _balances(uid, account, held, views)
+        seated = in_room(uid) or table > 0
         return seal_response(session, context, {
             "pending": pending, "issuing": row is not None and row.status == "issuing", "in_room": seated,
             "withdrawal": view(withdrawal, session.nickname),
             "operation_mode": gameconfig.OPERATION_MODE,
-            "grant_capacity": 0 if seated or withdrawal or gameconfig.OPERATION_MODE == "trial" else capacity,
+            "points": account, "holding_limit": gameconfig.config.CHIP_HOLDING_LIMIT,
+            "grant_capacity": 0 if withdrawal else grant_capacity(account, table),
         })
 
     @router.post("/admin/requests")
@@ -157,7 +159,6 @@ def make_chips_router(
     async def resolve(req: SecureRequest) -> SecureResponse:
         session, context, params = open_request(session_store, req, now(), "/admin/resolve")
         require_admin(session.name)
-        _require_live()
         rid, approve = positive(params.get("id")), params.get("approve")
         if not isinstance(approve, bool):
             raise HTTPException(400, "bad request")
@@ -176,7 +177,7 @@ def make_chips_router(
                 raise HTTPException(409, "already resolved")
             target = await lock_account(db, row.uid)
             if approve:
-                await _check_grant(db, row.uid, row.amount, in_room, opening=False)
+                await _check_grant(db, row.uid, row.amount, views, opening=False)
             done = await db.execute(
                 update(ChipRequest)
                 .where(ChipRequest.id == rid, ChipRequest.status == "pending")
@@ -199,21 +200,23 @@ def make_chips_router(
         require_admin(session.name)
         async with sm()() as db:
             rows = (await db.execute(
-                select(User.id, User.nickname, User.points)
-                .where(User.id != session.uid, User.name.is_not(None),
-                       ~select(TableBalance.uid).where(TableBalance.uid == User.id).exists(),
+                select(User.id, User.nickname, User.points, TableBalance.points)
+                .outerjoin(TableBalance, TableBalance.uid == User.id)
+                .where(User.id != session.uid, User.name.is_not(None), enabled(),
                        ~active_grant(User.id).exists(), ~active_withdrawal(User.id).exists())
                 .order_by(User.id)
             )).all()
-        return seal_response(session, context, {"players": [
-            dict(uid=i, nickname=n, points=p) for i, n, p in rows if not in_room(i)
-        ]})
+        recipients = []
+        for uid, nick, points, held in rows:
+            account, table = _balances(uid, points, held, views)
+            recipients.append(dict(uid=uid, nickname=nick, points=account, in_room=in_room(uid) or table > 0,
+                                   grant_capacity=grant_capacity(account, table)))
+        return seal_response(session, context, {"players": recipients})
 
     @router.post("/admin/grant")
     async def grant(req: SecureRequest) -> SecureResponse:
         session, context, params = open_request(session_store, req, now(), "/admin/grant")
         require_admin(session.name)
-        _require_live()
         uid = positive(params.get("uid"))
         if uid == session.uid:
             raise HTTPException(403, "use request for own account")
@@ -235,7 +238,7 @@ def make_chips_router(
                     if row.status not in ("approved", "issuing"):
                         raise HTTPException(409, "grant declined")
                     return seal_response(session, context, dict(id=row.id, status=row.status))
-                await _check_grant(db, uid, amount, in_room, opening=True)
+                await _check_grant(db, uid, amount, views, opening=True)
                 at = datetime.fromtimestamp(now(), timezone.utc)
                 row = ChipRequest(uid=uid, amount=amount, created_at=at, status="issuing",
                                   resolved_at=at, resolved_by=session.uid)

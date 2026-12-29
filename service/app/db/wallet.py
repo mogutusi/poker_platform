@@ -16,8 +16,8 @@ def active_grant(uid: int):
 
 
 async def room_account(db: AsyncSession, uid: int, nickname: str | None, name: str | None):
-    # 身份、余额和两种互斥条件来自同一个 SQL 快照。只返回标量，不装载整份申请。
-    stmt = select(User.points, active_withdrawal(uid).exists(), active_grant(uid).exists()).where(
+    # 申请积分不冻结入房。发放和入房都由同一个 GameLoop 顺序处理。
+    stmt = select(User.points, active_withdrawal(uid).exists()).where(
         User.id == uid, User.nickname == nickname, enabled()
     )
     if name is not None:
@@ -38,7 +38,6 @@ async def lock_account(db: AsyncSession, uid: int):
     )).one_or_none()
 
 
-async def within_limit(db: AsyncSession, uid: int, amount: int) -> bool:
-    # 收款人必须已离房且没有桌额。发放上限只检查账户，不限制赢牌和退桌。
-    account = await db.scalar(select(User.points).where(User.id == uid))
-    return account is not None and 0 < amount and account + amount <= gameconfig.config.CHIP_HOLDING_LIMIT
+def grant_capacity(points: int, table_points: int) -> int:
+    # 桌额包含本手锁筹，不因下注、买入或退桌改变可领额度。
+    return max(0, gameconfig.config.CHIP_HOLDING_LIMIT - points - table_points)

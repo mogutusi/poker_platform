@@ -101,6 +101,9 @@ def make_wallet_router(
     @router.post("/chips/withdraw")
     async def withdraw(req: SecureRequest) -> SecureResponse:
         session, context, params = open_request(sessions, req, now(), "/chips/withdraw")
+        # 试运营只发积分。旧单仍可处理、确认，避免已有冻结无法解除。
+        if gameconfig.OPERATION_MODE == "trial":
+            raise HTTPException(403, "withdrawals disabled in trial")
         uid, key, amount = session.uid, client_id(params), positive(params.get("amount"))
         async with join_gate.for_uid(uid), sm().begin() as db:
             await require_supply(db)

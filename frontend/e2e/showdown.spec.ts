@@ -100,16 +100,21 @@ test.describe('打到摊牌', () => {
       expect(settled[1], '结算后 1 号座 = 河牌值 + alice 分得').toBe(riverPoints[1] + (shares['alice'] ?? 0))
       expect(settled[2], '结算后 2 号座 = 河牌值 + bob 分得').toBe(riverPoints[2] + (shares['bob'] ?? 0))
 
-      // 摊牌留在桌上(0105),但 0116 起只自动亮赢家,输家盖牌(想亮自己点「亮牌」)。
-      // 按座位断言:对手那两张朝上 ⇔ 对手赢到了钱(平分时两家都亮)。两边都看:亮牌是广播。
+      // 双人河牌过牌到底，大盲先翻两张，即便输了也要亮。另一人只在获胜或平分时自动翻牌。
+      await expect(b.locator('text=/本手结算/')).toBeVisible()
+      for (const page of [a, b]) {
+        await expect(page.locator('[data-first-to-show]')).toHaveText('先亮')
+        await expect(page.locator('[data-seat]:has([data-first-to-show]) [data-position]')).toHaveText('BB')
+      }
+      const aliceFirst = await a.locator('[data-seat="1"] [data-first-to-show]').count() === 1
       const aliceWon = (shares['alice'] ?? 0) > 0
       const bobWon = (shares['bob'] ?? 0) > 0
-      await expect(a.locator('[data-seat="2"]').locator(FACE_UP_CARD)).toHaveCount(bobWon ? 2 : 0, { timeout: 10_000 })
-      await expect(b.locator('[data-seat="1"]').locator(FACE_UP_CARD)).toHaveCount(aliceWon ? 2 : 0, { timeout: 10_000 })
+      await expect(a.locator('[data-seat="2"]').locator(FACE_UP_CARD)).toHaveCount(bobWon || !aliceFirst ? 2 : 0)
+      await expect(b.locator('[data-seat="1"]').locator(FACE_UP_CARD)).toHaveCount(aliceWon || aliceFirst ? 2 : 0)
       await expect(a.getByTestId('showdown-recap')).toBeVisible()
 
-      // 输家可以自己亮牌:点了以后对面看得到
-      if (!bobWon) {
+      // 未自动亮牌的一方仍可自己亮牌。
+      if (!bobWon && aliceFirst) {
         await b.locator('[data-show-card="both"]').click()
         await expect(a.locator('[data-seat="2"]').locator(FACE_UP_CARD)).toHaveCount(2, { timeout: 10_000 })
       }
@@ -124,6 +129,38 @@ test.describe('打到摊牌', () => {
     } finally {
       await ctxA.close()
       await ctxB.close()
+    }
+  })
+
+  test('河牌加注被跟注后，最后加注者两张牌都公开，两端标记同一人先亮', async ({ browser }) => {
+    const room = `ui-river-${Date.now().toString(36)}`
+    const a = await browser.newPage()
+    const b = await browser.newPage()
+    const pages = [a, b]
+    try {
+      await joinTable(a, 'frank', room, 2)
+      await joinTable(b, 'gina', room, 7)
+      await a.getByRole('button', { name: /Start Game/i }).click()
+      await expect(a.locator('[data-position="BB"]')).toBeVisible()
+      const aBets = await a.locator('[data-viewer] [data-position="BB"]').count() === 1
+      const [bettor, raiser] = aBets ? [a, b] : [b, a]
+      expect(await advanceHand(pages, async () =>
+        await bettor.locator('.community-row [data-card-face]').count() === 5)).toBe(true)
+      await bettor.getByRole('button', { name: 'Raise', exact: true }).click()
+      await raiser.getByRole('button', { name: 'Raise', exact: true }).click()
+      await bettor.getByRole('button', { name: /^Call/ }).click()
+      for (const page of pages) {
+        await expect(page.locator(`[data-seat="${aBets ? 7 : 2}"] [data-first-to-show]`)).toHaveText('先亮')
+        await expect(page.getByText('本手结算', { exact: true })).toBeVisible()
+      }
+      await expect(bettor.locator('.opponent-hand [data-card-face]')).toHaveCount(2)
+      await expect(raiser.getByTestId('show-cards-bar')).toHaveCount(0)
+      for (const page of pages) {
+        await page.getByRole('button', { name: '离开牌桌', exact: true }).click()
+        await expect(page).toHaveURL(/\/lobby/)
+      }
+    } finally {
+      await Promise.all(pages.map(page => page.close()))
     }
   })
 })

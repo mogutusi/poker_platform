@@ -115,14 +115,16 @@ class OrmPersister:
         else:
             row.cards = merge_shown(row.cards, payload.cards)
 
-    async def _insert_chip_grant(self, session: AsyncSession, payload: ChipGrantWrite) -> None:
+    async def _insert_chip_grant(
+        self, session: AsyncSession, payload: ChipGrantWrite, *, from_ledger: bool = False
+    ) -> None:
         # 加筹码账幂等 INSERT(0115):同 grant_key 已在就跳过(整批重试不重记)。
         if not payload.grant_key or payload.created_at is None:
             raise ValueError("ChipGrantWrite 未盖 grant_key / created_at")
         exists = await session.scalar(select(ChipGrant.id).where(ChipGrant.grant_key == payload.grant_key))
         if exists is not None:
             return
-        if payload.credit or gameconfig.OPERATION_MODE == "trial":
+        if payload.credit or (not from_ledger and gameconfig.OPERATION_MODE == "trial"):
             raise ValueError("legacy grant requires manual review")
         session.add(
             ChipGrant(

@@ -3,12 +3,12 @@
 from app.core.cards import Card, CardRank
 from app.core.commands import RitVote
 from app.core.deck import BOARD_CARDS, best_hand, evaluate
-from app.core.domain import Hand, LastHand, Work
+from app.core.domain import Hand, LastHand, Room, Work
 from app.core.enums import HandStatus, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, ClearAction, Event, Persist, Personal, TurnChanged
 from app.core.handlers.between_hands import open_next_hand
-from app.core.handlers.seating import evict, prompt_busted
+from app.core.handlers.seating import apply_top_ups, evict, prompt_busted
 from app.core.handlers.shared import (
     RIT_TIMER_NICK,
     ReduceResult,
@@ -32,6 +32,18 @@ from app.wire.server import (
     ShowdownReveal,
     UserStatusChanged,
 )
+
+
+def _first_to_show(hand: Hand, room: Room, reveals: list[ShowdownReveal]) -> ShowdownReveal | None:
+    # 此处已排除无人跟注和全下。收街会清零下注额，按成功行动流水找河牌最后一次抬高下注的人。
+    for street, nick, action, _ in reversed(hand.log):
+        if street != HandStatus.RIVER.value:
+            break
+        if action in ("bet", "raise"):
+            # 若下注者在多人局中主动退桌并自动弃牌，不翻其底牌，也不强迫跟注者替他亮牌。
+            return next((r for r in reveals if r.nickname == nick), None)
+    # 河牌全过。跳过空座和已弃牌者，庄家本人排最后，单挑时大盲先亮。
+    return min(reveals, key=lambda r: (r.seat_position - room.button_position - 1) % len(room.seats))
 
 
 def settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False) -> list[Event]:
@@ -100,19 +112,22 @@ def settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False)
         by_nick(hand, nick).points += amount  # 赢得 + 退还进本手剩余筹码,随后由 finalize 还回座位
 
     if reveal:
-        # 谁亮牌(0116):有人全下 → 全部翻开(全下被跟的牌面朝上,线上通行);否则只亮赢家,输家自动盖牌
-        # (想亮的话两手之间自己亮,可以只亮一张)。摊牌结果排在结算前面,客户端先看牌再看钱。
         all_in = any(p.status is PlayerStatus.ALLIN for p in live)
+        first = None if all_in else _first_to_show(hand, room, reveals)
+        if first is not None:
+            reveals.sort(key=lambda r: (r.seat_position - first.seat_position) % len(room.seats))
         winners = {n for n, a in payout.winnings.items() if a > 0}
         for r in reveals:
-            if all_in or r.nickname in winners:
+            if all_in or r is first or r.nickname in winners:
                 hand.shown[r.nickname] = {0, 1}
         events.append(
             Broadcast(
                 room=work.room_name,
                 msg=HandShowDown(
                     board=tuple(board),
-                    reveals=tuple(r for r in reveals if r.nickname in hand.shown),
+                    # 主动亮过一张的跟注者可能仍在 shown 中，不得把另一张也发出去。
+                    reveals=tuple(r for r in reveals if hand.shown.get(r.nickname) == {0, 1}),
+                    first_to_show=first.nickname if first is not None else None,
                     second_board=tuple(board2),
                     board_winners=_best_of(strength, hand.shown),
                     board_winners2=_best_of(strength2, hand.shown) if twice else (),
@@ -375,6 +390,8 @@ def _finalize_hand(work: Work, hand: Hand, payout: sidepot.Payout, board2: list[
         events += evict(work, room, nick)
     room.leaving = set()
     room.sitting_out_next = set()
+    # 手牌盈亏、7-2 奖励和离桌退款已固定。补码单列买入，和本手共用一次事务。
+    events += apply_top_ups(work, hand)
     events += open_next_hand(work, room)
     events += prompt_busted(work, room, {p.nickname for p in hand.players})
     events.append(ClearAction(room=work.room_name))

@@ -38,7 +38,7 @@ const TEXT: Record<ErrorCode, string> = {
   NOT_ADMIN: '只有管理员账号能加筹码',
   INVALID_AMOUNT: '加筹码的数额不对',
   NO_SUCH_PLAYER: '这个房间里没有这个玩家',
-  CHIP_REQUEST_PENDING: '筹码申请或发放期间无法入房。请在大厅撤回待批申请或等待处理完成。',
+  CHIP_REQUEST_PENDING: '积分申请处理中，请稍后核对申请状态。',
   WITHDRAWAL_ACTIVE: '提现处理中，暂时无法入桌或加码。请到钱包查看进度并在实际到账后确认。',
   NO_SUCH_REQUEST: '这张申请已经处理过了',
   NOTHING_TO_SHOW: '现在没有可以亮的牌',

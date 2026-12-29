@@ -49,28 +49,31 @@ async def test_trial_funds_each_new_account_only_once(monkeypatch):
         assert all(row.kind == "initial_credit" and row.points == 20_000 for row in credits)
 
 
-async def test_trial_rejects_requests_approvals_direct_and_stale_delivery(monkeypatch):
+async def test_trial_disallows_new_withdrawal_without_freezing_account(monkeypatch):
+    monkeypatch.setattr(gameconfig.config, "OPERATION_MODE", "trial")
     sm, hub = await _db(), _Hub()
     bob, admin = _chips(sm, hub, "bob"), _chips(sm, hub, "yang")
     pending = (await bob("/chips/request", dict(amount=100)))["id"]
-    monkeypatch.setattr(gameconfig.config, "OPERATION_MODE", "trial")
+    await admin("/admin/resolve", dict(id=pending, approve=True))
+    assert await Ledger(sm).commit(_batch(pending))
+    with pytest.raises(HTTPException) as err:
+        await bob("/chips/withdraw", dict(amount=50, client_id="w" * 16))
+    assert err.value.status_code == 403
     mine = await bob("/chips/mine")
-    assert mine["operation_mode"] == "trial" and mine["grant_capacity"] == 0
-    for endpoint, path, params in (
-        (bob, "/chips/request", dict(amount=1)),
-        (admin, "/chips/request", dict(amount=1)),
-        (admin, "/admin/resolve", dict(id=pending, approve=True)),
-        (admin, "/admin/grant", dict(uid=2, amount=100, client_id="x" * 16, reason="test")),
-    ):
-        with pytest.raises(HTTPException) as err:
-            await endpoint(path, params)
-        assert err.value.status_code == 403
-    assert not hub.submitted
-    await bob("/chips/cancel")
+    assert mine["operation_mode"] == "trial" and mine["withdrawal"] is None
+    assert mine["points"] == 100 and mine["grant_capacity"] == mine["holding_limit"] - 100
+    report = await reconcile(sm)
+    assert report.ok and (report.issued, report.withdrawn, report.actual) == (100, 0, 100)
+
+
+async def test_trial_rejects_legacy_grant_to_seat_and_untracked_credits(monkeypatch):
+    monkeypatch.setattr(gameconfig.config, "OPERATION_MODE", "trial")
+    sm = await _db()
     async with sm.begin() as db:
         row = ChipRequest(uid=2, amount=100, status="issuing", resolved_by=1, created_at=T, resolved_at=T)
         db.add(row)
     batch = _batch(row.id)
+    batch = replace(batch, grant=replace(batch.grant, applied="seat", room="r"))
     assert await Ledger(sm).commit(batch) is None
     assert await Ledger(sm).commit(batch) is False
     with pytest.raises(ValueError, match="manual review"):

@@ -4,17 +4,27 @@ import { cn } from "@/lib/utils"
 import Image from "next/image"
 import chipsImg from "@/pics/casino-chips.png"
 import Avatar from "@/components/Avatar"
+import type { SeatReadiness } from "@/store/room"
+
+const seatLabels = {
+  ready: { label: "已准备", color: "text-emerald-300" },
+  waiting: { label: "未准备", color: "text-amber-200" },
+  out: { label: "暂离", color: "text-slate-300" },
+  offline: { label: "离线", color: "text-red-300" },
+  "buy-in": { label: "待买入", color: "text-sky-300" },
+} satisfies Record<SeatReadiness, { label: string; color: string }>
 
 interface PlayerInfoCardProps {
   player: {
     id: string
     name: string
     points?: number
-    isReady?: boolean
+    readiness?: SeatReadiness | null
+    firstToShow?: boolean
   }
   isButton?: boolean
   isCurrentPlayer?: boolean
-  /** Folded this hand: the whole bar turns grey. */
+  /** During play the whole plate dims. Between hands keep the next status readable. */
   folded?: boolean
   /** Position this hand (BTN, SB, BB, UTG, …), shown as a badge on the corner. */
   position?: string
@@ -29,6 +39,7 @@ export default function PlayerInfoCard({
   position,
   className,
 }: PlayerInfoCardProps) {
+  const status = player.readiness && seatLabels[player.readiness]
   return (
     <div
       className={cn(
@@ -37,7 +48,9 @@ export default function PlayerInfoCard({
         isCurrentPlayer && "border-green-500",
         !isCurrentPlayer && isButton && "border-primary/70",
         !isCurrentPlayer && !isButton && "border-primary/50",
-        folded && "border-slate-500/60 grayscale opacity-60 ring-0",
+        folded && "border-slate-500/60 ring-0",
+        folded && !status && "grayscale opacity-60",
+        status && "py-1",
         className
       )}
       style={{
@@ -46,13 +59,16 @@ export default function PlayerInfoCard({
           : "0 4px 12px rgba(0, 0, 0, 0.6)",
       }}
     >
-      {/* Folded: a FOLD tag on the corner, on top of the grey bar */}
-      {folded && (
+      {(folded || player.firstToShow) && (
         <div
-          data-fold-tag
-          className="absolute -right-2 -top-2.5 z-10 rounded-md border border-slate-400/60 bg-slate-700 px-1.5 py-0.5 text-[10px] font-extrabold leading-none tracking-wider text-slate-100 shadow-lg"
+          data-fold-tag={folded || undefined}
+          data-first-to-show={player.firstToShow || undefined}
+          className={cn(
+            "absolute -right-2 -top-2.5 z-10 rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold leading-none tracking-wider shadow-lg",
+            folded ? "border-slate-400/60 bg-slate-700 text-slate-100" : "border-sky-300/70 bg-sky-900 text-sky-50",
+          )}
         >
-          FOLD
+          {folded ? "FOLD" : "先亮"}
         </div>
       )}
 
@@ -118,6 +134,15 @@ export default function PlayerInfoCard({
                 {player.points.toLocaleString()}
               </span>
             </div>
+          )}
+          {status && (
+            <span
+              data-seat-status={player.readiness}
+              className={cn("flex items-center gap-1 whitespace-nowrap text-xs font-bold leading-4", status.color)}
+            >
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+              {status.label}
+            </span>
           )}
         </div>
       </div>

@@ -52,6 +52,8 @@ class BuyIn(Command):
     seat: int  # 要充值的座位
     amount: int  # 从全局积分转入座位筹码的额度
     expected_points: int = 0  # 默认首次买入。补码需带用户确认时看到的座位筹码
+    after_hand_id: str | None = None  # 必须绑定指定手牌，过期不可转为即时扣款
+    top_up_version: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +151,7 @@ class SetPaused(Command):
 
 @dataclass(frozen=True, slots=True)
 class GrantChips(Command):
-    # 大厅发放只入账户。直发或审批共用请求号，昵称只用于通知。
+    # 发放只入账户。直发或审批共用请求号，昵称只用于通知。
     target: str
     target_uid: int
     amount: int

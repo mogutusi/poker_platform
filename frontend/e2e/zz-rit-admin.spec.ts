@@ -2,7 +2,7 @@
 // 前置:后端在跑,CHIP_ADMIN_NAME=alice,ONLY_ROOM 留空(用例各开各的房)。
 
 import { expect, test, type Page } from '@playwright/test'
-import { FACE_UP_CARD, joinTable, login, seatPoints, whoActs } from './helpers'
+import { checkOrCall, FACE_UP_CARD, goAllIn, joinTable, login, seatPoints, whoActs } from './helpers'
 
 async function requestAndApprove(player: Page, admin: Page, nick: string, amount: number, approve: boolean) {
   await player.getByTestId('request-chips').click()
@@ -11,7 +11,7 @@ async function requestAndApprove(player: Page, admin: Page, nick: string, amount
   await expect(player.getByTestId('my-chip-request')).toBeVisible({ timeout: 10_000 })
   const row = admin.locator(`[data-chip-request="${nick}"]`)
   await expect(row).toBeVisible({ timeout: 10_000 })
-  await expect(player.locator('[data-lobby-seat]').first()).toBeDisabled()
+  await expect(player.locator('[data-lobby-seat]').first()).toBeEnabled()
   await row.getByRole('button', { name: approve ? '批准' : '拒绝' }).click({ timeout: 5000 })
   await expect(player.getByTestId('my-chip-request')).toBeHidden({ timeout: 10_000 })
   await expect(player.getByTestId('my-request-result')).toContainText(approve ? '已批准' : '被拒绝', { timeout: 10_000 })
@@ -39,13 +39,14 @@ test('request chips from the lobby, admin approves from the lobby', async ({ bro
   const points = async () => Number((await d.locator('.num.font-condensed.text-3xl').first().innerText()).replace(/,/g, ''))
   await expect.poll(points, { timeout: 10_000 }).toBeGreaterThan(0) // 积分卡加载完
   const before = await points()
-  // 待批冻结进房，申请人可以撤回，撤回后立即恢复。
+  // 申请人待批时仍可入房，也可以撤回。
   await d.getByTestId('request-chips').click()
   const presets = d.locator('[data-request-preset]')
   await expect(presets).toHaveCount(3)
   expect(await presets.evaluateAll((els) => els.map((e) => e.getAttribute('data-request-preset')))).toEqual(['2000', '5000', '10000'])
   await presets.first().click()
-  await expect(d.locator('[data-lobby-seat]').first()).toBeDisabled()
+  await expect(d.getByTestId('my-chip-request')).toBeVisible()
+  await expect(d.locator('[data-lobby-seat]').first()).toBeEnabled()
   await d.getByRole('button', { name: '撤回' }).click()
   await expect(d.locator('[data-lobby-seat]').first()).toBeEnabled()
   await d.getByTestId('request-chips').click()
@@ -92,10 +93,10 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
   await expect(clock).toBeVisible({ timeout: 10_000 })
   expect(Number(await clock.getAttribute('data-turn-clock'))).toBeGreaterThan(40)
   const first = await whoActs([a, b])
-  await first!.getByRole('button', { name: /^All-in$/ }).click()
+  await goAllIn(first!)
   const second = first === a ? b : a
   await expect.poll(async () => (await whoActs([a, b])) === second, { timeout: 10_000 }).toBe(true)
-  await second.locator('button:enabled').filter({ hasText: /^(Call|All-in)/ }).first().click()
+  await checkOrCall(second)
   for (const p of [a, b]) await expect(p.getByTestId('rit-prompt')).toBeVisible({ timeout: 10_000 })
   await a.getByTestId('rit-yes').click()
   await b.getByTestId('rit-yes').click()
@@ -125,8 +126,9 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
 
   // 输光后只可用账户买入，买入成功后恢复原有的局间倒计时。
   for (const [p, seat] of [[a, 1], [b, bobSeat]] as const) {
-    await expect(p.getByTestId('request-chips')).toHaveCount(0)
+    await expect(p.getByTestId('request-chips')).toBeVisible()
     if ((await seatPoints(p, seat)) === 0) {
+      await expect(p.getByTestId('busted-request')).toBeVisible()
       await p.getByTestId('busted-add').click()
       await p.getByTestId('busted-buyin').click()
       await expect.poll(() => seatPoints(a, seat), { timeout: 10_000 }).toBeGreaterThan(0)
@@ -198,7 +200,8 @@ test('run twice, chip requests, show one card', async ({ browser }) => {
 
   // 坐出仍在房内，管理员可在牌桌审批其他大厅玩家，牌桌筹码保持不变。
   const bobBefore = await seatPoints(a, bobSeat)
-  await expect(b.getByTestId('request-chips')).toHaveCount(0)
+  await expect(b.getByTestId('request-chips')).toBeVisible()
+  await a.getByTestId('table-grants').click()
   const d = await (await browser.newContext()).newPage()
   await login(d, 'frank')
   await requestAndApprove(d, a, 'frank', 50, true)
