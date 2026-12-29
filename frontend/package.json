@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "scripts": {
+    "postbuild": "node scripts/generate-integrity.mjs --prepare-only",
+    "integrity": "node scripts/generate-integrity.mjs"
+  }
+}
