@@ -30,7 +30,7 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 			} else {
 				fmt.Fprint(w, script)
 			}
-		case "/user/daily-code":
+		case "/user/me":
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Set-Cookie", "test=1")
 			fmt.Fprint(w, "{}")
@@ -73,7 +73,15 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 	if get("/_next/image?url=https://invalid.example/a.png").Code != 404 {
 		t.Fatal("allowed external image")
 	}
-	if w := get("/user/daily-code"); w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Set-Cookie") != "" {
+	if get("/user/daily-code").Code != http.StatusNotFound {
+		t.Fatal("retired login notice was forwarded")
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/user/me", strings.NewReader("{}"))
+	r.Host = "127.0.0.1:19691"
+	r.Header.Set("Origin", "http://"+r.Host)
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Set-Cookie") != "" {
 		t.Fatal("did not strip response headers")
 	}
 	m.ExpiresAt = time.Now().Add(-time.Second)

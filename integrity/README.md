@@ -1,14 +1,14 @@
 # 扑克登录页核验 · Windows x64
 
-这是试运营候选构建的核验基准，尚未公开部署。只有使用同一份构建产物的站点才能通过。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `login-verification` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
+这是试运营版本的核验基准。只有使用同一份构建产物的站点才能通过。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `login-verification` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
 
 <!-- build start -->
-- 构建号 `tHA8nug2KM-ZI2xbgL1NK`
-- 有效期从 `2026-12-29T03:29:22.251Z` 到 `2027-01-05T03:29:22.251Z`，时间均为 UTC
-- 登录页 `GET /`，HTML 共 14758 字节，SHA-256 如下
+- 构建号 `hpDS0-emPeOCHDFNiolJk`
+- 有效期从 `2026-12-29T03:59:25.181Z` 到 `2027-01-05T03:59:25.181Z`，时间均为 UTC
+- 登录页 `GET /`，HTML 共 13630 字节，SHA-256 如下
 
 ```text
-049ece9758978398c9c75f275c3828cb0e7cee40961860de1364bab49b498716
+e73ee6beeae42482cca7e8c480b81d93adbbc1ef3b46643823035fcd96f33c25
 ```
 <!-- build end -->
 
@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0 -or $status -ne '200') { throw 'Download failed' }
 (Get-FileHash -Algorithm SHA256 -LiteralPath .\login.html).Hash.ToLowerInvariant()
 ```
 
-手动核验只覆盖这次下载的 HTML。直接打开远程地址会重新发请求，外部 JS 也可能发生变化。日常登录请用启动器。HTTP 仍会暴露站点、请求路径、登录名和会话标识等信息。页面校验无法证明远程主机身份，无法阻止断网或转发。每日数字仅供对照。请保护好 GitHub 账号、发布设备和本机环境。
+手动核验只覆盖这次下载的 HTML。直接打开远程地址会重新发请求，外部 JS 也可能发生变化。日常登录请用启动器。HTTP 仍会暴露站点、请求路径、登录名和会话标识等信息。页面校验无法证明远程主机身份，无法阻止断网或转发。请保护好 GitHub 账号、发布设备和本机环境。
 
 ## 登录页如何绑定后续文件
 

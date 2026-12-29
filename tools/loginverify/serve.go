@@ -56,7 +56,7 @@ func localApp(host string, upstream *url.URL, cache snapshot, manifest *Manifest
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		// 服务器的输入永远不能成为本机源的可执行脚本、HTML、重定向或 Cookie。
-		if r.Method == "POST" || name == "/ws" || name == "/user/daily-code" {
+		if r.Method == "POST" || name == "/ws" {
 			if !allowedRequest(r, localOrigin) {
 				http.Error(w, "request not allowed", http.StatusForbidden)
 				return
@@ -146,9 +146,6 @@ func assetType(name string) string {
 
 func allowedRequest(r *http.Request, origin string) bool {
 	name := r.URL.Path
-	if name == "/user/daily-code" {
-		return r.Method == "GET" && r.Header.Get("Upgrade") == "" && r.URL.RawQuery == ""
-	}
 	if r.Header.Get("Origin") != origin {
 		return false
 	}

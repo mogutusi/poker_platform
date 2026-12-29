@@ -1,19 +1,19 @@
 {
   "version": 1,
-  "build": "tHA8nug2KM-ZI2xbgL1NK",
-  "issued_at": "2026-12-29T03:29:22.251Z",
-  "expires_at": "2027-01-05T03:29:22.251Z",
+  "build": "hpDS0-emPeOCHDFNiolJk",
+  "issued_at": "2026-12-29T03:59:25.181Z",
+  "expires_at": "2027-01-05T03:59:25.181Z",
   "entries": [
     {
       "path": "/",
-      "size": 14758,
-      "sha256": "049ece9758978398c9c75f275c3828cb0e7cee40961860de1364bab49b498716",
+      "size": 13630,
+      "sha256": "e73ee6beeae42482cca7e8c480b81d93adbbc1ef3b46643823035fcd96f33c25",
       "type": "html"
     },
     {
       "path": "/",
       "size": 4731,
-      "sha256": "ad0efbd9bd77c472bd254148209a229fd0c7b157f2b65a6349d1d21430593443",
+      "sha256": "b6ee62496943fde4acb61dc1ed263ed294bf035dc5ad608fd849e65a53870fa3",
       "type": "rsc"
     },
     {
@@ -125,9 +125,9 @@
       "type": "asset"
     },
     {
-      "path": "/_next/static/chunks/app/page-8b46ae78ede13d9a.js",
-      "size": 20768,
-      "sha256": "f7c86af34ec2935ae5735e60da57b16fb6dd7af345fce1919eec07df37cbd0f6",
+      "path": "/_next/static/chunks/app/page-40738916f96dc3ec.js",
+      "size": 16847,
+      "sha256": "e74be2db1455a4f72bf1ca800b985e46172e77eb6103c60ed834561035f05b77",
       "type": "asset"
     },
     {
@@ -197,9 +197,21 @@
       "type": "asset"
     },
     {
-      "path": "/_next/static/css/58e9c40d96e729ec.css",
-      "size": 100804,
-      "sha256": "ce96d86dd021e2a86b08137fa1b1d60de14bf1174017933df899064a136d1200",
+      "path": "/_next/static/css/0e9b3364e0be3388.css",
+      "size": 100348,
+      "sha256": "df42446f7602281f8ce566569c137409b7752787e2348718fcab1c63ad4b376b",
+      "type": "asset"
+    },
+    {
+      "path": "/_next/static/hpDS0-emPeOCHDFNiolJk/_buildManifest.js",
+      "size": 814,
+      "sha256": "7d8d912dd567deb9ef8f171f9b947cb8da94560ab08936847f9dbb6035a0a1bc",
+      "type": "asset"
+    },
+    {
+      "path": "/_next/static/hpDS0-emPeOCHDFNiolJk/_ssgManifest.js",
+      "size": 80,
+      "sha256": "678f6ce2cb80b1fe72fc67e7412be6e2ab6ada083111b64f7c40d35e3cba5e00",
       "type": "asset"
     },
     {
@@ -278,18 +290,6 @@
       "path": "/_next/static/media/table-room.9c1ade0f.jpg",
       "size": 648567,
       "sha256": "de9efc9af7babd5254afb8420f9eb71faefddd0addb22aa879b573439f2eee48",
-      "type": "asset"
-    },
-    {
-      "path": "/_next/static/tHA8nug2KM-ZI2xbgL1NK/_buildManifest.js",
-      "size": 814,
-      "sha256": "7d8d912dd567deb9ef8f171f9b947cb8da94560ab08936847f9dbb6035a0a1bc",
-      "type": "asset"
-    },
-    {
-      "path": "/_next/static/tHA8nug2KM-ZI2xbgL1NK/_ssgManifest.js",
-      "size": 80,
-      "sha256": "678f6ce2cb80b1fe72fc67e7412be6e2ab6ada083111b64f7c40d35e3cba5e00",
       "type": "asset"
     },
     {
@@ -613,49 +613,49 @@
     {
       "path": "/game",
       "size": 9705,
-      "sha256": "bbd7e465ea76764cd9d7dc061079bf4c5c644249ef7178f8d48b653477f47c02",
+      "sha256": "834e44d56d1234fca0ef701aa48c359c5446985763a39063851b8798ab605de6",
       "type": "html"
     },
     {
       "path": "/game",
       "size": 5366,
-      "sha256": "60c2d3c129ac3c819406bd48df19748fc7937451bf431bbf977fba61edc0a70f",
+      "sha256": "4e438e578d0b184e72da21a1b3f05c861d399b435653a2a246ba1fd9ec4fe42c",
       "type": "rsc"
     },
     {
       "path": "/history",
       "size": 8825,
-      "sha256": "242e3e0d34ce967a29dd7917fa804a0ee4ffdeae9f281c717c9710933fe69df7",
+      "sha256": "08b1075dbf417086ddea364d4758c24a67eb8b26547f09b8bc8c9428c76589f1",
       "type": "html"
     },
     {
       "path": "/history",
       "size": 5057,
-      "sha256": "46ddb3c2a73edc9fc80720795ed995680ec1a6ef7fc8836db4b360fdeac21b9d",
+      "sha256": "d45201b9384f0ebc7e743c4120370aee8e2bba9526d1836b8a4bcc81bdcc427c",
       "type": "rsc"
     },
     {
       "path": "/leaderboard",
       "size": 9230,
-      "sha256": "e274ed9c5157463630affa53f658d4f5387f9f87eee57f998dc846e8f079cbad",
+      "sha256": "9fb0c2fbfad8d404e0ab5f52fa46cfdc8631c7b277bd1fade0efd90bcc9533cf",
       "type": "html"
     },
     {
       "path": "/leaderboard",
       "size": 5257,
-      "sha256": "135a95b4c54a60f901a0e122ac3f3e382d2133390a7143dcdce5cb9a3ab73df0",
+      "sha256": "45bb24687374016c4e321d0364094ed165dfb3d40ecc8b2453f277b57667cfc1",
       "type": "rsc"
     },
     {
       "path": "/lobby",
       "size": 24656,
-      "sha256": "b533f60aa9eba318f20eb427e8044fd7829bab04cce886d6d137a4bf9bd46f1f",
+      "sha256": "3299f300390461a7d3e04e0191fac820e3e7ac94789eb8139749d35e97783d97",
       "type": "html"
     },
     {
       "path": "/lobby",
       "size": 5324,
-      "sha256": "c168c4a7778e98e6c8677ada30d67ae07e07d1cc9e76d0c640ffd01940ed0ffc",
+      "sha256": "6b3394bfb9c473bb07150f8cb9acad0e850010a504ad700211debae2af1e4fd0",
       "type": "rsc"
     },
     {
@@ -787,13 +787,13 @@
     {
       "path": "/settings",
       "size": 47780,
-      "sha256": "396f38fa1ea617228d0f00738276489c72a87d277e4ca07d271e3a9fdac2c836",
+      "sha256": "13b74945e7733f60242450695bf1639eea37128430e7c373c8a59fb7e89056cd",
       "type": "html"
     },
     {
       "path": "/settings",
       "size": 5291,
-      "sha256": "ed1ccb080a0a8aeebdc229f8c12d361af4c820358512c7f23fc2daa98a9e5285",
+      "sha256": "0b49d2c1c8c80895ad8a4a77fe04f652e48afb2df13c75699e6d13c52b764ebe",
       "type": "rsc"
     },
     {
@@ -835,25 +835,25 @@
     {
       "path": "/stats",
       "size": 9073,
-      "sha256": "04fae548f1c2b88c65ba1def5931a4c7790ecdd98bbe231e572845cd406c764d",
+      "sha256": "8f80204f9800436c7dc23a5e3bff9bde3da51d10c12e855685cc35e5a2ce8684",
       "type": "html"
     },
     {
       "path": "/stats",
       "size": 5187,
-      "sha256": "dbc44d0c016fc8b0cb9c97da500eae67b9123794398cba7bda2d041d9bbc35cb",
+      "sha256": "8f85037411c0e73420d13d753394be406b411a705a696241e91ee3e63d414be7",
       "type": "rsc"
     },
     {
       "path": "/wallet",
       "size": 12683,
-      "sha256": "cb2a3645713025113c453c7d30835e423c59dab84de69b8fa9fe7b44582c376f",
+      "sha256": "39020701610f2f969c93b006891bfbf05ffdd02122c8b88c64452f9d48199d24",
       "type": "html"
     },
     {
       "path": "/wallet",
       "size": 5237,
-      "sha256": "dfe1d10d893a23e122ba035ec8010b5953957f2ce0ac332c9d6656073224e95b",
+      "sha256": "47c7e2c9b590aba07726a197645a1e5a2add17254f9d2f52bb5311ccca6cd86d",
       "type": "rsc"
     }
   ]
