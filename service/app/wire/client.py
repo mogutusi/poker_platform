@@ -41,6 +41,7 @@ class SetUserStatus(ClientMessage):
     status: UserStatus  # 请求的新状态
     seat: int | None = None  # 涉及就座时的目标座位
     config_version: int = Field(default=0, ge=0, strict=True)
+    cancel_sit_out: bool = Field(default=False, strict=True)
 
 
 class TransferHost(ClientMessage):
@@ -117,6 +118,11 @@ class SetAutoNext(ClientMessage):
     enabled: bool  # 主持人局间设置自动下一手
 
 
+class SetPaused(ClientMessage):
+    type: Literal["set_paused"] = "set_paused"
+    paused: bool = Field(strict=True)
+
+
 class NextHandVote(ClientMessage):
     # 「下一手」(0117):该打的人全点了就立刻开。
     type: Literal["next_hand_vote"] = "next_hand_vote"
@@ -177,6 +183,7 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
     RitVote,
     SetSevenDeuce,
     SetAutoNext,
+    SetPaused,
     TransferHost,
     NextHandVote,
     ExtendNextHand,
@@ -189,7 +196,7 @@ CLIENT_MESSAGES: tuple[type[ClientMessage], ...] = (
 
 _ClientMessageUnion = Annotated[
     Union[
-        SitDown, BuyIn, SetUserStatus, TransferHost, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote, SetBuyInLimits
+        SitDown, BuyIn, SetUserStatus, TransferHost, SetSmallBlind, SetBuyIn, LeaveRoom, StartHand, PlayerAction, OpenFreeEntryVote, VoteFreeEntry, JoinRoom, DirectMessage, DMMarkRead, RitVote, SetSevenDeuce, SetAutoNext, SetPaused, NextHandVote, ExtendNextHand, ShowCards, RabbitHunt, BustChoice, SendEmote, SetBuyInLimits
     ],
     Field(discriminator="type"),
 ]
@@ -210,7 +217,10 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
         case BuyIn():
             return commands.BuyIn(origin=origin, seat=msg.seat, amount=msg.amount, expected_points=msg.expected_points)
         case SetUserStatus():
-            return commands.SetUserStatus(origin=origin, status=msg.status, seat=msg.seat, config_version=msg.config_version)
+            return commands.SetUserStatus(
+                origin=origin, status=msg.status, seat=msg.seat,
+                config_version=msg.config_version, cancel_sit_out=msg.cancel_sit_out,
+            )
         case TransferHost():
             return commands.TransferHost(origin=origin, target=msg.target)
         case SetSmallBlind():
@@ -244,6 +254,8 @@ def to_command(msg: ClientMessage, origin: str, now: datetime) -> Command:
             return commands.SetSevenDeuce(origin=origin, enabled=msg.enabled)
         case SetAutoNext():
             return commands.SetAutoNext(origin=origin, enabled=msg.enabled)
+        case SetPaused():
+            return commands.SetPaused(origin=origin, paused=msg.paused)
         case NextHandVote():
             return commands.NextHandVote(origin=origin, started_at=now)
         case ExtendNextHand():

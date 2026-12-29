@@ -67,6 +67,9 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
   const gameStarted = state.handStatus !== null
   const isReady = me?.status === "ready_to_play" || me?.status === "playing"
   const sittingOut = me?.status === "sitting_out"
+  const request = state.sitOutRequest
+  const busy = request !== null && request !== "failed"
+  const scheduled = state.sittingOutNext
   const allReady = canStartHand(state)
   /** 能看兔子牌:这手公共牌没发满就结束了(都弃了),还没人点过 */
   const canRabbit = !gameStarted && state.players.length > 0 && state.board.length < 5 && state.rabbit === null
@@ -144,28 +147,37 @@ export default function TableControls({ state, boardDone, readyPlayers, showingS
         )}
 
         {/* 两手之间的倒计时:下一手 / +10 秒 */}
-        {!gameStarted && state.nextHand && <NextHandBar nextHand={state.nextHand} me={state.me} />}
+        {!gameStarted && !state.paused && state.nextHand && <NextHandBar nextHand={state.nextHand} me={state.me} />}
 
         {/* 表情(0126):坐着才能发 */}
         {me && <MemePicker onHiddenChange={onHiddenChange} />}
 
-        {/* 暂离:之后的手不发我牌,倒计时也不等我 */}
+        {/* 局中仅切换下一手的暂离预约，保留本手行动资格。 */}
         {me && (
           <button
             type="button"
             data-testid="sit-out-toggle"
-            onClick={() => setSittingOut(!sittingOut, me.seat_position)}
-            title={sittingOut ? "回来接着打" : "暂离:之后的手先不发我牌"}
+            onClick={() => setSittingOut(!sittingOut && !scheduled, me.seat_position)}
+            disabled={busy || state.connection !== "open" || me.status === "offline"}
+            aria-live="polite"
+            title={scheduled ? "取消暂离，下一手继续参与" : sittingOut ? "回来接着打" : "暂离后不参与下一手，本手仍需正常操作"}
             className={cn(
-              "h-10 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold sm:px-3",
-              sittingOut ? "border-amber-400/60 bg-amber-500/15 text-amber-200" : "border-line bg-panel/80 text-muted-foreground hover:text-ink",
+              "h-10 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold disabled:cursor-not-allowed sm:px-3",
+              sittingOut || scheduled || busy ? "border-amber-400/60 bg-amber-500/15 text-amber-200 enabled:hover:bg-amber-500/25" : "border-line bg-panel/80 text-muted-foreground hover:text-ink",
             )}
           >
-            {sittingOut ? "回来" : "暂离"}
+            {request === "cancelling" ? "取消中…" : scheduled ? (
+              <>
+                <span className="block text-[10px] leading-3">本手后暂离</span>
+                <span className="block underline underline-offset-2">取消暂离</span>
+              </>
+            ) : request === "returning" ? "正在回来…" : request === "sent" ? "暂离请求已发送" : sittingOut ? "回来" : "暂离"}
           </button>
         )}
+        {me && request === "failed" && <span role="alert" className="text-xs text-[#ff9aa2]">未发出，请重试</span>}
+        {me && sittingOut && !busy && <span role="status" className="text-xs text-amber-200">已暂离</span>}
 
-        {me && !gameStarted && !state.nextHand && !sittingOut && (
+        {me && !gameStarted && !state.paused && !state.nextHand && !sittingOut && !busy && (
           <>
             {!isReady ? (
               <button

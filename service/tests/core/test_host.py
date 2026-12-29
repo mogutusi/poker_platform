@@ -3,14 +3,15 @@
 import pytest
 
 from app.core.commands import (
-    Cleanup, Connect, Disconnect, JoinRoom, LeaveRoom, NextHandDue, RoomCreate, SetAutoNext,
-    SetBuyIn, SetBuyInLimits, SetSevenDeuce, SetSmallBlind, SetUserStatus, StartHand, TransferHost,
+    BuyIn, Cleanup, Connect, Disconnect, ExtendNextHand, JoinRoom, LeaveRoom, NextHandDue, NextHandVote,
+    RoomCreate, SetAutoNext, SetBuyIn, SetBuyInLimits, SetPaused, SetSevenDeuce, SetSmallBlind,
+    SetUserStatus, SitDown, StartHand, TransferHost,
 )
 from app.core.domain import NextHand, World
 from app.core.enums import PlayerActionType, UserStatus
 from app.core.errors import ErrorCode
 from app.core.events import Broadcast, NextHandTimer, Personal
-from app.wire.server import HostChanged, RoomConfigChanged, StateSnapshot
+from app.wire.server import HostChanged, RoomConfigChanged, StateSnapshot, TablePauseChanged
 from tests.builders import DECK, T0, act, make_table, run, seat
 
 
@@ -137,3 +138,85 @@ def test_start_waits_only_for_online_funded_active_seats():
     _ok(world, SetUserStatus("C", UserStatus.READY_TO_PLAY))
     _ok(world, StartHand("B", 1, T0, list(DECK)))
     assert {p.nickname for p in world.rooms["r1"].hand.players} == {"A", "B", "C"}
+
+
+def test_only_current_host_can_pause_or_resume_and_first_hand_still_needs_start():
+    world = make_table({0: seat("A", 100), 1: seat("B", 100)})
+    world.rooms["r1"].next_hand_delay = 15
+    assert run(world, SetPaused("missing", True))[2].code is ErrorCode.NOT_IN_ROOM
+    assert run(world, SetPaused("B", True))[2].code is ErrorCode.NOT_ROOM_HOST
+    assert _ok(world, SetPaused("A", True)) == [Broadcast(room="r1", msg=TablePauseChanged(paused=True))]
+    assert _ok(world, SetPaused("A", True)) == []
+    for cmd in (StartHand("A", 0, T0), StartHand("B", 1, T0), NextHandVote("B", T0), ExtendNextHand("A")):
+        assert run(world, cmd)[2].code is ErrorCode.TABLE_PAUSED
+    assert _snap(_ok(world, _join("W", 3))).paused
+    _ok(world, TransferHost("A", "W"))
+    assert run(world, SetPaused("A", False))[2].code is ErrorCode.NOT_ROOM_HOST
+    assert _ok(world, SetPaused("W", False)) == [Broadcast(room="r1", msg=TablePauseChanged(paused=False))]
+    snap = _snap(_ok(world, Connect(None, "A")))
+    assert not snap.paused and snap.next_hand is None and snap.auto_next
+    assert not snap.require_manual_start and snap.config_version == 0
+    assert all(s.status is UserStatus.READY_TO_PLAY for s in snap.seats)
+    _ok(world, StartHand("B", 1, T0, list(DECK)))
+
+
+@pytest.mark.parametrize("resume_during_hand", [True, False])
+def test_pause_during_hand_does_not_touch_play_or_reconnect(resume_during_hand):
+    world = make_table({0: seat("A", 100), 1: seat("B", 100)})
+    world.rooms["r1"].next_hand_delay = 12
+    _ok(world, StartHand("A", 0, T0, list(DECK)))
+    before = _snap(_ok(world, Connect(None, "A")))
+    assert run(world, SetPaused("B", True))[2].code is ErrorCode.NOT_ROOM_HOST
+    assert _ok(world, SetPaused("A", True)) == [Broadcast(room="r1", msg=TablePauseChanged(paused=True))]
+    assert _snap(_ok(world, Connect(None, "A"))) == before.model_copy(update={"paused": True})
+    assert _hosts(_ok(world, Disconnect(None, "A"))) == ["B"]
+    after = _snap(_ok(world, Connect(None, "A")))
+    assert after.paused and after.host == "B" and after.turn_id == before.turn_id
+    assert run(world, SetPaused("A", False))[2].code is ErrorCode.NOT_ROOM_HOST
+    if resume_during_hand:
+        assert _ok(world, SetPaused("B", False)) == [Broadcast(room="r1", msg=TablePauseChanged(paused=False))]
+    actor = after.players[after.acting_position].nickname
+    _, events, err = act(world, origin=actor, action=PlayerActionType.FOLD)
+    assert err is None and world.rooms["r1"].hand is None
+    if not resume_during_hand:
+        assert not any(isinstance(e, NextHandTimer) for e in events)
+        assert world.rooms["r1"].next_hand is None
+        events = _ok(world, SetPaused("B", False))
+    timer, = [e for e in events if isinstance(e, NextHandTimer)]
+    assert timer.active and timer.set_seconds == 12 and timer.votes == ()
+
+
+def test_paused_roster_changes_do_not_start_countdown_and_rule_change_still_needs_ready():
+    world = make_table({0: seat("A", 100), 1: seat("B", 100)})
+    room = world.rooms["r1"]
+    room.next_hand_delay = 15
+    room.hand_seq = 2
+    _ok(world, SetPaused("A", True))
+    for cmd in (
+        _join("C", 3), SitDown("C", 2), BuyIn("C", 2, 100),
+        SetUserStatus("B", UserStatus.SITTING_OUT), SetUserStatus("B", UserStatus.SITTING_IN),
+        Disconnect(None, "B"), Connect(None, "B"), LeaveRoom("C"), LeaveRoom("A"),
+    ):
+        assert not any(isinstance(e, NextHandTimer) for e in _ok(world, cmd))
+        assert world.rooms["r1"].paused and world.rooms["r1"].next_hand is None
+    assert world.rooms["r1"].host == "B"
+    _ok(world, _join("D", 4))
+    _ok(world, SitDown("D", 0))
+    _ok(world, BuyIn("D", 0, 100))
+    _ok(world, SetSmallBlind("B", 5))
+    assert world.rooms["r1"].paused
+    _ok(world, SetPaused("B", False))
+    snap = _snap(_ok(world, Connect(None, "D")))
+    assert not snap.paused and snap.auto_next and snap.require_manual_start
+    assert snap.config_version == 1 and snap.next_hand is None
+    assert run(world, StartHand("B", 1, T0))[2].code is ErrorCode.NOT_READY
+
+
+def test_pause_preserves_manual_only_mode():
+    world = make_table({0: seat("A", 100), 1: seat("B", 100)})
+    world.rooms["r1"].hand_seq = 2
+    _ok(world, SetPaused("A", True))
+    _ok(world, SetPaused("A", False))
+    snap = _snap(_ok(world, Connect(None, "B")))
+    assert not snap.auto_next and snap.next_hand is None
+    _ok(world, StartHand("B", 1, T0, list(DECK)))

@@ -34,19 +34,26 @@ def next_hand_event(work: Work, room: Room, **kw: object) -> NextHandTimer:
     )
 
 
+def cancel_next_hand(work: Work, room: Room) -> list[Event]:
+    if room.next_hand is None:
+        return []
+    event = next_hand_event(work, room, active=False)
+    # 丢弃本轮投票。恢复时 open_next_hand 分配新 token，已入队的到期命令也会失效。
+    room.next_hand = None
+    return [event]
+
+
 def refresh_next_hand(work: Work, room: Room) -> list[Event]:
     # 两手之间「谁能打」变了(0117):
     #   在倒计时、能打的不够两个了 → 收起(各自 Ready + Start);
     #   在倒计时、名单变了 → 广播新名单(剩余时间不变);全员都点过「下一手」→ 不等了(交给下一次点或到点)
     #   没在倒计时、打过至少一手、现在够两个人(比如筹码刚批下来)→ 开一轮倒计时
-    if room.hand is not None or room.next_hand_delay <= 0 or room.require_manual_start:
+    if room.hand is not None or room.paused or room.next_hand_delay <= 0 or room.require_manual_start:
         return []
     eligible = next_eligible(room)
     if room.next_hand is not None:
         if len(eligible) < 2:
-            ev = next_hand_event(work, room, active=False)
-            room.next_hand = None
-            return [ev]
+            return cancel_next_hand(work, room)
         return [next_hand_event(work, room)]
     if room.hand_seq > 0 and len(eligible) >= 2:
         return open_next_hand(work, room)
@@ -55,7 +62,7 @@ def refresh_next_hand(work: Work, room: Room) -> list[Event]:
 
 def open_next_hand(work: Work, room: Room) -> list[Event]:
     # 一手结束:够两个人能打就开始倒计时(房间配置 next_hand_delay 秒;0 = 不自动,旧行为:各自 Ready + Start)。
-    if room.require_manual_start or room.next_hand_delay <= 0 or len(next_eligible(room)) < 2:
+    if room.paused or room.require_manual_start or room.next_hand_delay <= 0 or len(next_eligible(room)) < 2:
         room.next_hand = None
         return []
     room.next_hand_token += 1
@@ -68,6 +75,8 @@ def extend_next_hand(work: Work, cmd: ExtendNextHand) -> ReduceResult:
     nick = cmd.origin
     if room is None or nick is None or nick not in room.users_in_room:
         return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
+    if room.paused:
+        return [], Err(ErrorCode.TABLE_PAUSED, "主持人已暂停开局")
     if room.next_hand is None or room.hand is not None:
         return [], Err(ErrorCode.NO_HAND, "现在没有在等下一手")
     if seat_of(room, nick) is None:

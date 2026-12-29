@@ -48,6 +48,8 @@ def start_hand(work: Work, cmd: StartHand) -> ReduceResult:
     room = work.room
     if room is None:
         return [], Err(ErrorCode.NOT_IN_ROOM, "StartHand:发起人不在任何房间")
+    if room.paused:
+        return [], Err(ErrorCode.TABLE_PAUSED, "主持人已暂停开局")
     if room.status is not RoomStatus.PENDING_START or room.hand is not None:
         return [], Err(ErrorCode.HAND_IN_PROGRESS, "已有手牌进行中")
     if room.next_hand is not None:
@@ -537,6 +539,8 @@ def next_hand_vote(work: Work, nick: str | None, started_at: datetime) -> Reduce
     room = work.room
     if room is None or nick is None or nick not in room.users_in_room:
         return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在房间里")
+    if room.paused:
+        return [], Err(ErrorCode.TABLE_PAUSED, "主持人已暂停开局")
     if room.next_hand is None or room.hand is not None:
         return [], Err(ErrorCode.NO_HAND, "现在没有在等下一手")
     eligible = next_eligible(room)
@@ -552,7 +556,7 @@ def next_hand_due(work: Work, cmd: NextHandDue) -> ReduceResult:
     room = work.room
     if room is None or work.room_name != cmd.room or room.next_hand is None or room.next_hand.token != cmd.token:
         return [], None  # 过期(已开局 / 又开了新一轮倒计时)→ 忽略
-    if room.hand is not None:
+    if room.paused or room.hand is not None:
         room.next_hand = None
         return [], None
     return _auto_start(work, room, cmd.started_at), None

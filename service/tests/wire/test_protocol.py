@@ -43,6 +43,7 @@ def _broadcast_samples() -> list[S.ServerMessage]:
         S.UserLeft(nickname="A", seat_position=0),
         S.PlayerBoughtIn(nickname="A", seat_position=0, amount=64, seat_points=64),
         S.RoomConfigChanged(small_blind=5, big_blind=10, buy_in=200),
+        S.TablePauseChanged(paused=True),
         S.FreeEntryVoteUpdated(candidates=("D",), voters=("A", "B"), approvals=("A",)),
         S.FreeEntryVoteClosed(passed=True, waived=("D",)),
         S.EmoteShown(nickname="A", emote="poker-face"),
@@ -103,7 +104,7 @@ def test_error_message_from_err_preserves_code_and_detail():
     assert em.detail == "seat 3"
     assert em.model_dump(mode="json") == {
         "type": "error", "code": "SEAT_TAKEN", "detail": "seat 3",
-        "rejected_turn_id": None, "rejected_buy_in": False,
+        "rejected_turn_id": None, "rejected_buy_in": False, "rejected_sit_out": False,
     }
 
 
@@ -116,8 +117,12 @@ def test_parse_and_to_command_maps_every_client_message():
          commands.SetUserStatus(origin="A", status=UserStatus.READY_TO_PLAY, seat=None)),
         ('{"type":"set_user_status","status":"sitting_in","seat":2}',
          commands.SetUserStatus(origin="A", status=UserStatus.SITTING_IN, seat=2)),
+        ('{"type":"set_user_status","status":"sitting_in","seat":2,"cancel_sit_out":true}',
+         commands.SetUserStatus(origin="A", status=UserStatus.SITTING_IN, seat=2, cancel_sit_out=True)),
         ('{"type":"set_small_blind","amount":5}', commands.SetSmallBlind(origin="A", amount=5)),
         ('{"type":"set_buy_in","amount":200}', commands.SetBuyIn(origin="A", amount=200)),
+        ('{"type":"set_paused","paused":true}', commands.SetPaused(origin="A", paused=True)),
+        ('{"type":"set_paused","paused":false}', commands.SetPaused(origin="A", paused=False)),
         ('{"type":"leave_room"}', commands.LeaveRoom(origin="A")),
         ('{"type":"start_hand","seat":0}', commands.StartHand(origin="A", seat=0, started_at=_NOW, deck=None)),
         ('{"type":"player_action","turn_id":"t1","action":"bet","bet_amount":10}',
@@ -172,6 +177,7 @@ def test_client_registry_covered_by_to_command():
         C.SendEmote: C.SendEmote(emote="poker-face"),
         C.SetBuyInLimits: C.SetBuyInLimits(buy_in_min=2000, buy_in_max=10000),
         C.SetAutoNext: C.SetAutoNext(enabled=False),
+        C.SetPaused: C.SetPaused(paused=True),
         C.TransferHost: C.TransferHost(target="B"),
         C.ExtendNextHand: C.ExtendNextHand(),
         C.ShowCards: C.ShowCards(cards=(0,)),

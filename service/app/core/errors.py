@@ -12,6 +12,7 @@ class ErrorCode(StrEnum):
     NOT_IN_ROOM = "NOT_IN_ROOM"  # 命令要求先在房间内
     NOT_ROOM_HOST = "NOT_ROOM_HOST"
     HOST_UNAVAILABLE = "HOST_UNAVAILABLE"
+    TABLE_PAUSED = "TABLE_PAUSED"  # 主持已暂停开局
     STALE_CONFIG = "STALE_CONFIG"
     SEAT_TAKEN = "SEAT_TAKEN"  # SitDown/BuyIn 到已占用座位
     NOT_YOUR_SEAT = "NOT_YOUR_SEAT"  # 操作了不属于自己的座位

@@ -22,6 +22,7 @@ from app.core.commands import (
     SetAutoNext,
     SetBuyIn,
     SetBuyInLimits,
+    SetPaused,
     SetSevenDeuce,
     SetSmallBlind,
     SetUserStatus,
@@ -55,6 +56,7 @@ from app.core.handlers.room import (
     set_auto_next,
     set_buy_in,
     set_buy_in_limits,
+    set_paused,
     set_seven_deuce,
     set_small_blind,
 )
@@ -145,6 +147,8 @@ def _dispatch(work: Work, cmd: Command) -> ReduceResult:
             return set_seven_deuce(work, cmd)
         case SetAutoNext():
             return set_auto_next(work, cmd)
+        case SetPaused():
+            return set_paused(work, cmd)
         case GrantChips():
             return grant(cmd)
         case NextHandVote():

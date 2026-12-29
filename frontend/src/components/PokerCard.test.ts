@@ -32,6 +32,18 @@ function render(rank: Card['rank'], suit: Card['suit'], isHidden = false, size: 
 }
 
 describe('黑桃 10 的角标', () => {
+  it('普通公共牌完整显示四角，修补花色和牌图使用同样的缩放方式', () => {
+    for (const card of [
+      { rank: '10', suit: 'spades' }, { rank: 'K', suit: 'hearts' },
+    ] as const) {
+      const markup = renderToStaticMarkup(createElement(PokerCard, {
+        card: { ...card, value: 0 }, fit: 'contain',
+      }))
+      expect(markup).toContain('object-contain')
+      expect(markup).toContain('preserveAspectRatio="xMidYMid meet"')
+    }
+  })
+
   it.each(['md', 'lg'] as const)('%s 正面只补一个旋转后的黑桃，扣牌不透露牌面', (size) => {
     const ten = render('10', 'spades', false, size)
     expect(ten).toContain('rotate(180 149.5 230)')

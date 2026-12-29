@@ -196,7 +196,7 @@ export interface PlayerStats {
 
 // 排行榜仅使用公开的动作与结算汇总。个人接口中的底牌、组合、位置和逐手记录不属于排行榜。
 export type BaseMetric = keyof PlayerStats['summary'] | 'bb_hands' | 'aggressive' | 'calls' | 'avg_think_seconds' | 'seven_deuce_wins'
-  | 'emotes' | 'emote_hands' | 'emotes_per_hand'
+  | 'emotes' | 'emotes_per_hand'
 export type RatioMetric = {
   [K in keyof PlayerStats['summary']]: PlayerStats['summary'][K] extends Ratio ? K : never
 }[keyof PlayerStats['summary']]

@@ -16,6 +16,7 @@ const TEXT: Record<ErrorCode, string> = {
   ALREADY_IN_ROOM: '你已经在另一个房间里,先离开那边',
   NOT_IN_ROOM: '你不在这个房间里',
   NOT_ROOM_HOST: '只有本桌主持人可以操作',
+  TABLE_PAUSED: '牌桌已暂停，请等待主持人恢复开局',
   HOST_UNAVAILABLE: '请选一位仍在本桌的在线成员',
   STALE_CONFIG: '房间规则已更新，请确认后重新准备',
   SEAT_TAKEN: '这个座位已经有人了',

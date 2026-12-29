@@ -36,6 +36,9 @@ export interface RoomState {
   /** 已进入的房间;null 表示还没 join_room 成功。 */
   room: string | null
   host: string | null
+  /** 主持人暂停下一手，不打断已经开始的手牌。 */
+  paused: boolean
+  pausePending: boolean
   configVersion: number
   requireManualStart: boolean
   /** 自己的昵称,由 /user/me 取得;用来判断哪个座位是我的。 */
@@ -61,6 +64,9 @@ export interface RoomState {
   turnId: string | null
   actionPending: boolean
   buyInPending: boolean
+  /** 本人已确认的局中暂离预约。撤销失败时保留，实际座位状态仍以服务器为准。 */
+  sittingOutNext: boolean
+  sitOutRequest: 'sent' | 'cancelling' | 'returning' | 'failed' | null
   /** 快照里的公共牌已经发出，重连时不要再等几秒动画。 */
   boardFromSnapshot: boolean
   players: PlayerView[]
@@ -141,6 +147,8 @@ export interface RoomState {
 const EMPTY: RoomState = {
   room: null,
   host: null,
+  paused: false,
+  pausePending: false,
   configVersion: 0,
   requireManualStart: false,
   me: null,
@@ -161,6 +169,8 @@ const EMPTY: RoomState = {
   turnId: null,
   actionPending: false,
   buyInPending: false,
+  sittingOutNext: false,
+  sitOutRequest: null,
   boardFromSnapshot: false,
   players: [],
   lastBet: 0,
@@ -269,7 +279,9 @@ export function clearBounty(): void {
 
 export function setConnection(connection: ConnectionState): void {
   // 新连接在收到服务器快照前不能沿用掉线前的行动资格。
-  set(connection === 'open' ? { connection } : { connection, turnId: null, turnStartedAt: null })
+  set(connection === 'open' ? { connection } : {
+    connection, turnId: null, turnStartedAt: null, sitOutRequest: null, pausePending: false,
+  })
 }
 
 export function markActionPending(): void {
@@ -278,6 +290,14 @@ export function markActionPending(): void {
 
 export function markBuyInPending(): void {
   set({ buyInPending: true })
+}
+
+export function markSitOutRequest(request: NonNullable<RoomState['sitOutRequest']>): void {
+  set({ sitOutRequest: request })
+}
+
+export function markPausePending(): void {
+  set({ pausePending: true })
 }
 
 /** 关掉结算面板。新一手开始时 hand_started 会自己清,这个是给用户手动关的。 */
@@ -314,7 +334,7 @@ export function retainedSeat(s: RoomState) {
 
 /** 同服务端 next_eligible。未买入、暂离与断线保座都不阻塞手动开局。 */
 export function canStartHand(s: RoomState): boolean {
-  if (s.handStatus !== null || s.nextHand || s.connection !== 'open') return false
+  if (s.paused || s.handStatus !== null || s.nextHand || s.connection !== 'open') return false
   const eligible = s.seats.filter((seat) =>
     seat.points > 0 && (seat.status === 'sitting_in' || seat.status === 'ready_to_play'))
   return eligible.length >= 2 && eligible.some((seat) => seat.nickname === s.me) &&
@@ -361,11 +381,13 @@ export function applyServerMessage(msg: ServerMessage): void {
         turnId: msg.turn_id,
         actionPending: false,
         buyInPending: false,
+        sittingOutNext: msg.sitting_out_next ?? false,
+        sitOutRequest: null,
         boardFromSnapshot: true,
         bustPrompt: msg.bust_remaining_ms == null ? null : {
           deadline: now + msg.bust_remaining_ms, adding: msg.bust_adding ?? false,
         },
-        nextHand: next?.active
+        nextHand: !msg.paused && next?.active
           ? { deadline: now + (next.remaining_ms ?? 0), votes: next.votes ?? [], eligible: next.eligible ?? [] }
           : null,
         myShowLock: null,
@@ -375,6 +397,8 @@ export function applyServerMessage(msg: ServerMessage): void {
         bounty: null,
         room: msg.room,
         host: msg.host,
+        paused: msg.paused ?? false,
+        pausePending: false,
         configVersion: msg.config_version ?? 0,
         requireManualStart: msg.require_manual_start ?? false,
         maxSeats: Math.min(MAX_TABLE_SEATS, msg.max_seats),
@@ -427,6 +451,8 @@ export function applyServerMessage(msg: ServerMessage): void {
       set({
         turnId: msg.turn_id,
         actionPending: false,
+        sittingOutNext: false,
+        sitOutRequest: null,
         boardFromSnapshot: false,
         roomStatus: 'hand_started',
         requireManualStart: false,
@@ -546,6 +572,7 @@ export function applyServerMessage(msg: ServerMessage): void {
       const settled = new Map(msg.stacks.map((x) => [x.nickname, x.points]))
       set({
         handStatus: null,
+        sittingOutNext: false,
         roomStatus: 'pending_start',
         actingPosition: null,
         turnId: null,
@@ -563,11 +590,16 @@ export function applyServerMessage(msg: ServerMessage): void {
       break
 
     case 'host_changed':
-      set({ host: msg.host })
+      set({ host: msg.host, pausePending: false })
+      break
+
+    case 'table_pause_changed':
+      set({ paused: msg.paused, pausePending: false, nextHand: msg.paused ? null : state.nextHand })
       break
 
     case 'user_left':
       set({
+        ...(msg.nickname === state.me && { sittingOutNext: false, sitOutRequest: null }),
         watchers: state.watchers.filter((n) => n !== msg.nickname),
         seats: state.seats.filter((s) => s.nickname !== msg.nickname),
       })
@@ -580,6 +612,7 @@ export function applyServerMessage(msg: ServerMessage): void {
       //   起身 → 观战:seat_position 为 null,要把他从 seats 里**移除**
       if (msg.seat_position === null) {
         set({
+          ...(msg.nickname === state.me && { sittingOutNext: false, sitOutRequest: null }),
           seats: state.seats.filter((s) => s.nickname !== msg.nickname),
           watchers: state.watchers.includes(msg.nickname) ? state.watchers : [...state.watchers, msg.nickname],
         })
@@ -601,7 +634,16 @@ export function applyServerMessage(msg: ServerMessage): void {
             // 新入座的人:筹码要等 player_bought_in 或下一次快照才知道,先记 0。
             { seat_position: msg.seat_position, nickname: msg.nickname, status: msg.status, points: 0, new_here: newHere },
           ]
-      set({ seats, watchers: state.watchers.filter((n) => n !== msg.nickname) })
+      set({
+        seats,
+        watchers: state.watchers.filter((n) => n !== msg.nickname),
+        ...(msg.nickname === state.me && {
+          sittingOutNext: msg.sitting_out_next ?? false,
+          // 结算先到时，可能先收到暂离生效，再收到取消后回桌的确认。
+          sitOutRequest: state.sitOutRequest === 'cancelling' && msg.status === 'sitting_out'
+            ? state.sitOutRequest : null,
+        }),
+      })
       break
     }
 
@@ -654,7 +696,7 @@ export function applyServerMessage(msg: ServerMessage): void {
 
     case 'next_hand_countdown':
       set({
-        nextHand: msg.active
+        nextHand: !state.paused && msg.active
           ? { deadline: Date.now() + (msg.remaining_ms ?? 0), votes: msg.votes ?? [], eligible: msg.eligible ?? [] }
           : null,
       })
@@ -721,6 +763,8 @@ export function applyServerMessage(msg: ServerMessage): void {
       set({
         actionPending: state.actionPending && msg.rejected_turn_id !== state.turnId,
         buyInPending: state.buyInPending && !msg.rejected_buy_in,
+        sitOutRequest: msg.rejected_sit_out ? null : state.sitOutRequest,
+        pausePending: false,
         lastError: { code: msg.code, detail: msg.detail ?? null },
       })
       break

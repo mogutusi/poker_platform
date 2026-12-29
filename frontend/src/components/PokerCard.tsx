@@ -23,7 +23,7 @@ function getCardFilename(card: Card): string {
 }
 
 // 这副牌的三张红桃人头牌在人物框里印了方块。用与牌图相同的
-// object-cover 坐标系绘制两个花色标记，牌背不渲染任何牌面信息。
+// 缩放坐标系绘制两个花色标记，牌背不渲染任何牌面信息。
 const heartCourt = {
   J: { box: '0 0 303 455', x: 83, y: 93, oppositeX: 213, oppositeY: 363 },
   Q: { box: '0 0 303 461', x: 84, y: 96, oppositeX: 214, oppositeY: 365 },
@@ -40,12 +40,12 @@ function HeartPip({ transform }: { transform: string }) {
 }
 
 // 10s.png 左上角漏印花色。按原图坐标只取右下角的小黑桃，绕牌心旋转半圈。
-function TenSpadesPip({ src }: { src: string }) {
+function TenSpadesPip({ src, aspect }: { src: string; aspect: string }) {
   return (
     <svg
       aria-hidden="true"
       viewBox="0 0 299 460"
-      preserveAspectRatio="xMidYMid slice"
+      preserveAspectRatio={aspect}
       className="pointer-events-none absolute inset-0 h-full w-full"
     >
       <g transform="rotate(180 149.5 230)">
@@ -88,13 +88,16 @@ interface PokerCardProps {
   isHidden?: boolean
   /** 牌面尺寸档位。 */
   size?: 'sm' | 'md' | 'lg'
+  /** 公共牌留出完整四角，印花补丁跟随同一套缩放。 */
+  fit?: 'cover' | 'contain'
   className?: string
   /** Inline style, e.g. the --dx offset the flop slide animation starts from. */
   style?: React.CSSProperties
 }
 
-export default function PokerCard({ card, isHidden = false, size = 'md', className, style }: PokerCardProps) {
+export default function PokerCard({ card, isHidden = false, size = 'md', fit = 'cover', className, style }: PokerCardProps) {
   const sizeClass = sizeClasses[size]
+  const aspect = fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'
   const src = isHidden ? `${CARDS_BASE}/back.png` : `${CARDS_BASE}/${getCardFilename(card)}`
   const smallFace = !isHidden && size === 'sm'
   const face = !isHidden && !smallFace && card.suit === 'hearts' && (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K')
@@ -114,15 +117,15 @@ export default function PokerCard({ card, isHidden = false, size = 'md', classNa
           data-card-face={!isHidden || undefined}
           src={src}
           alt={isHidden ? 'Card back' : `${card.rank} of ${card.suit}`}
-          className="h-full w-full object-cover object-center"
+          className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')}
         />
       )}
-      {!isHidden && !smallFace && card.rank === '10' && card.suit === 'spades' && <TenSpadesPip src={src} />}
+      {!isHidden && !smallFace && card.rank === '10' && card.suit === 'spades' && <TenSpadesPip src={src} aspect={aspect} />}
       {face && (
         <svg
           aria-hidden="true"
           viewBox={face.box}
-          preserveAspectRatio="xMidYMid slice"
+          preserveAspectRatio={aspect}
           className="pointer-events-none absolute inset-0 h-full w-full"
         >
           <HeartPip transform={`translate(${face.x} ${face.y})`} />

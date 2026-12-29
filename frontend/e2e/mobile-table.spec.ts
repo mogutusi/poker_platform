@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { joinTable, whoActs } from './helpers'
+import { joinTable } from './helpers'
 
 const screens = [[393, 665], [320, 568], [375, 720], [430, 820], [844, 390], [1280, 780]] as const
 
@@ -60,10 +60,19 @@ test('手机牌桌两种方向下五人和九人均可操作，座位互不遮�
     await expect(pages[0].getByTestId('pot-amount')).toBeVisible()
     await inspectTable(pages[0], 'playing', 9)
     // 结束这手并主动离桌，避免让后续用例里的同名测试玩家滞留在牌局中。
+    const folds = pages.map(p => p.getByRole('button', { name: 'Fold', exact: true, disabled: false }))
     for (let folded = 0; folded < users.length - 1; folded++) {
-      await expect.poll(async () => !!(await whoActs(pages))).toBe(true)
-      const player = await whoActs(pages)
-      await player!.getByRole('button', { name: 'Fold', exact: true }).click()
+      // 九个页面并行查找唯一能弃牌的玩家，等桌面收到弃牌广播再找下一位。
+      let actor = -1
+      await expect.poll(async () => {
+        const enabled = await Promise.all(folds.map(button => button.isVisible()))
+        actor = enabled.indexOf(true)
+        return enabled.filter(Boolean).length
+      }).toBe(1)
+      await folds[actor].click()
+      if (folded < users.length - 2) {
+        await expect(pages[0].locator('[data-fold-tag]')).toHaveCount(folded + 1)
+      }
     }
     await expect(pages[0].getByTestId('pot-amount')).toHaveCount(0)
     await Promise.all(pages.map(p => p.getByRole('button', { name: /离开牌桌/ }).click()))

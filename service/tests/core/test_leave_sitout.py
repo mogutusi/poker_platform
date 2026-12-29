@@ -342,14 +342,22 @@ def test_sitting_out_in_hand_defers_to_hand_end():
         button=0, status=HandStatus.RIVER, last_bet=0, acting_position=0,
         contributed={"A": 50, "B": 50}, flop=FLOP, turn=TURN, river=RIVER,
     )
-    world, events, err = run(world, SetUserStatus(origin="A", status=UserStatus.SITTING_OUT))
-    assert err is None and events == []  # 延到手尾,本手 PLAYING 不变、无即时事件
+    for _ in range(2):  # 重复请求只重复确认，不触发广播或换人
+        world, events, err = run(world, SetUserStatus(origin="A", status=UserStatus.SITTING_OUT, seat=1))
+        assert err is None
+        assert events == [Personal(nick="A", msg=UserStatusChanged(
+            nickname="A", status=UserStatus.PLAYING, seat_position=0, new_here=False, sitting_out_next=True,
+        ))]
+    # 迟到的取消准备与显式撤销暂离是不同的请求。
+    world, events, err = run(world, SetUserStatus(origin="A", status=UserStatus.SITTING_IN))
+    assert err is not None and err.code is ErrorCode.INVALID_STATUS_TRANSITION and events == []
     room = _room(world)
-    assert "A" in room.sitting_out_next
+    assert room.sitting_out_next == {"A"}
     assert room.users_in_room["A"] is UserStatus.PLAYING  # 本手仍在玩
     assert room.hand.players[0].status is PlayerStatus.ACTIVE  # 坐出不 fold
 
     world, _, err = act(world, origin="A", action=CHECK)
+    assert err is None
     world, events, err = act(world, origin="B", action=CHECK)  # river 关 → 摊牌
     assert err is None
     room = _room(world)
@@ -358,12 +366,56 @@ def test_sitting_out_in_hand_defers_to_hand_end():
     assert room.users_in_room["B"] is UserStatus.SITTING_IN
     assert "A" in world.users and room.seats[0] is not None  # 坐出 ≠ 离桌:留座留账号
     assert room.sitting_out_next == set()  # 已清
+    assert Broadcast(room="r1", msg=UserStatusChanged(
+        nickname="A", status=UserStatus.SITTING_OUT, seat_position=0, new_here=False, sitting_out_next=False,
+    )) in events
     # B 三条 K 胜 → 收池 100;A 留剩余栈 50
     assert room.seats[1].points == 150 and room.seats[0].points == 50
 
 
+@pytest.mark.parametrize("status", [PlayerStatus.FOLDED, PlayerStatus.ALLIN])
+def test_sit_out_when_waiting_for_others_keeps_player_and_turn(status):
+    world = hand_world(
+        [player("A", 0 if status is PlayerStatus.ALLIN else 50, seat=2, status=status),
+         player("B", 50, seat=3), player("C", 50, seat=4)],
+        status=HandStatus.FLOP, flop=FLOP, acting_position=1,
+        contributed={"A": 50, "B": 50, "C": 50},
+    )
+    _room(world).seats[2].new_here = True
+    world, events, err = run(world, SetUserStatus(origin="A", status=UserStatus.SITTING_OUT))
+    assert err is None
+    assert events == [Personal(nick="A", msg=UserStatusChanged(
+        nickname="A", status=UserStatus.PLAYING, seat_position=2, new_here=True, sitting_out_next=True,
+    ))]
+    hand = _room(world).hand
+    assert hand.players[0].status is status and hand.acting_position == 1
+    world, events, err = run(world, SetUserStatus("A", UserStatus.SITTING_IN, seat=2, cancel_sit_out=True))
+    assert err is None and not _room(world).sitting_out_next
+    assert events == [Personal(nick="A", msg=UserStatusChanged(
+        nickname="A", status=UserStatus.PLAYING, seat_position=2, new_here=True, sitting_out_next=False,
+    ))]
+    assert _room(world).hand == hand
+
+
+def test_cancel_sit_out_requires_own_pending_request_and_cannot_unready():
+    cancel = SetUserStatus("A", UserStatus.SITTING_IN, seat=0, cancel_sit_out=True)
+    world = make_table({0: seat("A", 100), 1: seat("B", 100)})
+    assert run(world, cancel)[2].code is ErrorCode.INVALID_STATUS_TRANSITION
+    assert _room(world).users_in_room["A"] is UserStatus.READY_TO_PLAY
+    world = hand_world([player("A", 90, seat=0), player("B", 90, seat=1)],
+                       contributed={"A": 10, "B": 10}, status=HandStatus.FLOP, flop=FLOP)
+    assert run(world, SetUserStatus("B", UserStatus.SITTING_OUT))[2] is None
+    assert run(world, cancel)[2].code is ErrorCode.INVALID_STATUS_TRANSITION
+    assert run(world, SetUserStatus("A", UserStatus.SITTING_OUT))[2] is None
+    wrong = SetUserStatus("A", UserStatus.SITTING_IN, seat=1, cancel_sit_out=True)
+    assert run(world, wrong)[2].code is ErrorCode.NOT_YOUR_SEAT
+    assert _room(world).sitting_out_next == {"A", "B"}
+    assert run(world, cancel)[2] is None
+    assert _room(world).sitting_out_next == {"B"}
+
+
 def test_sitting_out_in_hand_rejects_non_sitting_out_target():
-    # 局中(PLAYING)只接受 SITTING_OUT 延迟;请求 READY_TO_PLAY 等其它目标 → INVALID_STATUS_TRANSITION
+    # 局中(PLAYING)可预约或撤销暂离；请求 READY_TO_PLAY 等其它目标 → INVALID_STATUS_TRANSITION
     world = hand_world(
         [player("A", 100, seat=0), player("B", 100, seat=1)],
         status=HandStatus.FLOP, last_bet=0, acting_position=0, contributed={"A": 2, "B": 2}, flop=FLOP,

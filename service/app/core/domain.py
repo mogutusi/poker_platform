@@ -116,6 +116,7 @@ class Room:
     host: str | None = None  # 非空房恰好一位主持人。房内不能改昵称，离房即交接。
     config_version: int = 0  # Ready 只对玩家看到的那一版房规生效
     require_manual_start: bool = False  # 改规则后需重新准备并开局一次，才能恢复自动下一手
+    paused: bool = False  # 暂停开局，不改自动开局设置或当前手牌
     hand: Hand | None = None  # 当前手牌;两手之间为 None
     status: RoomStatus = RoomStatus.PENDING_START  # PENDING_START / HAND_STARTED
     button_position: int = 0  # 庄家座位号

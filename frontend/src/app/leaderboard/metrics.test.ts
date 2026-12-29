@@ -17,7 +17,8 @@ const row: PublicStatsEntry = {
 
 it("公开指标清单覆盖全部排序键且详情无重复，独立于手牌历史", () => {
   const keys = GROUPS.flatMap(g => g.keys)
-  expect(keys).toHaveLength(25)
+  expect(keys).toHaveLength(24)
+  expect(keys).not.toContain("emote_hands")
   expect(keys.toSorted()).toEqual(Object.keys(METRICS).sort())
   expect(Object.keys(BALANCES)).toHaveLength(5)
   const withPrivateData = { ...row, combos: ["AKs"], hole_cards: ["As", "Ks"] }
@@ -27,12 +28,13 @@ it("公开指标清单覆盖全部排序键且详情无重复，独立于手牌�
   }
 })
 
-it("比率、每百手大盲、激进系数和表情频率展示各自的样本量", () => {
+it("比率、每百手大盲和激进系数展示样本量，表情频率只附发送总数", () => {
   expect(displayMetric(row, "win_rate")).toEqual({ text: "40%", sample: "8 / 20" })
   expect(displayMetric(row, "vpip")).toEqual({ text: "25%", sample: "1 / 4" })
   expect(displayMetric(row, "af")).toEqual({ text: "1.5", sample: "3 / 2" })
   expect(displayMetric(row, "bb_per_100").sample).toContain("17")
-  expect(displayMetric(row, "emotes_per_hand")).toEqual({ text: "0.75", sample: "9 次 / 12 手" })
+  expect(displayMetric(row, "emotes_per_hand")).toEqual({ text: "0.75", sample: "共发送 9 次" })
+  expect(displayMetric(row, "emotes")).toEqual({ text: "9" })
   expect(displayMetric({ ...row, summary: { ...row.summary, af: null }, calls: 0 }, "af").text).toBe("—")
 })
 
@@ -62,6 +64,7 @@ it("不把采集前的表情当成零，零或无样本不评表情王，正数�
   const none = { ...row, emotes: 0, emotes_per_hand: 0 }
   const tied = { ...row, nickname: "bob", emotes: 3, emote_hands: 4 }
   expect(displayMetric(missing, "emotes").text).toBe("—")
+  expect(displayMetric(missing, "emotes_per_hand").sample).toBeUndefined()
   expect(displayMetric(none, "emotes").text).toBe("0")
   expect(leaders([missing, none], "emotes_per_hand")).toEqual([])
   expect(leaders([none, tied, row], "emotes_per_hand")).toEqual([tied, row])
@@ -73,7 +76,7 @@ it("9 个比率能分别按比率、次数、机会排序，零次机会与没�
   const ratios = keys.filter(isRatio)
   expect(ratios).toHaveLength(9)
   const options = keys.flatMap(key => [sortMetric(key, "pct"), sortMetric(key, "made"), sortMetric(key, "chances")])
-  expect(new Set(options).size).toBe(43)
+  expect(new Set(options).size).toBe(42)
   for (const key of ratios) {
     expect(sortMetric(key, "made")).toBe(key + "_made")
     expect(sortMetric(key, "chances")).toBe(key + "_chances")

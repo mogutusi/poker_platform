@@ -7,6 +7,7 @@ from app.core.commands import (
     SetAutoNext,
     SetBuyIn,
     SetBuyInLimits,
+    SetPaused,
     SetSevenDeuce,
     SetSmallBlind,
 )
@@ -14,7 +15,7 @@ from app.core.domain import Player, Room, UserState, Work
 from app.core.enums import RoomStatus, UserStatus
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, Event, Personal
-from app.core.handlers.between_hands import next_eligible, next_hand_event, refresh_next_hand
+from app.core.handlers.between_hands import cancel_next_hand, next_eligible, refresh_next_hand
 from app.core.handlers.host import require_host, select_host
 from app.core.handlers.shared import (
     ReduceResult,
@@ -34,6 +35,7 @@ from app.wire.server import (
     RoomConfigChanged,
     SeatView,
     StateSnapshot,
+    TablePauseChanged,
     UserJoined,
     UserStatusChanged,
 )
@@ -142,7 +144,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
         eligible = tuple(next_eligible(room))
         countdown = room.next_hand
         return StateSnapshot(
-            host=select_host(room), config_version=room.config_version,
+            host=select_host(room), paused=room.paused, config_version=room.config_version,
             require_manual_start=room.require_manual_start,
             turn_id=None,
             next_hand=NextHandCountdown(
@@ -161,7 +163,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
     players = player_views(hand)
     own = in_hand[for_nick].hole_cards if for_nick in in_hand else None
     return StateSnapshot(
-        host=select_host(room), config_version=room.config_version,
+        host=select_host(room), paused=room.paused, config_version=room.config_version,
         turn_id=turn_id(room_name, hand),
         room=room_name, max_seats=len(room.seats), button_position=room.button_position,
         small_blind=room.small_blind, big_blind=big_blind, buy_in=room.buy_in, room_status=room.status,
@@ -170,6 +172,7 @@ def _state_snapshot(room: Room, room_name: str | None, *, for_nick: str) -> Stat
         pot=pot_total(hand), last_bet=hand.last_bet,
         min_raise_to=betting.min_raise_target(hand, big_blind),
         acting_position=hand.acting_position, players=players, your_hole_cards=own,
+        sitting_out_next=for_nick in room.sitting_out_next,
         free_entry_vote=entry_vote_view(room),
         seven_deuce=room.seven_deuce, action_timeout=room.action_timeout,
         auto_next=room.next_hand_delay > 0,
@@ -204,6 +207,21 @@ def send_emote(work: Work, cmd: SendEmote) -> ReduceResult:
     return [event], None
 
 
+def set_paused(work: Work, cmd: SetPaused) -> ReduceResult:
+    # 暂停只管下一手，不改房规版本、玩家的准备状态和本手的行动计时器。
+    room = work.room
+    if room is None or cmd.origin is None or cmd.origin not in room.users_in_room:
+        return [], Err(ErrorCode.NOT_IN_ROOM, "不在房间内")
+    if err := require_host(room, cmd.origin):
+        return [], err
+    if room.paused == cmd.paused:
+        return [], None
+    room.paused = cmd.paused
+    events: list[Event] = [Broadcast(room=work.room_name, msg=TablePauseChanged(paused=room.paused))]
+    events += cancel_next_hand(work, room) if room.paused else refresh_next_hand(work, room)
+    return events, None
+
+
 # 五项设置共用主持身份和局间校验。shell 先检查数值范围，core 按命令实际执行时的房态裁定。
 def _room_config_guards(room: Room | None, nick: str | None) -> Err | None:
     if room is None or nick is None or nick not in room.users_in_room:
@@ -229,9 +247,7 @@ def _room_config_changed(work: Work, room: Room) -> ReduceResult:
         buy_in_max=room.buy_in_max,
     )
     events: list[Event] = [Broadcast(room=work.room_name, msg=msg)]
-    if room.next_hand is not None:
-        events.append(next_hand_event(work, room, active=False))
-        room.next_hand = None
+    events += cancel_next_hand(work, room)
     for i, seat in enumerate(room.seats):
         if seat is None or room.users_in_room.get(seat.nickname) is not UserStatus.READY_TO_PLAY:
             continue

@@ -63,8 +63,8 @@ export default function Rankings({ query, me, setCurrent }: {
           <>
             <Highlights rows={entries} truncated={truncated} />
             <p className="text-xs leading-5 text-muted-foreground">
-              点击玩家查看公开数据。相同成绩并列，无样本显示「—」。
-              {metricNotes[metric] ?? "表情频率只计已采集表情的手数。"}
+              点击玩家昵称，查看常用表情、发送次数和其他公开数据。相同成绩并列，无样本显示「—」。
+              {metricNotes[metric]}
             </p>
             <ol data-testid="leaderboard-list" className="divide-y divide-white/10">
               {entries.map(row => <PlayerRow key={row.nickname} row={row} metric={metric} mode={mode} me={me}

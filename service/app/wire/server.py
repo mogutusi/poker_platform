@@ -152,6 +152,7 @@ class UserStatusChanged(ServerMessage):
     status: UserStatus  # 新 UserStatus(如 OFFLINE / SITTING_OUT / READY_TO_PLAY)
     seat_position: int | None  # 占座者的座位号;未就座(大厅/观战)为 None
     new_here: bool | None  # 该座位下一手是否仍需付入局费(防躲盲,见 rules.md ①);未就座为 None,与 seat_position 同语义
+    sitting_out_next: bool = False  # 仅本人私发的局中暂离确认置 True，本手状态仍为 PLAYING
 
 
 class UserJoined(ServerMessage):
@@ -272,6 +273,11 @@ class HostChanged(ServerMessage):
     host: str
 
 
+class TablePauseChanged(ServerMessage):
+    type: Literal["table_pause_changed"] = "table_pause_changed"
+    paused: bool  # 只暂停新开手牌，当前手照常进行
+
+
 class RoomConfigChanged(ServerMessage):
     # 主持人改房规后广播给全房，旧准备状态失效。
     # 携完整当前配置快照(不止改动项)——客户端无需累积、单条即对齐;房配不落库(storage.md),重启回 gameconfig 缺省。
@@ -291,6 +297,7 @@ class StateSnapshot(ServerMessage):
     # 在手玩家投影为 players(PlayerView 结构上无 hole_cards ⇒ 他人底牌不泄露,见 wire.md 隐私)。
     type: Literal["state_snapshot"] = "state_snapshot"
     host: str
+    paused: bool = False
     config_version: int = 0
     require_manual_start: bool = False
     turn_id: str | None
@@ -299,6 +306,7 @@ class StateSnapshot(ServerMessage):
     next_hand: NextHandCountdown | None = None
     bust_remaining_ms: int | None = None  # 只给本人
     bust_adding: bool = False
+    sitting_out_next: bool = False  # 仅收件人自己的本手结束后暂离意图
     room: str  # 房间名
     max_seats: int  # 座位总数(渲染空位:seats 只列已占座,各带 seat_position)
     button_position: int  # 庄家座位
@@ -364,13 +372,20 @@ class ErrorMessage(ServerMessage):
     type: Literal["error"] = "error"
     rejected_turn_id: str | None = None  # 只解锁对应回合，其他操作被拒不影响待确认的行动
     rejected_buy_in: bool = False
+    rejected_sit_out: bool = False  # 暂离或回桌请求被拒
     code: ErrorCode  # 机器可读码;前端据它映射本地化文案(wire.md 契约 #6:只回 code)
     detail: str = ""  # 开发上下文(谁/哪个座位/什么状态),非面向玩家文案;供日志/调试,前端按 code 渲染
 
     @classmethod
-    def from_err(cls, err: Err, *, rejected_turn_id: str | None = None, rejected_buy_in: bool = False) -> "ErrorMessage":
+    def from_err(
+        cls, err: Err, *, rejected_turn_id: str | None = None,
+        rejected_buy_in: bool = False, rejected_sit_out: bool = False,
+    ) -> "ErrorMessage":
         # Err(core 内部信封)→ ErrorMessage(wire 报文);转换缝在 wire(见 error.md/wire.md)
-        return cls(code=err.code, detail=err.detail, rejected_turn_id=rejected_turn_id, rejected_buy_in=rejected_buy_in)
+        return cls(
+            code=err.code, detail=err.detail, rejected_turn_id=rejected_turn_id,
+            rejected_buy_in=rejected_buy_in, rejected_sit_out=rejected_sit_out,
+        )
 
 
 # codegen 注册表(scripts/gen_wire_ts.py 据此生成 ServerMessage 可辨识联合);新增消息须登记。
@@ -386,6 +401,7 @@ SERVER_MESSAGES: tuple[type[ServerMessage], ...] = (
     UserLeft,
     PlayerBoughtIn,
     HostChanged,
+    TablePauseChanged,
     RoomConfigChanged,
     StateSnapshot,
     DMDelivered,

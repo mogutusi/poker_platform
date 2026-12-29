@@ -19,6 +19,8 @@ import {
   isMyTurn,
   markActionPending,
   markBuyInPending,
+  markPausePending,
+  markSitOutRequest,
   mySeat,
   removeChipRequest,
   resetRoom,
@@ -169,7 +171,16 @@ export function transferHost(target: string): void {
 }
 
 export function startHand(seat: number): void {
+  if (getRoomState().paused) return
   send({ type: 'start_hand', seat })
+}
+
+export function setTablePaused(paused: boolean): void {
+  const state = getRoomState()
+  if (!state.me || state.me !== state.host || state.connection !== 'open') return
+  if (state.paused === paused || state.pausePending) return
+  send({ type: 'set_paused', paused })
+  markPausePending()
 }
 
 /**
@@ -298,17 +309,34 @@ export function rabbitHunt(): void {
 
 /** 「下一手」:所有该打的人都点了就立刻开。 */
 export function voteNextHand(): void {
+  if (getRoomState().paused) return
   send({ type: 'next_hand_vote' })
 }
 
 /** 「+10 秒」。 */
 export function extendNextHand(): void {
+  if (getRoomState().paused) return
   send({ type: 'extend_next_hand' })
 }
 
 /** 暂离:之后的手不发我牌(倒计时也不等我);回来就接着打。 */
 export function setSittingOut(out: boolean, seat: number): void {
-  send({ type: 'set_user_status', status: out ? 'sitting_out' : 'sitting_in', seat })
+  const state = getRoomState()
+  const me = mySeat(state)
+  if (state.connection !== 'open' || !me || me.seat_position !== seat || me.status === 'offline') return
+  if ((me.status === 'sitting_out' || state.sittingOutNext) === out) return
+  if (state.sitOutRequest && state.sitOutRequest !== 'failed') return
+  const cancel = !out && state.sittingOutNext
+  try {
+    send({
+      type: 'set_user_status', status: out ? 'sitting_out' : 'sitting_in', seat,
+      ...(cancel && { cancel_sit_out: true }),
+    })
+  } catch {
+    markSitOutRequest('failed')
+    return
+  }
+  markSitOutRequest(out ? 'sent' : cancel ? 'cancelling' : 'returning')
 }
 
 /** 两手之间亮牌:0 = 左边那张,1 = 右边那张,[0, 1] 全亮。盖牌什么都不用发。 */

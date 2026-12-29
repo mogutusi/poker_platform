@@ -11,16 +11,21 @@ import pytest
 
 from app import gameconfig
 from app.auth.session import SessionStore
-from app.core.commands import BuyIn, Connect, Disconnect, JoinRoom, LeaveRoom, PlayerAction, StartHand
+from app.core.commands import (
+    BuyIn, Connect, Disconnect, JoinRoom, LeaveRoom, NextHandDue, NextHandVote, PlayerAction, SetPaused,
+    SetUserStatus, StartHand,
+)
 from app.core.domain import BustWindow, NextHand
-from app.core.enums import HandStatus, PlayerActionType
+from app.core.enums import HandStatus, PlayerActionType, UserStatus
 from app.core.errors import ErrorCode
 from app.core.turn import turn_id
 from app.shell import timer
 from app.shell.inbox import CommandInbox
 from app.shell.receiver import _build_join, _frame_to_command, run_receiver
 from app.wire import client
-from app.wire.server import ErrorMessage, HandStarted, PlayerActed, StateSnapshot
+from app.wire.server import (
+    ErrorMessage, HandStarted, NextHandCountdown, PlayerActed, StateSnapshot, TablePauseChanged, UserStatusChanged,
+)
 from tests.builders import DECK, T0, make_table, seat
 from tests.shell._fakes import Shell, drain, make_conn
 
@@ -66,6 +71,121 @@ async def test_heads_up_two_checks_cannot_cross_the_flop():
     assert turn_id("r1", replace(hand, start_time=T0 + timedelta(seconds=1))) != flop.turn_id
     await sh.gameloop.handle(replace(check, turn_id=flop.turn_id))
     assert get(conn, PlayerActed).acting_position != flop.acting_position
+
+
+async def test_sit_out_ack_and_snapshot_are_private_until_hand_ends():
+    sh = table()
+    conns = sh.connect("A", "B")
+    await sh.gameloop.handle(StartHand(origin="A", seat=0, started_at=T0, deck=DECK))
+    start = get(conns["A"], HandStarted)
+    drain(conns["B"])
+
+    await sh.gameloop.handle(SetUserStatus(origin="A", status=UserStatus.SITTING_OUT))
+    ack, = drain(conns["A"])
+    assert isinstance(ack, UserStatusChanged) and ack.sitting_out_next and ack.status is UserStatus.PLAYING
+    assert drain(conns["B"]) == []
+    await sh.gameloop.handle(Connect(origin=None, nick="B"))
+    assert not get(conns["B"], StateSnapshot).sitting_out_next
+
+    await sh.gameloop.handle(Disconnect(origin=None, nick="A"))
+    await sh.gameloop.handle(Connect(origin=None, nick="A"))
+    snap = get(conns["A"], StateSnapshot)
+    assert snap.sitting_out_next and snap.turn_id == start.turn_id
+    # 房主断线还可能触发 HostChanged，其他人应只看到常规的断线/恢复状态。
+    offline, restored = (m for m in drain(conns["B"]) if isinstance(m, UserStatusChanged))
+    assert not offline.sitting_out_next and not restored.sitting_out_next
+    assert offline.status is UserStatus.OFFLINE and restored.status is UserStatus.PLAYING
+
+    await sh.gameloop.handle(PlayerAction(origin="A", action=PlayerActionType.FOLD, turn_id=start.turn_id))
+    await sh.gameloop.handle(Connect(origin=None, nick="A"))
+    settled = get(conns["A"], StateSnapshot)
+    assert not settled.sitting_out_next and settled.hand_status is None
+    assert next(s for s in settled.seats if s.nickname == "A").status is UserStatus.SITTING_OUT
+
+
+async def test_cancel_sit_out_is_private_and_preserves_turn_and_deadline(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(timer, "now", lambda: now)
+    sh = table()
+    conns = sh.connect("A", "B")
+    await sh.gameloop.handle(StartHand(origin="A", seat=0, started_at=T0, deck=DECK))
+    start = get(conns["A"], HandStarted)
+    await sh.gameloop.handle(SetUserStatus("A", UserStatus.SITTING_OUT, seat=0))
+    await sh.gameloop.handle(Disconnect(None, "A"))
+    await sh.gameloop.handle(Connect(None, "A"))
+    before = get(conns["A"], StateSnapshot)
+    assert before.sitting_out_next and before.turn_id == start.turn_id
+    drain(conns["B"])
+    now += 2
+    await sh.gameloop.handle(SetUserStatus("A", UserStatus.SITTING_IN, seat=0, cancel_sit_out=True))
+    assert drain(conns["A"]) == [UserStatusChanged(
+        nickname="A", status=UserStatus.PLAYING, seat_position=0, new_here=False, sitting_out_next=False,
+    )]
+    assert drain(conns["B"]) == []
+    await sh.gameloop.handle(Connect(None, "A"))
+    after = get(conns["A"], StateSnapshot)
+    assert after == before.model_copy(update={"remaining_ms": before.remaining_ms - 2000, "sitting_out_next": False})
+    await sh.gameloop.handle(PlayerAction(origin="A", action=PlayerActionType.FOLD, turn_id=start.turn_id))
+    assert sh.world.rooms["r1"].users_in_room["A"] is UserStatus.SITTING_IN
+
+
+@pytest.mark.parametrize("cancel_before_settlement, late_cancel", [(True, False), (False, False), (False, True)])
+async def test_offline_settlement_and_return_before_countdown_expires(monkeypatch, cancel_before_settlement, late_cancel):
+    now = 10.0
+    monkeypatch.setattr(timer, "now", lambda: now)
+    world = make_table({i: seat(n, 100, new_here=False) for i, n in enumerate("ABC")}, button=2)
+    world.rooms["r1"].next_hand_delay = 15
+    sh = Shell(world)
+    conns = sh.connect("A", "B", "C")
+    await sh.gameloop.handle(StartHand("A", 0, T0, DECK))
+    await sh.gameloop.handle(PlayerAction(
+        origin="A", action=PlayerActionType.FOLD, turn_id=get(conns["A"], HandStarted).turn_id,
+    ))
+    await sh.gameloop.handle(SetUserStatus("A", UserStatus.SITTING_OUT, seat=0))
+    await sh.gameloop.handle(Disconnect(None, "A"))
+    if cancel_before_settlement:
+        await sh.gameloop.handle(Connect(None, "A"))
+        await sh.gameloop.handle(SetUserStatus("A", UserStatus.SITTING_IN, seat=0, cancel_sit_out=True))
+        await sh.gameloop.handle(Disconnect(None, "A"))
+    await sh.gameloop.handle(PlayerAction(
+        origin="B", action=PlayerActionType.FOLD, turn_id=turn_id("r1", world.rooms["r1"].hand),
+    ))
+    assert get(conns["B"], NextHandCountdown).eligible == ("B", "C")
+    now += 5
+    drain(conns["A"])
+    await sh.gameloop.handle(Connect(None, "A"))
+    snap = get(conns["A"], StateSnapshot)
+    assert not snap.sitting_out_next and snap.next_hand.remaining_ms == 10000
+    if cancel_before_settlement:
+        assert snap.seats[0].status is UserStatus.SITTING_IN
+    else:
+        assert snap.seats[0].status is UserStatus.SITTING_OUT
+        # 正常回来与结算之前已发出的撤销都应立即加入本轮，不延长剩余时间。
+        await sh.gameloop.handle(SetUserStatus("A", UserStatus.SITTING_IN, seat=0, cancel_sit_out=late_cancel))
+        assert get(conns["A"], UserStatusChanged).status is UserStatus.SITTING_IN
+    countdown = get(conns["B"], NextHandCountdown)
+    assert countdown.eligible == ("A", "B", "C") and countdown.remaining_ms == 10000
+    now += 10
+    sh.timer.tick()
+    due, = sh.inbox_drain()
+    await sh.gameloop.handle(due)
+    assert {p.nickname for p in get(conns["A"], HandStarted).players} == {"A", "B", "C"}
+
+
+@pytest.mark.parametrize("status, expected", [
+    (UserStatus.SITTING_OUT, True), (UserStatus.SITTING_IN, True),
+    (UserStatus.WATCHING, False), (UserStatus.READY_TO_PLAY, False),
+])
+async def test_sit_out_rejection_is_scoped_to_status_request(status, expected):
+    sh = table()
+    conns = sh.connect("A", "B")
+    # 不在房间，所有 SetUserStatus 均被拒绝。
+    conn = sh.connect("C")["C"]
+    await sh.gameloop.handle(SetUserStatus(origin="C", status=status))
+    rejection = get(conn, ErrorMessage)
+    assert rejection.code is ErrorCode.NOT_IN_ROOM and rejection.rejected_sit_out is expected
+    assert not rejection.rejected_buy_in and rejection.rejected_turn_id is None
+    assert drain(conns["A"]) == drain(conns["B"]) == []
 
 
 @pytest.mark.parametrize("rit", [False, True])
@@ -141,6 +261,52 @@ async def test_load_room_cannot_resume_another_membership(monkeypatch, case):
     expected = ErrorCode.INTERNAL if case in ("missing", "wrong_uid") else ErrorCode.ALREADY_IN_ROOM
     assert error.code is expected
     assert sh.world.rooms["r1"] is room
+
+
+async def test_pause_cancels_countdown_and_resume_ignores_old_votes_and_timeouts(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(timer, "now", lambda: now)
+    sh = table()
+    conns = sh.connect("A", "B")
+    room = sh.world.rooms["r1"]
+    room.hand_seq = 1
+    room.next_hand_token = 7
+    room.next_hand = NextHand(token=7, votes={"A"})
+    room.next_hand_delay = 15
+    sh.timer.set_next_hand("r1", 7, 15)
+    stale = NextHandDue(None, "r1", 7, T0)
+
+    await sh.gameloop.handle(SetPaused("A", True))
+    for conn in conns.values():
+        paused, cancelled = drain(conn)
+        assert paused == TablePauseChanged(paused=True)
+        assert isinstance(cancelled, NextHandCountdown) and not cancelled.active
+    assert sh.timer.next_hand_remaining("r1", 7) == 0
+    await sh.gameloop.handle(stale)
+    now += 20
+    sh.timer.tick()
+    assert sh.inbox_drain() == []
+    await sh.gameloop.handle(Connect(None, "B"))
+    snap = get(conns["B"], StateSnapshot)
+    assert snap.paused and snap.next_hand is None and snap.auto_next
+
+    await sh.gameloop.handle(SetPaused("A", False))
+    for conn in conns.values():
+        resumed, countdown = drain(conn)
+        assert resumed == TablePauseChanged(paused=False)
+        assert countdown.remaining_ms == 15000 and countdown.active and countdown.votes == ()
+    await sh.gameloop.handle(stale)
+    await sh.gameloop.handle(NextHandVote("B", T0))
+    assert get(conns["B"], NextHandCountdown).votes == ("B",)
+    now += 5
+    await sh.gameloop.handle(SetPaused("A", False))
+    assert sh.timer.next_hand_remaining("r1", 8) == 10
+    now += 10
+    sh.timer.tick()
+    due, = sh.inbox_drain()
+    assert isinstance(due, NextHandDue) and due.token == 8
+    await sh.gameloop.handle(due)
+    assert get(conns["B"], HandStarted).hand_seq == 2
 
 
 async def test_next_hand_and_private_bust_deadlines(monkeypatch):

@@ -59,6 +59,7 @@ class SetUserStatus(Command):
     status: UserStatus  # 请求的新状态
     seat: int | None = None  # 涉及就座时的目标座位
     config_version: int = 0
+    cancel_sit_out: bool = False  # 区分撤销本手预约暂离与取消准备
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +140,11 @@ class SetSevenDeuce(Command):
 @dataclass(frozen=True, slots=True)
 class SetAutoNext(Command):
     enabled: bool  # 自动下一手，关闭后每手都要重新准备再开局
+
+
+@dataclass(frozen=True, slots=True)
+class SetPaused(Command):
+    paused: bool  # 主持暂停或恢复开局，不影响当前手牌
 
 
 @dataclass(frozen=True, slots=True)

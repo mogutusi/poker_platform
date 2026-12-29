@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from app import gameconfig
-from app.core.commands import BuyIn, Command, GrantChips, PlayerAction
+from app.core.commands import BuyIn, Command, GrantChips, PlayerAction, SetUserStatus
 from app.core.domain import World
+from app.core.enums import UserStatus
 from app.core.errors import Err
 from app.core.events import Broadcast, BustTimer, ClearAction, Event, NextHandTimer, Personal, Persist, TurnChanged
 from app.core.records import ChipGrantWrite, HandRecordWrite
@@ -136,6 +137,8 @@ class Dispatcher:
                 err,
                 rejected_turn_id=cmd.turn_id if isinstance(cmd, PlayerAction) else None,
                 rejected_buy_in=isinstance(cmd, BuyIn),
+                rejected_sit_out=isinstance(cmd, SetUserStatus)
+                and cmd.status in (UserStatus.SITTING_OUT, UserStatus.SITTING_IN),
             ))
 
     def _enqueue(self, conn: Connection, msg: ServerMessage) -> None:

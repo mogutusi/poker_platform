@@ -30,78 +30,76 @@ export default function BustedPrompt({
   const left = Math.max(0, Math.ceil((prompt.deadline - now) / 1000))
 
   return (
-    // 放在牌桌上方,不挡桌心:上一手的公共牌还看得见
-    <div className="pointer-events-none absolute inset-x-0 top-0 bottom-1/2 z-50 flex items-start justify-center bg-gradient-to-b from-black/50 to-transparent pt-[3%]">
-      <div
-        data-testid="busted-prompt"
-        className="pointer-events-auto deal-in w-[360px] rounded-2xl border border-amber-400/50 bg-[#120d06]/95 p-5 text-center shadow-[0_20px_60px_-10px_rgba(0,0,0,0.9)]"
-      >
-        <p className="font-condensed text-2xl font-bold tracking-wide text-amber-200">筹码输光了</p>
-        <p className="mt-1 text-sm text-slate-300">
+    <div
+      data-testid="busted-prompt"
+      className="deal-in flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-2xl border border-amber-400/50 bg-[#120d06]/95 p-2 text-center shadow-lg"
+    >
+      <div className="flex flex-wrap items-center justify-center gap-x-2">
+        <p className="font-condensed text-base font-bold text-amber-200">筹码输光了</p>
+        <p className="text-xs text-slate-300">
           <b data-busted-left={left} className={cn("num text-lg", left <= 10 ? "text-red-300" : "text-white")}>
             {left}
           </b>{" "}
-          秒内不选,自动起身观战
+          秒内不选，自动起身观战
         </p>
-
-        {!prompt.adding ? (
-          <div className="mt-4 grid gap-2">
+      </div>
+      {!prompt.adding ? (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="busted-add"
+            onClick={() => bustChoice("add")}
+            className="h-10 rounded-xl bg-emerald-500 px-3 text-sm font-bold text-white hover:brightness-110"
+          >
+            补充筹码
+          </button>
+          <div className="grid grid-cols-2 gap-2 text-sm [&>button]:px-2">
             <button
               type="button"
-              data-testid="busted-add"
-              onClick={() => bustChoice("add")}
-              className="h-11 rounded-xl bg-emerald-500 font-condensed text-lg font-bold text-white hover:brightness-110"
+              data-testid="busted-watch"
+              onClick={() => bustChoice("watch")}
+              className="h-10 rounded-xl border border-white/15 bg-white/5 font-semibold text-slate-100 hover:bg-white/10"
             >
-              补充筹码
-            </button>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                data-testid="busted-watch"
-                onClick={() => bustChoice("watch")}
-                className="h-10 rounded-xl border border-white/15 bg-white/5 font-semibold text-slate-100 hover:bg-white/10"
-              >
-                观战
-              </button>
-              <button
-                type="button"
-                data-testid="busted-leave"
-                onClick={onLeave}
-                className="h-10 rounded-xl border border-white/15 bg-white/5 font-semibold text-slate-100 hover:bg-red-500/20"
-              >
-                离开牌桌
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="mt-4 grid gap-2 text-left">
-            <button
-              type="button"
-              data-testid="busted-buyin"
-              disabled={state.buyInPending || state.connection !== "open"}
-              onClick={() => buyIn(seat, state.buyIn)}
-              className="h-11 rounded-xl bg-emerald-500 font-condensed text-lg font-bold text-white hover:brightness-110"
-            >
-              从账户买入 {formatChips(state.buyIn)}
+              观战
             </button>
             <button
               type="button"
               data-testid="busted-leave"
               onClick={onLeave}
-              className="h-10 rounded-xl border border-white/15 bg-white/5 text-sm text-slate-100 hover:bg-white/10"
+              className="h-10 rounded-xl border border-white/15 bg-white/5 font-semibold text-slate-100 hover:bg-red-500/20"
             >
-              {state.operationMode === "live" ? "余额不足？离桌后到大厅申请筹码" : "余额不足？离开牌桌"}
-            </button>
-            <button
-              type="button"
-              onClick={() => bustChoice("watch")}
-              className="h-9 rounded-xl text-sm text-slate-400 hover:text-slate-200"
-            >
-              算了,观战
+              离开牌桌
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-center gap-2 [&>button]:px-2">
+          <button
+            type="button"
+            data-testid="busted-buyin"
+            disabled={state.buyInPending || state.connection !== "open"}
+            onClick={() => buyIn(seat, state.buyIn)}
+            className="h-11 rounded-xl bg-emerald-500 font-condensed text-lg font-bold text-white hover:brightness-110"
+          >
+            从账户买入 {formatChips(state.buyIn)}
+          </button>
+          <button
+            type="button"
+            data-testid="busted-leave"
+            onClick={onLeave}
+            className="h-10 rounded-xl border border-white/15 bg-white/5 text-sm text-slate-100 hover:bg-white/10"
+          >
+            {state.operationMode === "live" ? "余额不足？离桌后到大厅申请筹码" : "余额不足？离开牌桌"}
+          </button>
+          <button
+            type="button"
+            onClick={() => bustChoice("watch")}
+            className="h-9 rounded-xl text-sm text-slate-400 hover:text-slate-200"
+          >
+            算了，观战
+          </button>
+        </div>
+      )}
     </div>
   )
 }

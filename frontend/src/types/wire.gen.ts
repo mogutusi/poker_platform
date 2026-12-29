@@ -19,7 +19,7 @@ export type UserStatus = "watching" | "offline" | "sitting_in" | "ready_to_play"
 
 export type RoomStatus = "pending_start" | "hand_started";
 
-export type ErrorCode = "CHIP_REQUEST_PENDING" | "WITHDRAWAL_ACTIVE" | "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "NOT_ROOM_HOST" | "HOST_UNAVAILABLE" | "STALE_CONFIG" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "NO_RABBIT" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "STALE_TURN" | "STALE_STACK" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
+export type ErrorCode = "CHIP_REQUEST_PENDING" | "WITHDRAWAL_ACTIVE" | "INTERNAL" | "NO_SUCH_ROOM" | "ROOM_FULL" | "ALREADY_IN_ROOM" | "NOT_IN_ROOM" | "NOT_ROOM_HOST" | "HOST_UNAVAILABLE" | "TABLE_PAUSED" | "STALE_CONFIG" | "SEAT_TAKEN" | "NOT_YOUR_SEAT" | "INVALID_STATUS_TRANSITION" | "INSUFFICIENT_POINTS" | "NO_RIT_VOTE" | "NOT_ADMIN" | "INVALID_AMOUNT" | "NO_SUCH_PLAYER" | "NO_SUCH_REQUEST" | "NOTHING_TO_SHOW" | "NO_RABBIT" | "TABLE_CLOSED" | "INVALID_BUY_IN" | "INVALID_SMALL_BLIND" | "HAND_IN_PROGRESS" | "NO_HAND" | "NOT_YOUR_TURN" | "STALE_TURN" | "STALE_STACK" | "ILLEGAL_ACTION" | "NOT_ENOUGH_PLAYERS" | "NOT_READY" | "NO_VOTE_IN_PROGRESS" | "NOT_A_VOTER" | "CANNOT_OPEN_VOTE" | "INVALID_MESSAGE" | "MESSAGE_TOO_LONG" | "RATE_LIMITED" | "CANNOT_DM_SELF";
 
 // ── value objects ──
 
@@ -145,6 +145,7 @@ export interface UserStatusChanged {
   status: UserStatus;
   seat_position: number | null;
   new_here: boolean | null;
+  sitting_out_next?: boolean;
 }
 
 export interface UserJoined {
@@ -171,6 +172,11 @@ export interface HostChanged {
   host: string;
 }
 
+export interface TablePauseChanged {
+  type: "table_pause_changed";
+  paused: boolean;
+}
+
 export interface RoomConfigChanged {
   type: "room_config_changed";
   config_version?: number;
@@ -186,6 +192,7 @@ export interface RoomConfigChanged {
 export interface StateSnapshot {
   type: "state_snapshot";
   host: string;
+  paused?: boolean;
   config_version?: number;
   require_manual_start?: boolean;
   turn_id: string | null;
@@ -193,6 +200,7 @@ export interface StateSnapshot {
   next_hand?: NextHandCountdown | null;
   bust_remaining_ms?: number | null;
   bust_adding?: boolean;
+  sitting_out_next?: boolean;
   room: string;
   max_seats: number;
   button_position: number;
@@ -332,6 +340,7 @@ export interface ErrorMessage {
   type: "error";
   rejected_turn_id?: string | null;
   rejected_buy_in?: boolean;
+  rejected_sit_out?: boolean;
   code: ErrorCode;
   detail?: string;
 }
@@ -356,6 +365,7 @@ export interface SetUserStatus {
   status: UserStatus;
   seat?: number | null;
   config_version?: number;
+  cancel_sit_out?: boolean;
 }
 
 export interface SetSmallBlind {
@@ -425,6 +435,11 @@ export interface SetAutoNext {
   enabled: boolean;
 }
 
+export interface SetPaused {
+  type: "set_paused";
+  paused: boolean;
+}
+
 export interface TransferHost {
   type: "transfer_host";
   target: string;
@@ -477,6 +492,7 @@ export type ServerMessage =
   | UserLeft
   | PlayerBoughtIn
   | HostChanged
+  | TablePauseChanged
   | RoomConfigChanged
   | StateSnapshot
   | DMDelivered
@@ -514,6 +530,7 @@ export type ClientMessage =
   | RitVote
   | SetSevenDeuce
   | SetAutoNext
+  | SetPaused
   | TransferHost
   | NextHandVote
   | ExtendNextHand

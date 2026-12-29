@@ -25,8 +25,8 @@ export const TABLE_SEAT_SPOTS: Record<number, { left: number; top: number }> = {
 
 // 竖屏的长边在两侧。保留顺时针座次、下方的本人和中间的公共牌空间。
 export const PORTRAIT_SEAT_SPOTS: typeof TABLE_SEAT_SPOTS = {
-  1: { left: 33, top: 9 },
-  2: { left: 67, top: 9 },
+  1: { left: 36.5, top: 9 },
+  2: { left: 63.5, top: 9 },
   3: { left: 86, top: 27 },
   4: { left: 86, top: 49 },
   5: { left: 86, top: 71 },

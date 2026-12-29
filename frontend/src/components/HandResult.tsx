@@ -6,9 +6,7 @@
 // Refunds are listed apart from winnings: a returned bet is not money won, and mixing them
 // would make a win look bigger than it was.
 //
-// Placement: this panel sits in the bottom dock (left of the action area), never over the felt.
-// The earlier version floated over the table and had to be hand-measured to miss the board
-// (0105); in the dock it can't cover the showdown cards at any viewport size.
+// The table layout puts results in the left margin when it fits, otherwise below the controls.
 
 import { useRoom } from '@/store/useRoom'
 import type { NickAmount } from '@/types/wire.gen'

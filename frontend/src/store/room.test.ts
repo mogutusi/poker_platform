@@ -2,7 +2,10 @@
 // 快照整份替换、街道推进要清本街投入、别人的底牌只在摊牌出现。
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { playerAction, buyIn, setReady, transferHost, connectLobby, sendEmote, sitDown } from './actions'
+import {
+  playerAction, buyIn, setReady, transferHost, connectLobby, sendEmote, sitDown, setSittingOut,
+  setTablePaused, startHand, voteNextHand, extendNextHand,
+} from './actions'
 import { connect, send } from '@/transport/ws'
 
 vi.mock('@/transport/ws', () => ({ send: vi.fn(), connect: vi.fn() }))
@@ -91,7 +94,136 @@ it('房间表情只发 ID，收到服务端广播后才在对应座位展示', (
   expect(getRoomState()).not.toHaveProperty('chat')
 })
 
+describe('暂离确认', () => {
+  it('请求、确认和生效分开，重复点击只发一次，本手仍然能正常行动', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({ acting_position: 0 }))
+    setSittingOut(true, 3)
+    setSittingOut(true, 3)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ type: 'set_user_status', status: 'sitting_out', seat: 3 })
+    expect(getRoomState().sitOutRequest).toBe('sent')
+    applyServerMessage({ type: 'user_status_changed', nickname: 'bob', status: 'playing', seat_position: 5, new_here: false })
+    expect(getRoomState().sitOutRequest).toBe('sent')
+    applyServerMessage({ type: 'user_status_changed', nickname: 'alice', status: 'playing', seat_position: 3, new_here: false, sitting_out_next: true })
+    setSittingOut(true, 3)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(getRoomState()).toMatchObject({ sittingOutNext: true, sitOutRequest: null })
+    expect(mySeat()?.status).toBe('playing')
+    playerAction('turn-1', 'fold')
+    expect(send).toHaveBeenCalledWith({ type: 'player_action', turn_id: 'turn-1', action: 'fold' })
+    applyServerMessage({ type: 'hand_ended', winnings: [], refunds: [], stacks: [] })
+    applyServerMessage({ type: 'user_status_changed', nickname: 'alice', status: 'sitting_out', seat_position: 3, new_here: false })
+    expect(getRoomState().sitOutRequest).toBeNull()
+    expect(mySeat()?.status).toBe('sitting_out')
+    setSittingOut(false, 3)
+    expect(send).toHaveBeenLastCalledWith({ type: 'set_user_status', seat: 3, status: 'sitting_in' })
+    expect(getRoomState().sitOutRequest).toBe('returning')
+    applyServerMessage({ type: 'user_status_changed', nickname: 'alice', status: 'sitting_in', seat_position: 3, new_here: false })
+    expect(getRoomState().sitOutRequest).toBeNull()
+  })
+
+  it('当手取消暂离，拒绝时保留预约，确认后仍能在原回合行动', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({ acting_position: 0, sitting_out_next: true }))
+    setSittingOut(false, 3)
+    setSittingOut(false, 3)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ type: 'set_user_status', seat: 3, status: 'sitting_in', cancel_sit_out: true })
+    expect(getRoomState()).toMatchObject({ sitOutRequest: 'cancelling', sittingOutNext: true })
+    applyServerMessage({ type: 'error', code: 'INVALID_STATUS_TRANSITION', rejected_sit_out: true })
+    expect(getRoomState()).toMatchObject({ sitOutRequest: null, sittingOutNext: true })
+    setSittingOut(false, 3)
+    applyServerMessage({ type: 'user_status_changed', nickname: 'alice', status: 'playing', seat_position: 3, new_here: false, sitting_out_next: false })
+    expect(getRoomState()).toMatchObject({ sitOutRequest: null, sittingOutNext: false, turnId: 'turn-1' })
+    expect(mySeat()?.status).toBe('playing')
+    expect(isMyTurn(getRoomState())).toBe(true)
+    setSittingOut(false, 3)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('取消请求在途时恰好结算，等回桌确认后再允许操作', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({ sitting_out_next: true }))
+    setSittingOut(false, 3)
+    applyServerMessage({ type: 'hand_ended', winnings: [], refunds: [], stacks: [] })
+    const seat = { type: 'user_status_changed' as const, nickname: 'alice', seat_position: 3, new_here: false }
+    applyServerMessage({ ...seat, status: 'sitting_out' })
+    expect(getRoomState()).toMatchObject({ sitOutRequest: 'cancelling', sittingOutNext: false })
+    setSittingOut(false, 3)
+    expect(send).toHaveBeenCalledTimes(1)
+    applyServerMessage({ ...seat, status: 'sitting_in' })
+    expect(mySeat()?.status).toBe('sitting_in')
+    expect(getRoomState().sitOutRequest).toBeNull()
+  })
+
+  it('发送失败和服务器拒绝可重试，其他错误不丢确认，重连听从快照', () => {
+    setConnection('open')
+    applyServerMessage(snapshot())
+    vi.mocked(send).mockImplementationOnce(() => { throw new Error('closed') })
+    setSittingOut(true, 3)
+    expect(getRoomState().sitOutRequest).toBe('failed')
+    setSittingOut(true, 3)
+    applyServerMessage({ type: 'error', code: 'NOT_YOUR_TURN' })
+    expect(getRoomState().sitOutRequest).toBe('sent')
+    applyServerMessage({ type: 'error', code: 'INVALID_STATUS_TRANSITION', rejected_sit_out: true })
+    expect(getRoomState().sitOutRequest).toBeNull()
+    setSittingOut(true, 3)
+    setConnection('closed')
+    expect(getRoomState().sitOutRequest).toBeNull()
+    setSittingOut(true, 3)
+    expect(send).toHaveBeenCalledTimes(3)
+    setConnection('open')
+    applyServerMessage(snapshot({ sitting_out_next: true }))
+    expect(getRoomState()).toMatchObject({ sittingOutNext: true, sitOutRequest: null })
+    applyServerMessage(snapshot())
+    expect(getRoomState()).toMatchObject({ sittingOutNext: false, sitOutRequest: null })
+  })
+})
+
 describe('牌桌主持与准备', () => {
+  it('暂停只影响下一手，主持权移交和重连不丢失，恢复后保留原准备与房规', () => {
+    setConnection('open')
+    applyServerMessage(snapshot({ acting_position: 0, config_version: 2 }))
+    setTablePaused(true)
+    setTablePaused(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ type: 'set_paused', paused: true })
+    expect(getRoomState()).toMatchObject({ paused: false, pausePending: true })
+    applyServerMessage({ type: 'table_pause_changed', paused: true })
+    expect(getRoomState()).toMatchObject({ paused: true, pausePending: false, configVersion: 2, turnId: 'turn-1' })
+    expect(isMyTurn(getRoomState())).toBe(true)
+    applyServerMessage({ type: 'host_changed', host: 'bob' })
+    setTablePaused(false)
+    expect(send).toHaveBeenCalledTimes(1)
+    applyServerMessage(snapshot({
+      paused: true, hand_status: null, room_status: 'pending_start', turn_id: null,
+      auto_next: false, config_version: 2,
+      seats: snapshot().seats.map(s => ({ ...s, status: 'ready_to_play' })),
+    }))
+    expect(canStartHand(getRoomState())).toBe(false)
+    startHand(3)
+    voteNextHand()
+    extendNextHand()
+    expect(send).toHaveBeenCalledTimes(1)
+    setTablePaused(false)
+    expect(send).toHaveBeenCalledWith({ type: 'set_paused', paused: false })
+    applyServerMessage({ type: 'table_pause_changed', paused: false })
+    expect(canStartHand(getRoomState())).toBe(true)
+    expect(getRoomState()).toMatchObject({ configVersion: 2, autoNext: false, requireManualStart: false })
+  })
+
+  it('取消正在走的倒计时，暂停期间忽略旧倒计时', () => {
+    applyServerMessage(snapshot({ hand_status: null, room_status: 'pending_start' }))
+    const countdown = { type: 'next_hand_countdown' as const, active: true, remaining_ms: 8000, votes: [], eligible: ['alice', 'bob'] }
+    applyServerMessage(countdown)
+    expect(getRoomState().nextHand).not.toBeNull()
+    applyServerMessage({ type: 'table_pause_changed', paused: true })
+    expect(getRoomState().nextHand).toBeNull()
+    applyServerMessage(countdown)
+    expect(getRoomState().nextHand).toBeNull()
+  })
+
   it('移交等待服务器确认，重连后以快照为准', () => {
     applyServerMessage(snapshot())
     transferHost('carol')

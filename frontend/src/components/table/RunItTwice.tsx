@@ -28,15 +28,15 @@ export default function RunItTwice({ rit, me }: { rit: NonNullable<RoomState["ri
   return (
     <div
       data-testid="rit-prompt"
-      className="deal-in w-[300px] rounded-2xl border border-amber-400/50 bg-black/85 p-3 text-center shadow-[0_12px_40px_-8px_rgba(0,0,0,0.9)] backdrop-blur"
+      className="deal-in flex max-w-full flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-2xl border border-amber-400/50 bg-black/85 p-2 text-center shadow-lg backdrop-blur"
     >
-      <div className="flex items-center justify-between">
+      <div className="flex items-center gap-2">
         <p className="font-condensed text-lg font-bold tracking-wide text-amber-200">ALL-IN · 发两次?</p>
         <span className={cn("num rounded-md px-1.5 text-sm font-bold", left <= 4 ? "bg-red-500/25 text-red-200" : "bg-white/10 text-slate-100")}>
           {left}s
         </span>
       </div>
-      <div className="mt-2 flex flex-wrap justify-center gap-1.5">
+      <div className="flex max-w-lg flex-wrap justify-center gap-1.5">
         {rit.players.map((n) => (
           <span
             key={n}
@@ -51,7 +51,7 @@ export default function RunItTwice({ rit, me }: { rit: NonNullable<RoomState["ri
         ))}
       </div>
       {asked && !iAgreed && voted === null ? (
-        <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2 [&>button]:min-w-24">
           <button
             type="button"
             data-testid="rit-yes"

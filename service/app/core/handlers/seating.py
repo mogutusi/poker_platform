@@ -203,6 +203,12 @@ def set_user_status(work: Work, cmd: SetUserStatus) -> ReduceResult:
         return [], Err(ErrorCode.NOT_IN_ROOM, f"{nick} 不在任何房间")
     current = room.users_in_room[nick]
     new_status = cmd.status
+    if cmd.cancel_sit_out:
+        # 与手尾结算交错时，已坐出的玩家直接走下方正常回桌流程。迟到的撤销不能取消准备。
+        if new_status is not UserStatus.SITTING_IN or current not in (UserStatus.PLAYING, UserStatus.SITTING_OUT):
+            return [], Err(ErrorCode.INVALID_STATUS_TRANSITION, "当前无法撤销暂离")
+        if cmd.seat is not None and cmd.seat != seat_of(room, nick):
+            return [], Err(ErrorCode.NOT_YOUR_SEAT, "座位已变更")
     if new_status is UserStatus.READY_TO_PLAY:
         if cmd.config_version != room.config_version:
             return [], Err(ErrorCode.STALE_CONFIG, "房规已变动，请确认后重新准备")
@@ -212,11 +218,19 @@ def set_user_status(work: Work, cmd: SetUserStatus) -> ReduceResult:
             return [], Err(ErrorCode.NOT_READY, "请先买入筹码")
 
     if current is UserStatus.PLAYING:
-        # 局中:只接受「坐出」,延到手尾生效(rules.md ④);本手 PLAYING 不变、照常打完
+        # 普通 SITTING_IN 还可能是迟到的取消准备，不能用它撤销预约。
         if new_status is UserStatus.SITTING_OUT:
             room.sitting_out_next.add(nick)
-            return [], None  # 意图已记;手尾 _finalize_hand 转 SITTING_OUT(无即时 wire 回执)
-        return [], Err(ErrorCode.INVALID_STATUS_TRANSITION, f"{nick} 局中仅可请求 SITTING_OUT(当前 {new_status})")
+        elif cmd.cancel_sit_out and nick in room.sitting_out_next:
+            room.sitting_out_next.remove(nick)
+        else:
+            return [], Err(ErrorCode.INVALID_STATUS_TRANSITION, "局中仅可预约暂离或撤销已有预约")
+        # 只向本人确认，身份、手牌、行动顺序和计时器保持原状。
+        confirmed = UserStatusChanged(
+            nickname=nick, status=current, seat_position=seat_of(room, nick),
+            new_here=new_here_of(room, nick), sitting_out_next=nick in room.sitting_out_next,
+        )
+        return [Personal(nick=nick, msg=confirmed)], None
 
     if new_status not in _SELF_STATUS_TARGETS:
         return [], Err(ErrorCode.INTERNAL, f"SetUserStatus {current}→{new_status}:非自助可请求目标(PLAYING/OFFLINE 系统驱动;入座走 SitDown、买入走 BuyIn)")

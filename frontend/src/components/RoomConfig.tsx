@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { setAutoNext, setBuyIn, setBuyInLimits, setSevenDeuce, setSmallBlind, transferHost } from '@/store/actions'
+import { setAutoNext, setBuyIn, setBuyInLimits, setSevenDeuce, setSmallBlind, setTablePaused, transferHost } from '@/store/actions'
 import { useRoom } from '@/store/useRoom'
 
 const amountClass = 'h-10 w-full min-w-0 rounded border border-primary/40 bg-black/30 px-2 text-[16px] tabular-nums text-ink placeholder:text-muted-ink'
@@ -109,9 +109,28 @@ export default function RoomConfig() {
   const selected = candidates.includes(successor) ? successor : ''
 
   const disconnected = state.connection !== 'open'
+  const pauseLabel = state.paused
+    ? inHand ? '取消暂停' : '恢复开局'
+    : inHand ? '本手后暂停' : '暂停开局'
 
   return (
-    <div className="text-xs">
+    <div className="flex items-center gap-1.5 text-xs">
+      {isHost && (
+        <button
+          type="button"
+          data-testid="table-pause-toggle"
+          disabled={disconnected || state.pausePending}
+          title={state.paused ? '允许继续开局，保留原有自动下一手设置' : '当前手牌正常结算，暂停后全桌都不能开新手牌'}
+          onClick={() => setTablePaused(!state.paused)}
+          className={`whitespace-nowrap rounded border px-2 py-1 font-semibold disabled:opacity-50 ${
+            state.paused
+              ? 'border-amber-300 bg-amber-300 text-black hover:brightness-110'
+              : 'border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+          }`}
+        >
+          {state.pausePending ? '已发送…' : pauseLabel}
+        </button>
+      )}
       <button
         type="button"
         aria-label="房间设置"
@@ -174,7 +193,9 @@ export default function RoomConfig() {
 
           {disconnected && <p role="status" className="mb-2 text-amber-200">连接中断，重连后才能保存房规。</p>}
           {!isHost ? (
-            <p className="text-muted-foreground">主持人可以在两手之间修改房规。所有参局玩家准备后，任一准备好的玩家都可以开局。</p>
+            <p className="text-muted-foreground">{state.paused
+              ? '暂停期间不能开新手牌，请等待主持人恢复开局。'
+              : '主持人可以在两手之间修改房规。所有参局玩家准备后，任一准备好的玩家都可以开局。'}</p>
           ) : inHand ? (
             <p className="rounded bg-amber-500/15 px-3 py-2 text-amber-200">
               手牌进行中,等这手打完才能改。

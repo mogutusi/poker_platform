@@ -34,7 +34,6 @@ export const METRICS = {
   calls: "翻牌后跟注",
   emotes_per_hand: "每手表情数",
   emotes: "发送表情数",
-  emote_hands: "表情采集手数",
 } satisfies Record<BaseMetric, string>
 
 export const GROUPS: { title: string; keys: BaseMetric[] }[] = [
@@ -44,7 +43,7 @@ export const GROUPS: { title: string; keys: BaseMetric[] }[] = [
   ] },
   { title: "翻牌前", keys: ["vpip", "pfr", "three_bet", "fold_to_three_bet"] },
   { title: "翻牌后", keys: ["cbet", "saw_flop", "wtsd", "wsd", "wwsf", "af", "aggressive", "calls"] },
-  { title: "表情包", keys: ["emotes_per_hand", "emotes", "emote_hands"] },
+  { title: "表情包", keys: ["emotes_per_hand", "emotes"] },
 ]
 
 const ratios = new Set<BaseMetric>(["vpip", "pfr", "three_bet", "fold_to_three_bet", "cbet", "saw_flop", "wtsd", "wsd", "wwsf"] satisfies RatioMetric[])
@@ -94,10 +93,9 @@ export function displayMetric(entry: PublicStatsEntry, metric: BaseMetric, mode:
     case "bb_hands":
     case "aggressive":
     case "calls":
-    case "emote_hands":
       return { text: decimal.format(entry[metric]) }
     case "emotes":
-      return { text: entry.emote_hands ? decimal.format(entry.emotes) : "—", sample: `已采集 ${entry.emote_hands} 手` }
+      return { text: entry.emote_hands ? decimal.format(entry.emotes) : "—" }
     case "avg_think_seconds":
       return {
         text: formatAverage(entry.avg_think_seconds, " 秒"),
@@ -106,7 +104,7 @@ export function displayMetric(entry: PublicStatsEntry, metric: BaseMetric, mode:
     case "emotes_per_hand":
       return {
         text: formatAverage(entry.emotes_per_hand),
-        sample: `${entry.emotes} 次 / ${entry.emote_hands} 手`,
+        sample: entry.emote_hands ? `共发送 ${decimal.format(entry.emotes)} 次` : undefined,
       }
     default: {
       const r = s[metric]
