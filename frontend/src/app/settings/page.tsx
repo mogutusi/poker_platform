@@ -11,14 +11,15 @@ import MemeLibrary from "@/components/media/MemeLibrary"
 import { mediaStore } from "@/store/media"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { changeNickname, changePassword, fetchProfile, RestError, type Profile } from "@/transport/rest"
+import { changeNickname, fetchProfile, RestError, type Profile } from "@/transport/rest"
 import { availableKey, forgetDevice } from "@/transport/device"
+import { changeDevicePassword } from "@/transport/devicePassword"
 import { getSession } from "@/transport/session"
 import { setMe } from "@/store/room"
 import { NEW_PASSWORD_HINT, validNewPassword } from "@/utils/newPassword"
 
 /** 一个区块的操作结果:成功和失败共用一条提示条,免得三个表单各写两套。 */
-type Feedback = { ok: boolean; text: string } | null
+type Feedback = { ok: boolean; text: string; warning?: string } | null
 
 /** 昵称长度上限对齐后端 profile.py 的 _NICKNAME_MAX_LEN(超了后端只回笼统的 400)。 */
 const NICKNAME_MAX_LEN = 50
@@ -116,25 +117,29 @@ export default function SettingsPage() {
 
   const handlePassword = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!profile || passwordBusy) return
     setPasswordMsg(null)
     if (!validNewPassword(newPassword)) return setPasswordMsg({ ok: false, text: NEW_PASSWORD_HINT })
 
     setPasswordBusy(true)
     try {
-      await changePassword(oldPassword, newPassword)
+      const { deviceWarning } = await changeDevicePassword(profile.name, oldPassword, newPassword)
       setOldPassword("")
       setNewPassword("")
-      // 改密会吊销该账号在别处的会话(0097),当前这个留着。要如实说:别处那些设备会被踢回登录页,
-      // 用户得知道是自己这一下造成的,否则对面只看到一句「会话已过期」,对不上因果。
-      setPasswordMsg({ ok: true, text: "密码已更新。你在其它设备上的登录已被退出;当前设备继续有效,下次登录用新密码。" })
+      setRemembered(availableKey(profile.name) === "remembered")
+      setPasswordMsg({
+        ok: true,
+        text: "密码已更新。你在其它设备上的登录已被退出。当前设备继续有效，下次登录请用新密码。",
+        warning: deviceWarning,
+      })
     } catch (err) {
-      const common = describeCommon(err)
-      if (common) setPasswordMsg({ ok: false, text: common })
-      else if (err instanceof RestError && err.status === 403)
+      if (!(err instanceof RestError) || err.status >= 500)
+        setPasswordMsg({ ok: false, text: "未能确认改密结果。网络恢复后，请先用新密码登录，如未生效再用旧密码。" })
+      else if (err.status === 403)
         setPasswordMsg({ ok: false, text: "旧密码不对(或这个账号没有启用密码登录)。" })
-      else if (err instanceof RestError && err.status === 400)
+      else if (err.status === 400)
         setPasswordMsg({ ok: false, text: "请选择更难猜的新密码，避免使用常见密码或账号名加数字。" })
-      else setPasswordMsg({ ok: false, text: "请求被拒,检查两个密码框再试。" })
+      else setPasswordMsg({ ok: false, text: describeCommon(err) ?? "请求被拒，请检查两个密码框再试。" })
     } finally {
       setPasswordBusy(false)
     }
@@ -242,7 +247,7 @@ export default function SettingsPage() {
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Password</p>
           <p className="text-lg font-semibold text-primary">修改密码</p>
           <p id="new-password-hint" className="mt-1 text-xs text-muted-foreground">
-            {NEW_PASSWORD_HINT} 请避开常见密码。修改后，其它设备会退出登录。
+            {NEW_PASSWORD_HINT} 请避开常见密码。修改后，其它设备会退出登录。再次登录时，若无法解锁已保存的密钥，请用旧密码解锁一次，或重新输入 K_user。
           </p>
           <form onSubmit={handlePassword} className="mt-4 grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
@@ -256,7 +261,7 @@ export default function SettingsPage() {
                 autoComplete="current-password"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
-                disabled={passwordBusy}
+                disabled={passwordBusy || !profile}
                 className="h-10 border-primary/40 bg-black/30"
               />
             </div>
@@ -272,14 +277,14 @@ export default function SettingsPage() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                disabled={passwordBusy}
+                disabled={passwordBusy || !profile}
                 className="h-10 border-primary/40 bg-black/30"
               />
             </div>
             <div className="sm:col-span-2">
               <Button
                 type="submit"
-                disabled={passwordBusy}
+                disabled={passwordBusy || !profile}
                 className="h-10 bg-primary font-semibold text-primary-foreground hover:bg-primary/90"
               >
                 {passwordBusy ? "提交中..." : "保存密码"}
@@ -306,7 +311,7 @@ export default function SettingsPage() {
           {remembered && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">浏览器已记住此账号的密钥，退出后仍保留。</p>
-              <Button type="button" variant="outline" onClick={handleForget}>忘记此设备</Button>
+              <Button type="button" variant="outline" disabled={passwordBusy} onClick={handleForget}>忘记此设备</Button>
             </div>
           )}
           <Notice msg={kUserMsg} />
@@ -329,12 +334,13 @@ function Field({ label, value }: { label: string; value?: string }) {
 function Notice({ msg }: { msg: Feedback }) {
   if (!msg) return null
   return (
-    <p
+    <div role="status"
       className={`mt-3 rounded-lg border-2 p-3 text-sm font-semibold ${
         msg.ok ? "border-primary/50 bg-primary/15" : "border-destructive/60 bg-destructive/20"
       }`}
     >
       {msg.text}
-    </p>
+      {msg.warning && <p className="mt-2 text-amber-200">{msg.warning}</p>}
+    </div>
   )
 }

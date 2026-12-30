@@ -33,6 +33,7 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 		case "/user/me":
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Set-Cookie", "test=1")
+			w.Header().Set("Content-Security-Policy", "script-src 'unsafe-eval' 'wasm-unsafe-eval'")
 			fmt.Fprint(w, "{}")
 		default:
 			http.NotFound(w, r)
@@ -61,7 +62,8 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 	if get("/").Body.String() != page || pages.Load() != 1 {
 		t.Fatal("page was fetched again")
 	}
-	if w := get("/_next/static/a.js"); w.Code != 502 || strings.Contains(w.Body.String(), bad) {
+	if w := get("/_next/static/a.js"); w.Code != 502 || strings.Contains(w.Body.String(), bad) ||
+		strings.Contains(w.Header().Get("Content-Security-Policy"), "wasm-unsafe-eval") {
 		t.Fatal("unverified script")
 	}
 	if get("/_next/static/a.js").Body.String() != script || get("/_next/static/a.js").Body.String() != script || scripts.Load() != 2 {
@@ -84,6 +86,9 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Set-Cookie") != "" {
 		t.Fatal("did not strip response headers")
 	}
+	if csp := w.Header().Values("Content-Security-Policy"); len(csp) != 1 || csp[0] != "default-src 'none'; sandbox" {
+		t.Fatalf("unexpected proxy CSP %q", csp)
+	}
 	m.ExpiresAt = time.Now().Add(-time.Second)
 	h = localApp("127.0.0.1:19691", base, initial, m)
 	for _, test := range []struct{ host, origin, endpoint string }{
@@ -98,6 +103,38 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != 403 {
 			t.Fatalf("origin/expiry status %d", w.Code)
+		}
+	}
+}
+
+func TestOnlyVerifiedScriptsAllowWorkerWasm(t *testing.T) {
+	const host = "127.0.0.1:19691"
+	base, _ := url.Parse("http://localhost")
+	cache := make(snapshot)
+	m := &Manifest{}
+	for _, key := range []fileKey{
+		{"/", "html"}, {"/", "rsc"}, {"/app.css", "asset"},
+		{"/worker.js", "asset"}, {"/worker.mjs", "asset"},
+	} {
+		m.Entries = append(m.Entries, Entry{Path: key.path, Type: key.kind})
+		cache[key] = []byte("verified")
+	}
+	h := localApp(host, base, cache, m)
+	for key := range cache {
+		r := httptest.NewRequest(http.MethodGet, key.path, nil)
+		r.Host = host
+		if key.kind == "rsc" {
+			r.Header.Set("RSC", "1")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		csp := w.Header().Get("Content-Security-Policy")
+		want := "script-src 'self' 'unsafe-inline'"
+		if key.path == "/worker.js" || key.path == "/worker.mjs" {
+			want += " 'wasm-unsafe-eval'"
+		}
+		if w.Code != http.StatusOK || !strings.Contains(csp, want+";") || strings.Contains(csp, "'unsafe-eval'") {
+			t.Errorf("%v: status %d, CSP %q", key, w.Code, csp)
 		}
 	}
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import vectors from '../../crypto-test-vectors.json'
 import { bytesToHex, deriveLoginKeys, deriveRestKeys, hexToBytes, openFrame, sealFrame, utf8ToBytes } from '@/crypto'
 import { loginRequest, restRequest } from './envelopes'
-import { availableKey, forgetDevice, loginKey } from './device'
+import { availableKey, deviceSnapshot, forgetDevice, loginKey } from './device'
 import { login } from './login'
 import { endSession, getSession, startSession } from './session'
 import { fetchEmoteUsage, fetchLeaderboard, fetchLeaderboardCredits, fetchLeaderboardStats, fetchMyStats, postSealed } from './rest'
@@ -24,7 +24,7 @@ beforeEach(() => {
   const bytes = [hexToBytes(reply.client_nonce), hexToBytes(fixture.request.iv_hex)]
   vi.stubGlobal('crypto', { getRandomValues(out: Uint8Array) { out.set(bytes.shift() ?? new Uint8Array(out.length)); return out } })
   storage.clear()
-  vi.stubGlobal('window', { localStorage: {
+  vi.stubGlobal('window', { location: { origin: 'http://localhost' }, localStorage: {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
@@ -74,7 +74,9 @@ it('手动密钥只在登录成功后保存，登出保留，切换账号不能�
   pending.resolve(Response.json({ frame: fixture.response.frame_hex }))
   await result
   endSession()
-  expect([...storage.values()]).toEqual([entered.key])
+  expect([...storage.keys()]).toEqual(['poker.k_user.v3:tester'])
+  expect(storage.get('poker.k_user.v3:tester')).not.toContain(entered.key)
+  expect((await loginKey('tester', 'fixture', { use: 'remembered' }, deviceSnapshot('tester')))?.key).toBe(entered.key)
   expect(availableKey('tester')).toBe('remembered')
   expect(availableKey('other')).toBeNull()
   await expect(login('other', 'fixture', { use: 'remembered' })).rejects.toMatchObject({ kind: 'no_key' })
@@ -103,7 +105,7 @@ it('拒绝登录不会覆盖账号已有密钥或删除旧版记录', async () =
   mockFetch.mockResolvedValue(new Response(null, { status: 401 }))
   await expect(login('tester', 'fixture', entered)).rejects.toMatchObject({ kind: 'rejected' })
   await expect(login('other', 'fixture', { use: 'legacy' })).rejects.toMatchObject({ kind: 'rejected' })
-  expect(loginKey('tester', { use: 'remembered' })).toBe('b'.repeat(32))
+  expect((await loginKey('tester', 'fixture', { use: 'remembered' }, deviceSnapshot('tester')))?.key).toBe('b'.repeat(32))
   expect(storage.get('poker.k_user')).toBe(entered.key)
   expect(getSession()).toBeNull()
 })

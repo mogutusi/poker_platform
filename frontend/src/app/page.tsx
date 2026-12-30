@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { login, LoginError } from "@/transport/login"
-import { availableKey, forgetDevice, type KeySource } from "@/transport/device"
+import { availableKey, forgetDevice, type KeyChoice, type KeySource } from "@/transport/device"
 import pokerRoomBg from "@/pics/poker-room.webp"
 
 export default function PokerLoginPage() {
@@ -17,6 +17,8 @@ export default function PokerLoginPage() {
   const [kUser, setKUser] = useState("")
   const [savedKey, setSavedKey] = useState<KeySource | null>(null)
   const [useSaved, setUseSaved] = useState(false)
+  // 其它设备改密后，本机可能需要上次保存 K_user 时的密码。null 表示按正常方式登录。
+  const [unlockPassword, setUnlockPassword] = useState<string | null>(null)
   const submitting = useRef(false)
   const [retryUntil, setRetryUntil] = useState(0)
   const [retryAccount, setRetryAccount] = useState("")
@@ -44,6 +46,7 @@ export default function PokerLoginPage() {
       if (source !== savedKey) {
         setSavedKey(source)
         setUseSaved(source === "remembered")
+        setUnlockPassword(null)
       }
     }
     syncDevice()
@@ -70,6 +73,7 @@ export default function PokerLoginPage() {
     setPassword("")
     setKUser("")
     setUseSaved(false)
+    setUnlockPassword(null)
     setError(null)
     setNotice("已忘记此设备，请重新输入登录密钥。")
   }
@@ -83,20 +87,33 @@ export default function PokerLoginPage() {
     setIsLoading(true)
 
     try {
-      await login(username, password, useSaved && savedKey ? { use: savedKey } : { key: kUser })
+      const choice: KeyChoice = useSaved && savedKey ? { use: savedKey } : { key: kUser }
+      if ("use" in choice && choice.use === "remembered" && unlockPassword !== null) {
+        choice.unlockPassword = unlockPassword
+      }
+      await login(username, password, choice)
       setKUser("")
       setPassword("")
+      setUnlockPassword(null)
       router.replace("/lobby")
     } catch (err) {
       submitting.current = false
       setIsLoading(false)
+      setUnlockPassword(value => value === null ? null : "")
       if (err instanceof LoginError && err.retryAfter) {
         setRetryAccount(username)
         setRetryUntil(Date.now() + err.retryAfter * 1000)
         setRetrySeconds(err.retryAfter)
+      } else if (err instanceof LoginError && err.kind === "unlock") {
+        setError(unlockPassword === null
+          ? "无法解锁本机密钥。请检查密码，若在别处改过密码，请选择“用旧密码解锁”，也可以重新输入 K_user。"
+          : "旧密码未能解锁本机密钥。请核对旧密码，或选择“换一把 K_user 密钥”重新输入密钥。")
       } else {
         setError(err instanceof LoginError ? err.message : "登录失败，请稍后重试。")
-        if (err instanceof LoginError && err.kind === "no_key") setUseSaved(false)
+        if (err instanceof LoginError && err.kind === "no_key") {
+          setUseSaved(false)
+          setUnlockPassword(null)
+        }
       }
     }
   }
@@ -120,7 +137,7 @@ export default function PokerLoginPage() {
         <div className="w-full max-w-md relative z-10 mt-4 sm:mt-8">
           <form onSubmit={handleLogin} className="space-y-5">
             {error && (
-              <div 
+              <div role="alert"
                 className="p-4 text-sm bg-red-900/80 backdrop-blur-md border-2 border-red-500/50 rounded-lg text-white font-semibold"
                 style={{
                   textShadow: "0 0 10px rgba(239, 68, 68, 0.8), 0 0 20px rgba(239, 68, 68, 0.4)",
@@ -153,6 +170,8 @@ export default function PokerLoginPage() {
                     setUsername(e.target.value)
                     setPassword("")
                     setKUser("")
+                    setUnlockPassword(null)
+                    setError(null)
                     const source = availableKey(e.target.value)
                     setSavedKey(source)
                     setUseSaved(source === "remembered")
@@ -188,7 +207,7 @@ export default function PokerLoginPage() {
                 }}
               >
                 <p className='text-amber-100'>
-                    Password
+                    {unlockPassword === null ? "Password" : "当前登录密码"}
                 </p>
               </Label>
               <Input
@@ -262,23 +281,51 @@ export default function PokerLoginPage() {
               {useSaved ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>{savedKey === "legacy" ? "将使用本机原有密钥" : "已记住此账号的密钥"}</span>
-                  <button type="button" disabled={isLoading} onClick={() => setUseSaved(false)}
+                  <button type="button" disabled={isLoading}
+                    onClick={() => { setUseSaved(false); setUnlockPassword(null); setError(null) }}
                     className="text-amber-200 underline underline-offset-4">换一把 K_user 密钥</button>
                 </div>
               ) : (
                 <>
                   {savedKey && (
                     <button type="button" disabled={isLoading || !username}
-                      onClick={() => { setUseSaved(true); setKUser("") }}
+                      onClick={() => { setUseSaved(true); setKUser(""); setError(null) }}
                       className="w-full rounded-md border border-amber-300/80 bg-amber-950/75 px-3 py-2 font-semibold text-amber-100 hover:bg-amber-900 disabled:opacity-70">
                       {savedKey === "legacy" ? "使用本机原有密钥" : "使用已保存的密钥"}
                     </button>
                   )}
                   <p className="text-xs leading-5 text-amber-100/90">
                     {savedKey === "legacy" && "输入账号后可选用原有密钥，无需重填。"}
-                    登录成功后，浏览器会按账号记住密钥，退出后仍保留。密钥通常每 90 天更换一次。
+                    登录成功后，浏览器会用登录密码加密保存密钥，退出后仍保留。请只在个人设备上使用。
                   </p>
                 </>
+              )}
+              {useSaved && savedKey === "remembered" && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-amber-100/90">在别处改过密码？</span>
+                    <button type="button" id="toggle-unlock-password" disabled={isLoading}
+                      aria-expanded={unlockPassword !== null} aria-controls="device-unlock"
+                      onClick={() => { setUnlockPassword(unlockPassword === null ? "" : null); setError(null) }}
+                      className="text-amber-200 underline underline-offset-4">
+                      {unlockPassword === null ? "用旧密码解锁" : "取消旧密码解锁"}
+                    </button>
+                  </div>
+                  <div id="device-unlock" hidden={unlockPassword === null} className="space-y-2 pt-1">
+                    {unlockPassword !== null && (
+                      <>
+                        <Label htmlFor="unlock-password" className="font-bold text-amber-100">本机旧密码</Label>
+                        <Input id="unlock-password" type="password" autoComplete="off" required
+                          value={unlockPassword} onChange={e => setUnlockPassword(e.target.value)}
+                          disabled={isLoading} aria-describedby="unlock-hint"
+                          className="h-11 rounded-lg border-2 border-orange-300/80 bg-black/40 text-white" />
+                        <p id="unlock-hint" className="text-xs leading-5 text-amber-100/90">
+                          输入上次在本机保存密钥时的密码，仅用于本机解锁。忘了旧密码，可选择“换一把 K_user 密钥”重新输入密钥。
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </div>
               )}
               {savedKey && (
                 <button type="button" disabled={isLoading} onClick={handleForget}
@@ -358,19 +405,9 @@ export default function PokerLoginPage() {
             </Button>
           </form>
 
-          {/* Forget Password */}
-          <div className="text-center pt-6">
-            <button 
-              className="text-sm text-amber-300 hover:text-amber-200 font-semibold tracking-wide transition-all uppercase"
-              style={{
-                textShadow: "0 0 8px rgba(212, 175, 55, 0.6), 0 2px 4px rgba(0, 0, 0, 0.8)",
-                fontFamily: "var(--font-orbitron), sans-serif",
-                letterSpacing: "0.1em"
-              }}
-            >
-              忘记密码?太笨！
-            </button>
-          </div>
+          <p className="pt-6 text-center text-sm font-semibold text-amber-200 drop-shadow-md">
+            忘记登录密码请联系管理员重置，并准备好 K_user 密钥。
+          </p>
         </div>
       </div>
   )

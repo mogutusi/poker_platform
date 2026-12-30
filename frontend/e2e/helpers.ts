@@ -13,6 +13,24 @@ import { expect, type Page } from '@playwright/test'
 export const K_USER = '00112233445566778899aabbccddeeff'
 export const PASSWORD = 'devpass123'
 
+export function savedDevice(page: Page, name: string) {
+  return page.evaluate(n => localStorage.getItem('poker.k_user.v3:' + n), name)
+}
+
+/** 同时检查遗留明文和改密期间的临时记录，防止另存一份明文。 */
+export async function expectEncryptedDevice(page: Page, name: string, ...additionalPasswords: string[]) {
+  const record = await savedDevice(page, name)
+  if (!record) throw new Error('登录后没有找到加密的本机密钥')
+  const hex16 = expect.stringMatching(/^[a-f\d]{32}$/)
+  expect(JSON.parse(record)).toEqual({
+    version: 3,
+    active: { salt: hex16, nonce: expect.stringMatching(/^[a-f\d]{24}$/), ciphertext: hex16, tag: hex16 },
+  })
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
+  for (const secret of [K_USER, PASSWORD, ...additionalPasswords]) expect(stored).not.toContain(secret)
+  return record
+}
+
 /** 正面朝上的牌，包括对手亮出的点数和花色。牌背不带此标记。 */
 export const FACE_UP_CARD = '[data-card-face]'
 

@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const scriptType = "text/javascript; charset=utf-8"
+
 // 每个清单项独立排队，允许不同资源并行。同一资源只有哈希匹配的内容才进入内存。
 type verifiedFile struct {
 	mu    sync.Mutex
@@ -104,7 +106,12 @@ func localApp(host string, upstream *url.URL, cache snapshot, manifest *Manifest
 			return
 		}
 		// Next 的内联启动脚本也是已哈希 HTML 的一部分。只允许当前本机源通信。
-		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://%s; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", host))
+		scriptSrc := "'self' 'unsafe-inline'"
+		if typ == scriptType {
+			// 独立 Worker 使用脚本响应的 CSP。仅已核验的脚本允许编译 Argon2id 的 WASM。
+			scriptSrc += " 'wasm-unsafe-eval'"
+		}
+		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'self'; script-src %s; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://%s; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", scriptSrc, host))
 		w.Header().Set("Content-Type", typ)
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 	})
@@ -113,7 +120,7 @@ func localApp(host string, upstream *url.URL, cache snapshot, manifest *Manifest
 func assetType(name string) string {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".js", ".mjs":
-		return "text/javascript; charset=utf-8"
+		return scriptType
 	case ".css":
 		return "text/css; charset=utf-8"
 	case ".png":
