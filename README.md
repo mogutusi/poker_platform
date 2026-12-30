@@ -1,8 +1,8 @@
 # 扑克登录页核验
 
-[下载 Windows 64 位启动器](https://raw.githubusercontent.com/mogutusi/poker_platform/develop/dist/PokerVerify-windows-amd64.zip) · [查看 SHA-256 校验值](integrity/SHA256SUMS) · [当前版本、有效期和核验说明](integrity/README.md)
+[下载 Windows 64 位启动器](https://raw.githubusercontent.com/mogutusi/poker_platform/develop/dist/PokerVerify-windows-amd64.zip) · [查看 SHA-256 校验值](integrity/SHA256SUMS) · [当前版本和核验说明](integrity/README.md)
 
-启动器内置登录页、大厅、牌桌、排行榜和其他前端资源。清单有效时，打开页面不需要从游戏服务器下载脚本或图片。账号登录、实时牌局、统计数据和玩家上传的图片仍需联网。
+启动器内置登录页、大厅、牌桌和排行榜。**旧版用户这次需要重新下载完整安装包。** 新版清单没有固定有效期，每次启动时直接与游戏站点核对前端版本。版本一致即可继续使用，日常启动无需连接 GitHub。版本核对、账号登录、实时牌局、统计数据和玩家上传的图片仍需联网。
 
 ## 快速开始
 
@@ -27,6 +27,6 @@ Get-FileHash -Algorithm SHA256 .\PokerVerify-windows-amd64.zip
 
 结果应与[校验值文件](integrity/SHA256SUMS)中 ZIP 对应的摘要一致。若不匹配、启动器核验失败或本机地址不符，请停止登录。不要将密码或个人密钥发给他人。
 
-启动器在打开本机端口前核对[清单](integrity/login.json)、每个文件的长度和摘要，以及登录页中固定的资源摘要。HTTP 下的前端核验无法确认游戏服务器身份，请先核实游戏地址。
+启动器先按[内置清单](integrity/login.json)核对文件和登录页资源摘要，再验证服务器签名的前端构建号与登录页 SHA-256。全部通过后才打开本机端口。版本签名只保护这次版本核对，不能替代 HTTPS。请核实游戏地址。
 
-清单到期后，`Start.cmd` 会从本仓库的 `develop` 分支获取有效清单。同一版资源可续期，前端换版时请重新下载完整安装包。
+若提示前端版本不一致，请下载最新完整 ZIP。若无法连接版本服务或核验失败，请检查地址和网络后重试，仍失败时联系管理员。

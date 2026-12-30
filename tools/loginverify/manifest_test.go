@@ -40,11 +40,45 @@ func sampleManifest() Manifest {
 
 func sampleManifestJSON(t *testing.T, m Manifest) string {
 	t.Helper()
-	b, err := json.Marshal(m)
+	var wire any = m
+	if m.Version == 2 {
+		wire = struct {
+			Manifest
+			ExpiresAt *time.Time `json:"expires_at,omitempty"`
+		}{Manifest: m}
+	}
+	b, err := json.Marshal(wire)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestManifestV2UsesIssuanceAsMetadata(t *testing.T) {
+	m := sampleManifest()
+	m.Version = 2
+	raw := sampleManifestJSON(t, m)
+	for _, now := range []time.Time{m.IssuedAt.AddDate(-10, 0, 0), m.IssuedAt, m.IssuedAt.AddDate(10, 0, 0)} {
+		got, err := parseManifest([]byte(raw), now)
+		if err != nil || got.Version != 2 || got.Build != m.Build || !got.IssuedAt.Equal(m.IssuedAt) ||
+			!got.ExpiresAt.IsZero() || len(got.Entries) != len(m.Entries) {
+			t.Fatalf("v2 at %s: %+v %v", now, got, err)
+		}
+	}
+	for name, invalid := range map[string]string{
+		"missing v1 expiry": strings.Replace(raw, `"version":2`, `"version":1`, 1),
+		"unknown version":   strings.Replace(raw, `"version":2`, `"version":3`, 1),
+		"v2 null expiry":    strings.Replace(raw, "{", `{"expires_at":null,`, 1),
+		"duplicate version": strings.Replace(raw, "{", `{"version":2,`, 1),
+		"invalid issuance":  strings.Replace(raw, "10:15:00Z", "88:15:00Z", 1),
+		"missing issuance":  strings.Replace(raw, `"issued_at":"2026-12-29T10:15:00Z",`, "", 1),
+		"duplicate field":   strings.Replace(raw, `"path":`, `"path":"/","path":`, 1),
+		"trailing data":     raw + "[]",
+	} {
+		if got, err := parseManifest([]byte(invalid), sampleManifestTime); err == nil || got != nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
 }
 
 func TestManifestLocalAndClock(t *testing.T) {

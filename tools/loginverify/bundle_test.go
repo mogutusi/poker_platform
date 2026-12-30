@@ -21,11 +21,11 @@ func sampleBundle(t *testing.T, m Manifest, page string) fstest.MapFS {
 	return files
 }
 
-func mockBundleNetwork(t *testing.T, update *Manifest) *int {
+func mockBundleNetwork(t *testing.T) {
 	t.Helper()
 	client, transport := http.DefaultClient, http.DefaultTransport
 	t.Cleanup(func() { http.DefaultClient, http.DefaultTransport = client, transport })
-	calls := 0
+
 	blocked := transport.(*http.Transport).Clone()
 	blocked.DialContext = func(context.Context, string, string) (net.Conn, error) {
 		t.Error("attempted to download a bundled resource")
@@ -33,20 +33,16 @@ func mockBundleNetwork(t *testing.T, update *Manifest) *int {
 	}
 	http.DefaultTransport = blocked
 	http.DefaultClient = &http.Client{Transport: manifestTransportFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		if update == nil || r.Method != http.MethodGet || r.URL.String() != DefaultManifestURL {
-			t.Errorf("unexpected network request: %s %s", r.Method, r.URL)
-			return nil, errors.New("offline")
-		}
-		return manifestResponse(200, sampleManifestJSON(t, *update)), nil
+		t.Errorf("unexpected network request: %s %s", r.Method, r.URL)
+		return nil, errors.New("offline")
 	})}
-	return &calls
 }
 
 func TestBundledReleaseServesEveryVariantOffline(t *testing.T) {
-	mockBundleNetwork(t, nil)
+	mockBundleNetwork(t)
 	m, page := pinnedSample()
-	got, cache, err := bundledRelease(context.Background(), sampleBundle(t, m, page), "", true)
+	m.Version = 2
+	got, cache, err := bundledRelease(context.Background(), sampleBundle(t, m, page))
 	if err != nil || got == nil || got.Build != m.Build || len(cache) != len(m.Entries) {
 		t.Fatalf("incomplete bundle: %v", err)
 	}
@@ -68,7 +64,7 @@ func TestBundledReleaseServesEveryVariantOffline(t *testing.T) {
 }
 
 func TestBundledReleaseRejectsPartialOrAlteredBundle(t *testing.T) {
-	mockBundleNetwork(t, nil)
+	mockBundleNetwork(t)
 	for _, name := range []string{"missing", "tampered", "size", "pin"} {
 		t.Run(name, func(t *testing.T) {
 			m, page := pinnedSample()
@@ -86,32 +82,24 @@ func TestBundledReleaseRejectsPartialOrAlteredBundle(t *testing.T) {
 			case "tampered":
 				files[key].Data = []byte("Image")
 			}
-			if _, cache, err := bundledRelease(context.Background(), files, "", true); err == nil || cache != nil {
+			if _, cache, err := bundledRelease(context.Background(), files); err == nil || cache != nil {
 				t.Fatal("made an invalid bundle available")
 			}
 		})
 	}
 }
 
-func TestBundledReleaseRenewalKeepsOneBuild(t *testing.T) {
+func TestBundledV2DoesNotExpireOrRenew(t *testing.T) {
+	mockBundleNetwork(t)
 	m, page := pinnedSample()
-	expired := m
-	expired.IssuedAt = m.IssuedAt.Add(-24 * time.Hour)
-	expired.ExpiresAt = m.IssuedAt
-	files := sampleBundle(t, expired, page)
-	calls := mockBundleNetwork(t, &m)
-	ctx := context.Background()
-	if _, cache, err := bundledRelease(ctx, files, "", false); err == nil || cache != nil || *calls != 0 {
-		t.Fatal("expired bundle used or renewed without auto")
+	m.IssuedAt = m.IssuedAt.AddDate(-10, 0, 0)
+	m.ExpiresAt = m.IssuedAt.Add(7 * 24 * time.Hour)
+	if _, cache, err := bundledRelease(context.Background(), sampleBundle(t, m, page)); !errors.Is(err, errManifestExpired) || cache != nil {
+		t.Fatal("legacy manifest must still respect its dates")
 	}
-	got, cache, err := bundledRelease(ctx, files, "", true)
-	if err != nil || got == nil || !got.ExpiresAt.Equal(m.ExpiresAt) || len(cache) != len(m.Entries) || *calls != 1 {
-		t.Fatalf("failed to renew identical resources: calls=%d err=%v", *calls, err)
-	}
-	m.Build += "-next"
-	next := `<head><meta name="poker-resources-sha256" content="` + resourcesDigest(&m) + `"></head>`
-	m.Entries[0] = sampleManifestEntry("/", "html", next)
-	if _, cache, err := bundledRelease(ctx, files, "", true); err == nil || cache != nil || *calls != 2 {
-		t.Fatal("mixed embedded files with another release")
+	m.Version = 2
+	got, cache, err := bundledRelease(context.Background(), sampleBundle(t, m, page))
+	if err != nil || !got.ExpiresAt.IsZero() || len(cache) != len(m.Entries) {
+		t.Fatalf("v2: %v", err)
 	}
 }

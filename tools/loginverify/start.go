@@ -39,7 +39,7 @@ func saveSite(file string, base *url.URL) error {
 	return os.WriteFile(file, []byte(base.String()+"\n"), 0600)
 }
 
-// 安装包可离线使用。只有随包清单到期或服务器更换构建时才向指定的 GitHub 仓库请求更新。
+// 非内置工具的远程核验流程。内置启动器不使用 GitHub 续期。
 // -manifest 显式选取的清单默认严格固定，手工核验不换版本。
 func verifyRelease(ctx context.Context, base *url.URL, source string, auto, onlyHome bool) (*Manifest, snapshot, error) {
 	manifest, err := loadManifest(ctx, source, time.Now())
@@ -62,7 +62,7 @@ func verifyRelease(ctx context.Context, base *url.URL, source string, auto, only
 	if err != nil {
 		return nil, nil, err
 	}
-	if !time.Now().Before(manifest.ExpiresAt) {
+	if manifest.Version == 1 && !time.Now().Before(manifest.ExpiresAt) {
 		return nil, nil, errManifestExpired
 	}
 	return manifest, files, nil

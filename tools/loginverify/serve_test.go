@@ -30,7 +30,7 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 			} else {
 				fmt.Fprint(w, script)
 			}
-		case "/user/me":
+		case "/user/me", "/user/login":
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Set-Cookie", "test=1")
 			w.Header().Set("Content-Security-Policy", "script-src 'unsafe-eval' 'wasm-unsafe-eval'")
@@ -104,6 +104,17 @@ func TestVerifiedLoginServedOnceAndScriptBlockedBeforeExecution(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatalf("origin/expiry status %d", w.Code)
 		}
+	}
+	// v2 清单没有截止时间，启动时已核对版本。保持窗口打开后仍能正常重新登录。
+	m.Version, m.ExpiresAt = 2, time.Time{}
+	h = localApp("127.0.0.1:19691", base, initial, m)
+	r = httptest.NewRequest("POST", "/user/login", strings.NewReader("{}"))
+	r.Host = "127.0.0.1:19691"
+	r.Header.Set("Origin", "http://"+r.Host)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Body.String() != "{}" {
+		t.Fatalf("v2 login was not forwarded: %d", w.Code)
 	}
 }
 

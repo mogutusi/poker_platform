@@ -121,14 +121,9 @@ function utc(value) {
 
 export async function generateManifest(directory = frontend, options = {}) {
   const issued = options['issued-at'] === undefined ? new Date() : utc(options['issued-at'])
-  if (options['expires-at'] !== undefined && options['valid-days'] !== undefined) {
-    throw new Error('Choose either --expires-at or --valid-days')
+  if (options['expires-at'] !== undefined || options['valid-days'] !== undefined) {
+    throw new Error('Version 2 manifests do not have an expiration date')
   }
-  const days = Number(options['valid-days'] ?? 7)
-  if (!Number.isSafeInteger(days) || days < 1) throw new Error('--valid-days requires a positive integer')
-  const expires = options['expires-at'] === undefined
-    ? new Date(issued.getTime() + days * 86400000) : utc(options['expires-at'])
-  if (!(expires > issued)) throw new Error('Expiry must be later than issuance')
 
   const next = join(directory, '.next')
   const app = join(next, 'server/app')
@@ -180,17 +175,17 @@ export async function generateManifest(directory = frontend, options = {}) {
   // "/" HTML always sorts first. Hash the actual file only after its marker is in place.
   const bytes = await prepareLogin(app, resourceHash(build, entries))
   entries.unshift({ path: '/', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), type: 'html' })
-  return { version: 1, build, issued_at: issued.toISOString(), expires_at: expires.toISOString(), entries }
+  return { version: 2, build, issued_at: issued.toISOString(), entries }
 }
 
 async function run() {
   const { values } = parseArgs({ options: {
     'prepare-only': { type: 'boolean' },
-    'issued-at': { type: 'string' }, 'valid-days': { type: 'string' }, 'expires-at': { type: 'string' },
+    'issued-at': { type: 'string' },
     output: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } })
   if (values.help) {
-    console.log('npm run integrity -- [--issued-at UTC] [--valid-days 7 | --expires-at UTC] [--prepare-only | --output ../integrity/login.json]')
+    console.log('npm run integrity -- [--issued-at UTC] [--prepare-only | --output ../integrity/login.json]')
     return
   }
   if (values['prepare-only'] && values.output !== undefined) throw new Error('Cannot publish with --prepare-only')
@@ -201,7 +196,7 @@ async function run() {
   const output = resolve(values.output ?? defaultOutput)
   await mkdir(dirname(output), { recursive: true })
   await atomicWrite(output, JSON.stringify(manifest, null, 2) + '\n')
-  console.log(`Build ${manifest.build}, ${manifest.entries.length} entries, expires ${manifest.expires_at}`)
+  console.log(`Build ${manifest.build}, ${manifest.entries.length} entries`)
   console.log('Wrote ' + output)
 }
 

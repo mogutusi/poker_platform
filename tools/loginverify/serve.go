@@ -63,7 +63,7 @@ func localApp(host string, upstream *url.URL, cache snapshot, manifest *Manifest
 				http.Error(w, "request not allowed", http.StatusForbidden)
 				return
 			}
-			if name == "/user/login" && !time.Now().Before(until) {
+			if name == "/user/login" && !until.IsZero() && !time.Now().Before(until) {
 				http.Error(w, "verification expired, restart the launcher", http.StatusForbidden)
 				return
 			}

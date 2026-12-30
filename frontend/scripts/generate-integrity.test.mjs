@@ -60,9 +60,10 @@ test('hashes raw bytes and uses decoded URL paths, including paired RSC response
   const { dir } = await fixture(t)
   const output = await generateManifest(dir, stamp)
   assert.deepEqual(output, await generateManifest(dir, stamp))
-  assert.equal(output.version, 1)
+  assert.equal(output.version, 2)
   assert.equal(output.build, 'test-build')
-  assert.equal(output.expires_at, '2027-01-05T12:00:00.000Z')
+  assert.equal(output.issued_at, '2026-12-29T12:00:00.000Z')
+  assert.ok(!('expires_at' in output))
   assert.deepEqual(output.entries.map(e => [e.path, e.type]), [
     ['/', 'html'], ['/', 'rsc'], ['/_next/static/chunks/app.js', 'asset'],
     ['/_next/static/media/font.woff2', 'asset'], ['/_next/static/styles/test.css', 'asset'],
@@ -75,14 +76,14 @@ test('hashes raw bytes and uses decoded URL paths, including paired RSC response
   assert.equal(output.entries[1].sha256, sha(Buffer.from([0xff, 0x00, 0x42])))
 })
 
-test('extending validity is idempotent, but edits to JavaScript, root RSC or BUILD_ID change the login hash', async t => {
+test('issuance time is metadata, but edits to JavaScript, root RSC or BUILD_ID change the login hash', async t => {
   const { dir, put } = await fixture(t)
   const index = join(dir, '.next/server/app/index.html')
   let before = await generateManifest(dir, stamp)
   const original = await stat(index, { bigint: true })
-  const renewed = await generateManifest(dir, { ...stamp, 'valid-days': '15' })
+  const renewed = await generateManifest(dir, { 'issued-at': '2039-01-01T00:00:00Z' })
   const current = await stat(index, { bigint: true })
-  assert.notEqual(renewed.expires_at, before.expires_at)
+  assert.notEqual(renewed.issued_at, before.issued_at)
   assert.deepEqual(renewed.entries, before.entries)
   assert.equal(current.ino, original.ino)
   assert.equal(current.mtimeNs, original.mtimeNs)
@@ -143,20 +144,17 @@ test('postbuild only prepares the login HTML, while publishing also patches unma
   await put('.next/server/app/index.html', pageContent('index'))
   execFileSync(process.execPath, [launch, '--issued-at', stamp['issued-at']], { cwd: dir })
   const released = JSON.parse(await readFile(publication, 'utf8'))
+  assert.equal(released.version, 2)
+  assert.ok(!('expires_at' in released))
   assert.equal(released.entries[0].sha256, sha(prepared))
   assert.deepEqual(await readFile(login), prepared)
 })
 
-test('supports configurable UTC validity and rejects ambiguous dates or invalid lifetimes', async t => {
+test('rejects ambiguous dates and obsolete expiration options', async t => {
   const { dir } = await fixture(t)
-  const short = await generateManifest(dir, { ...stamp, 'valid-days': '1' })
-  assert.equal(short.expires_at, '2026-12-30T12:00:00.000Z')
-  const exact = await generateManifest(dir, { ...stamp, 'expires-at': '2026-12-29T15:00:00Z' })
-  assert.equal(exact.expires_at, '2026-12-29T15:00:00.000Z')
   for (const options of [
-    { 'valid-days': '0' }, { 'valid-days': '1.1' }, { 'expires-at': stamp['issued-at'] },
+    { 'valid-days': '7' }, { 'expires-at': '2026-12-29T15:00:00Z' },
     { 'issued-at': '2026-02-30T00:00:00Z' }, { 'issued-at': '2026-12-29T12:00:00' },
-    { 'expires-at': exact.expires_at, 'valid-days': '1' },
   ]) await assert.rejects(generateManifest(dir, { ...stamp, ...options }))
 })
 

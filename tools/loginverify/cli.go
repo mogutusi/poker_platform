@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -113,12 +114,12 @@ dispatch:
 
 func run() error {
 	addr := flag.String("url", "", "站点地址，例如 https://example.org:18443")
-	source := flag.String("manifest", "", "指定可信清单，内置版默认使用内置清单，远程检查默认使用官方清单")
+	source := flag.String("manifest", "", "远程核验时指定可信清单，内置版启动固定使用内置清单")
 	port := flag.Int("port", 19691, "本地浏览器使用的回环端口")
 	checkOnly := flag.Bool("check-only", false, "验证全部文件后退出")
 	htmlOnly := flag.Bool("html-only", false, "仅验证登录页 HTML，核对完退出")
 	openBrowser := flag.Bool("open", runtime.GOOS == "windows", "成功后用默认浏览器打开本机副本")
-	auto := flag.Bool("auto", false, "记住服务器地址，清单到期时从 GitHub 获取有效清单")
+	auto := flag.Bool("auto", false, "记住服务器地址")
 	choose := flag.Bool("choose-site", false, "忽略本机保存的服务器地址")
 	flag.Parse()
 	if *auto && !*choose && *addr == "" {
@@ -145,8 +146,23 @@ func run() error {
 	var cache snapshot
 	bundled := embeddedUI != nil && !*checkOnly && !*htmlOnly
 	if bundled {
+		if *source != "" {
+			return errors.New("内置版启动仅使用内置清单。手动核对站点请加 -check-only 或 -html-only")
+		}
 		fmt.Printf("游戏服务器  %s\n", base)
-		manifest, cache, err = bundledRelease(ctx, embeddedUI, *source, *auto)
+		manifest, cache, err = bundledRelease(ctx, embeddedUI)
+		if err != nil {
+			return err
+		}
+		fmt.Println("正在向游戏服务器核对前端版本…")
+		publicKey, err := hex.DecodeString(releaseVersionKey)
+		if err != nil {
+			return errVersionSignature
+		}
+		if err := checkFrontendVersion(ctx, base, manifest, publicKey); err != nil {
+			return err
+		}
+		fmt.Println("前端版本签名核验通过")
 	} else {
 		fmt.Printf("核对站点  %s\n", base)
 		if *source == "" {
@@ -157,7 +173,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("构建版本  %s\n过期时间  %s\n", manifest.Build, manifest.ExpiresAt.Local().Format(time.RFC3339))
+	fmt.Printf("构建版本  %s\n", manifest.Build)
+	if manifest.Version == 1 {
+		fmt.Printf("旧版清单过期时间  %s\n", manifest.ExpiresAt.Local().Format(time.RFC3339))
+	}
 	if base.Scheme == "http" {
 		fmt.Println("提醒：HTTP 下只能核验前端文件，无法凭此确认游戏服务器身份。")
 	}

@@ -138,31 +138,43 @@ func parseManifest(raw []byte, now time.Time) (*Manifest, error) {
 	if !utf8.Valid(raw) {
 		return nil, errManifestFormat
 	}
+	// 先按版本选择完整的必填字段，再严格解析；v2 不允许夹带 v1 的过期时间。
+	var header struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal(raw, &header) != nil || (header.Version != 1 && header.Version != 2) {
+		return nil, errManifestFormat
+	}
 	var m Manifest
 	var issued, expires string
 	var entries json.RawMessage
+	fields := map[string]any{
+		"version": &m.Version, "build": &m.Build, "issued_at": &issued, "entries": &entries,
+	}
+	if header.Version == 1 {
+		fields["expires_at"] = &expires
+	}
 	d := json.NewDecoder(bytes.NewReader(raw))
-	if !manifestObject(d, map[string]any{
-		"version": &m.Version, "build": &m.Build, "issued_at": &issued,
-		"expires_at": &expires, "entries": &entries,
-	}) {
+	if !manifestObject(d, fields) || m.Version != header.Version || !manifestBuild.MatchString(m.Build) {
 		return nil, errManifestFormat
 	}
-	if _, err := d.Token(); err != io.EOF || m.Version != 1 || !manifestBuild.MatchString(m.Build) {
+	beg, err := time.Parse(time.RFC3339Nano, issued)
+	if err != nil || !manifestUTC.MatchString(issued) {
 		return nil, errManifestFormat
 	}
-	beg, beginErr := time.Parse(time.RFC3339Nano, issued)
-	end, endErr := time.Parse(time.RFC3339Nano, expires)
-	if !manifestUTC.MatchString(issued) || !manifestUTC.MatchString(expires) || beginErr != nil || endErr != nil ||
-		!end.After(beg) || end.Sub(beg) > maxManifestLifetime {
-		return nil, errors.New("清单有效期不合法，需要 UTC 时间且有效期不超过 90 天")
-	}
-	m.IssuedAt, m.ExpiresAt = beg.UTC(), end.UTC()
-	if now.Before(m.IssuedAt) {
-		return nil, errors.New("清单尚未生效，请核对电脑时间")
-	}
-	if !now.Before(m.ExpiresAt) {
-		return nil, errManifestExpired
+	m.IssuedAt = beg.UTC()
+	if m.Version == 1 {
+		end, err := time.Parse(time.RFC3339Nano, expires)
+		if err != nil || !manifestUTC.MatchString(expires) || !end.After(beg) || end.Sub(beg) > maxManifestLifetime {
+			return nil, errors.New("清单有效期不合法，需要 UTC 时间且有效期不超过 90 天")
+		}
+		m.ExpiresAt = end.UTC()
+		if now.Before(m.IssuedAt) {
+			return nil, errors.New("清单尚未生效，请核对电脑时间")
+		}
+		if !now.Before(m.ExpiresAt) {
+			return nil, errManifestExpired
+		}
 	}
 	d = json.NewDecoder(bytes.NewReader(entries))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('[') {

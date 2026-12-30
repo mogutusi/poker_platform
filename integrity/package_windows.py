@@ -21,7 +21,6 @@ DIST = ROOT / "dist"
 INTEGRITY = ROOT / "integrity"
 EXE = "PokerVerify-windows-amd64.exe"
 ZIP = "PokerVerify-windows-amd64.zip"
-MANIFEST_URL = b"https://api.github.com/repos/mogutusi/poker_platform/contents/integrity/login.json?ref=develop"
 
 
 def sha256(data):
@@ -34,6 +33,9 @@ def stage_launcher(directory, raw):
     source = ROOT / "tools/loginverify"
     for path in [source / "go.mod", *source.glob("*.go")]:
         shutil.copyfile(path, directory / path.name)
+    shared = directory / "internal/version"
+    shared.mkdir(parents=True)
+    shutil.copyfile(source / "internal/version/version.go", shared / "version.go")
     bundle = directory / "bundle"
     bundle.mkdir()
     (bundle / "login.json").write_bytes(raw)
@@ -62,8 +64,10 @@ def main():
     build = manifest["build"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", build) or not re.fullmatch(r"[0-9a-f]{64}", login["sha256"]):
         raise ValueError("Invalid release identity")
+    if manifest["version"] != 2 or "expires_at" in manifest:
+        raise ValueError("Expected a version-checked manifest")
     binary = build_launcher(raw)
-    if not binary.startswith(b"MZ") or MANIFEST_URL not in binary or raw not in binary:
+    if not binary.startswith(b"MZ") or b"poker-frontend-version-v1" not in binary or raw not in binary:
         raise ValueError("Invalid bundled Windows launcher")
     DIST.mkdir(exist_ok=True)
     goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
@@ -73,7 +77,7 @@ def main():
     _, after = after.split("<!-- build end -->")
     header = f"""
 - 构建号 `{build}`
-- 有效期从 `{manifest['issued_at']}` 到 `{manifest['expires_at']}`，时间均为 UTC
+- 清单生成于 `{manifest['issued_at']}`，没有固定到期日。每次启动时核对服务器签名的前端版本。
 - 登录页 `GET /`，HTML 共 {login['size']} 字节，SHA-256 如下
 
 ```text

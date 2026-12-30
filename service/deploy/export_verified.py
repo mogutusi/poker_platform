@@ -7,18 +7,40 @@ import json
 from pathlib import Path
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
+
+
+def _timestamp(value: str) -> datetime:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)", value
+    ):
+        raise ValueError("expected UTC manifest timestamp")
+    return datetime.fromisoformat(value)
+
+
+def _validate_manifest(manifest: dict) -> None:
+    version = manifest.get("version")
+    fields = {"version", "build", "issued_at", "entries"}
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("unknown manifest version")
+    if version == 1:
+        fields.add("expires_at")
+    if set(manifest) != fields:
+        raise ValueError("unexpected manifest fields")
+    issued = _timestamp(manifest["issued_at"])
+    if version == 1:
+        expires = _timestamp(manifest["expires_at"])
+        if expires - issued > timedelta(days=90) or not issued.timestamp() <= time.time() < expires.timestamp():
+            raise ValueError("verification window is not active")
 
 
 def verified_files(root: Path, manifest: dict):
     """Yield only verified public files, shared by Nginx and the Windows launcher."""
+    _validate_manifest(manifest)
     frontend = root / "frontend"
     build = frontend / ".next"
     if (build / "BUILD_ID").read_text().strip() != manifest["build"]:
         raise ValueError("build differs from published manifest")
-    issued, expires = [datetime.fromisoformat(manifest[key]).timestamp() for key in ("issued_at", "expires_at")]
-    if not issued <= time.time() < expires:
-        raise ValueError("verification window is not active")
     for entry in manifest["entries"]:
         route, kind = entry["path"], entry["type"]
         if not re.fullmatch(r"/[a-zA-Z0-9_./-]*", route) or "//" in route or ".." in route:
