@@ -11,6 +11,35 @@ import MiniCard from "@/components/MiniCard"
 import { handRoom, type HandParticipant, type HandRecord } from "@/transport/rest"
 import { positionNames } from "@/utils/positions"
 
+/** 摘要和详情都按实际发牌顺序显示。详情保留没发到的公共牌槽位。 */
+export function HistoryBoards({ hand, compact = false }: {
+  hand: Pick<HandRecord, "board" | "second_board">
+  compact?: boolean
+}) {
+  const boards = hand.second_board?.length ? [hand.board, hand.second_board] : [hand.board]
+  return (
+    <span className="col-span-full row-start-2 flex flex-col gap-1 sm:col-auto sm:row-auto">
+      {boards.map((board, index) => (
+        <span
+          key={index}
+          className={compact ? "flex items-center gap-0.5" : "flex items-center gap-1"}
+          data-testid={compact ? "history-board" : "hand-board"}
+          aria-label={boards.length === 1 ? "公共牌" : index === 0 ? "第一组公共牌" : "第二组公共牌"}
+        >
+          {boards.length > 1 && (
+            <span className="mr-1 text-xs font-semibold text-primary">{index === 0 ? "①" : "②"}</span>
+          )}
+          {compact && !board.length && <span className="text-[10px] text-muted-foreground">翻牌前结束</span>}
+          {board.map((code, i) => <MiniCard key={i} code={code} size={compact ? "xs" : "sm"} />)}
+          {!compact && Array.from({ length: 5 - board.length }, (_, i) => (
+            <span key={i} className="h-[30px] w-[22px] rounded-[4px] border border-dashed border-white/10" />
+          ))}
+        </span>
+      ))}
+    </span>
+  )
+}
+
 export function HandDetailCard({ hand, me }: { hand: HandRecord; me: string | null }) {
   const mine = me ? hand.participants.find((p) => p.nickname === me) : undefined
   // 位置(BTN / SB / BB …)按这手发到牌的座位和庄位推,和牌桌上同一份规则(utils/positions.ts)
@@ -24,7 +53,7 @@ export function HandDetailCard({ hand, me }: { hand: HandRecord; me: string | nu
 
   return (
     <Card data-testid="hand-row" className="border-2 border-primary/20 bg-card/95 p-3 shadow-lg">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate rounded-full bg-secondary/60 px-2.5 py-0.5 text-xs text-secondary-foreground">
@@ -40,22 +69,16 @@ export function HandDetailCard({ hand, me }: { hand: HandRecord; me: string | nu
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             底池 <span className="text-sm font-semibold text-primary">{hand.final_pot.toLocaleString()}</span>
+            {!!hand.second_board?.length && <span className="ml-2 text-primary">发两次</span>}
           </p>
         </div>
 
-        {/* 公共牌:5 个小槽位,没发到的街留空 */}
-        <div className="flex items-center gap-1" data-testid="hand-board" aria-label="公共牌">
-          {[0, 1, 2, 3, 4].map((i) =>
-            hand.board[i] ? (
-              <MiniCard key={i} code={hand.board[i]} />
-            ) : (
-              <span key={i} className="h-[30px] w-[22px] rounded-[4px] border border-dashed border-white/10" />
-            ),
-          )}
-        </div>
+        <HistoryBoards hand={hand} />
 
-        <div className="w-20 shrink-0 text-right">
-          <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">{mine ? "我的盈亏" : "未参与"}</p>
+        <div className="min-w-20 text-right">
+          <p className="text-[10px] tracking-[0.1em] text-muted-foreground">
+            {!mine ? "未参与" : hand.second_board?.length ? "我的整手净盈亏" : "我的盈亏"}
+          </p>
           <p className={"text-xl font-bold " + netClass(mine?.net)}>{mine ? formatNet(mine.net) : "—"}</p>
         </div>
       </div>
@@ -79,12 +102,12 @@ function PlayerChip({ p, isMe, position }: { p: HandParticipant; isMe: boolean; 
     <span
       data-testid="hand-player"
       className={
-        "flex items-center gap-1.5 rounded-lg py-1 pl-1 pr-2.5 text-[11px] " +
+        "flex max-w-full items-center gap-1 rounded-lg py-1 pl-1 pr-1.5 text-[11px] sm:gap-1.5 sm:pr-2.5 " +
         (isMe ? "bg-primary/15 ring-1 ring-primary/50" : p.net > 0 ? "bg-emerald-500/10 ring-1 ring-emerald-500/30" : "bg-secondary/40")
       }
     >
       <Avatar name={p.nickname} size={24} className="h-6 w-6 shrink-0 rounded-full" />
-      <span className="flex flex-col leading-tight">
+      <span className="flex min-w-0 flex-col break-all leading-tight">
         <span className={isMe ? "font-semibold text-primary" : "text-card-foreground"}>{p.nickname}</span>
         {position && <span className="text-[9px] font-bold tracking-wide text-muted-foreground">{position}</span>}
       </span>
@@ -100,7 +123,7 @@ function PlayerChip({ p, isMe, position }: { p: HandParticipant; isMe: boolean; 
         ) : null}
       </span>
       <span className={"num font-semibold " + netClass(p.net)}>{formatNet(p.net)}</span>
-      {p.showed && <span className="rounded bg-white/10 px-1 text-[9px] text-muted-foreground">摊牌</span>}
+      {p.showed && <span className="shrink-0 rounded bg-white/10 px-1 text-[9px] text-muted-foreground">摊牌</span>}
     </span>
   )
 }

@@ -18,14 +18,7 @@ class Payout:
     total: dict[str, int]  # nick → refunds + winnings(结算时还回 points 的总额)
 
 
-def settle(
-    contributed: dict[str, int],
-    live: set[str],
-    strength: dict[str, int],
-    seat_of: dict[str, int],
-    button_position: int,
-    seat_size: int,
-) -> Payout:
+def _build_pots(contributed: dict[str, int], live: set[str]) -> tuple[dict[str, int], list[SidePot]]:
     contributed = dict(contributed)  # 拷贝,不改入参
     refunds: dict[str, int] = {}
     dead_money = 0  # 弃牌的唯一最高投入者的未叫注:forfeit,归并到最高 live 子池(见下 / rules.md ③④)
@@ -63,7 +56,11 @@ def settle(
             for n in contributors:
                 refunds[n] = refunds.get(n, 0) + per
             continue
-        pots.append(SidePot(amount=per * len(contributors), eligible=eligible))
+        # 只有可争夺者发生变化才形成新边池。弃牌者的投入留在池里，不额外产生取整机会。
+        amount = per * len(contributors)
+        if pots and pots[-1].eligible == eligible:
+            amount += pots.pop().amount
+        pots.append(SidePot(amount=amount, eligible=eligible))
 
     # 弃牌唯一最高者的未叫注:归并到最高 live 子池(在局者本就面对这笔注;死钱档恒在所有 live 投入之上,
     # 故 pots[-1] 即被注的最高 live 子池)。无任何 live 子池(理论不应发生:在局者必有投入)→ 退回原投入者守恒。
@@ -74,19 +71,42 @@ def settle(
         elif dead_owner is not None:
             refunds[dead_owner] = refunds.get(dead_owner, 0) + dead_money
 
-    # 第 3 步 · 判池归属 + 奇数零头
+    return refunds, pots
+
+
+def settle(
+    contributed: dict[str, int],
+    live: set[str],
+    strength: dict[str, int],
+    seat_of: dict[str, int],
+    button_position: int,
+    seat_size: int,
+    *,
+    second_strength: dict[str, int] | None = None,
+) -> Payout:
+    # 整手只退一次未跟注金额、确定一次各池资格。发两次时每个池单独对半，奇数多的一分给第一组。
+    refunds, pots = _build_pots(contributed, live)
     winnings: dict[str, int] = {}
-    for pot in pots:
-        best = min(strength[n] for n in pot.eligible)
-        winners = [n for n in pot.eligible if strength[n] == best]
-        share = pot.amount // len(winners)
-        for n in winners:
-            winnings[n] = winnings.get(n, 0) + share
-        remainder = pot.amount - share * len(winners)
+
+    def award(amount: int, eligible: list[str], power: dict[str, int]) -> None:
+        best = min(power[n] for n in eligible)
+        winners = [n for n in eligible if power[n] == best]
+        share, remainder = divmod(amount, len(winners))
+        if share:
+            for n in winners:
+                winnings[n] = winnings.get(n, 0) + share
         if remainder:
-            # 零头给最接近庄家左手者:(seat - button) % seat_size 最小(公式权威)
+            # 沿用房规，平手余数全给从庄位本身开始顺时针遇到的第一位赢家。
             closest = min(winners, key=lambda n: (seat_of[n] - button_position) % seat_size)
             winnings[closest] = winnings.get(closest, 0) + remainder
+
+    for pot in pots:
+        if second_strength is None:
+            award(pot.amount, pot.eligible, strength)
+        else:
+            half, odd = divmod(pot.amount, 2)
+            award(half + odd, pot.eligible, strength)
+            award(half, pot.eligible, second_strength)
 
     total: dict[str, int] = {}
     for source in (refunds, winnings):

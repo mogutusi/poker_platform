@@ -1,13 +1,15 @@
 """/hands 的牌面明细与隐私边界 + 余额榜隐私与离线统计。"""
 
+import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy.pool import StaticPool
 
 from app.auth.session import SessionStore
 from app.db.engine import create_all, make_engine, make_sessionmaker
 from app.db.models import HandDetail, HandParticipant, HandParticipantDetail, HandRecord, User
-from app.db.queries import StatsRow
+from app.db.queries import StatsRow, public_second_board
 from app.rest.hands import make_hands_router
 from app.rest.leaderboard import compute_stats, make_leaderboard_router
 from tests.rest._sealed import T0, TTL, call
@@ -63,6 +65,43 @@ async def test_own_cards_visible_others_hidden_unless_shown():
     assert hands[2]["board"] == ["Ah", "Kd", "Qc", "2s", "7h"]
     assert hands[2]["button_position"] == 1 and hands[2]["big_blind"] == 2
     assert h2["bob"]["seat_position"] == 1
+
+
+@pytest.mark.parametrize("second", ["ThTs3s4hJd", "AhKdQc4hJd", "AhKdQc2sJd"])
+async def test_both_history_views_include_public_second_board_without_other_audit_fields(second):
+    from app.db.models import HandAudit
+    from app.rest.stats import make_stats_router
+
+    sm = await _seeded()
+    async with sm.begin() as db:
+        raw = json.dumps({"second_board": second, "players": [{"uid": 2, "private": "hidden"}]})
+        db.add(HandAudit(hand_id=2, build="test", rules="{}", decisions="[]", settlement=raw))
+    endpoint, sid, session = _hands_endpoint(sm, "bob")
+    history = {h["id"]: h for h in (await call("/hands", endpoint, sid, session, {}))["hands"]}
+    store = SessionStore(TTL)
+    sid, session = store.create("bob", "bob", T0, uid=2)
+    router = make_stats_router(lambda: sm, store, now=lambda: T0)
+    endpoint = next(r.endpoint for r in router.routes if r.path == "/stats/me")
+    stats = await call("/stats/me", endpoint, sid, session, {})
+    recent = {h["id"]: h for h in stats["recent"]}
+    for records in (history, recent):
+        assert records[1]["second_board"] == []
+        assert records[2]["board"] == ["Ah", "Kd", "Qc", "2s", "7h"]
+        assert records[2]["second_board"] == [second[i:i+2] for i in range(0, 10, 2)]
+        assert not ({"players", "settlement", "decisions", "rules"} & records[2].keys())
+        assert "hidden" not in str(records)
+    players = {p["nickname"]: p for p in history[2]["participants"]}
+    assert players["carol"]["hole_cards"] is None
+    assert players["bob"]["net"] == recent[2]["net"] == 20
+    assert history[2]["final_pot"] == recent[2]["pot"] == 40
+
+
+@pytest.mark.parametrize("raw", [
+    None, "bad json", "[]", "{}", '{"second_board":42}', '{"second_board":"??KdQc4hJd"}',
+    '{"second_board":"AhKdQc2s7h"}', '{"second_board":"ThTs3s4hAh"}', '{"second_board":"AhKdQcJdJd"}',
+])
+def test_invalid_second_board_is_omitted(raw):
+    assert public_second_board("AhKdQc2s7h", raw) == ""
 
 
 async def test_public_leaderboard_only_exposes_balances():

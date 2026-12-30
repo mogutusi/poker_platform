@@ -2,13 +2,15 @@
 
 from collections import OrderedDict
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from sqlalchemy import and_, case, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import gameconfig
-from app.db.models import HandDetail, HandEmoteCount, HandParticipantDetail, HandRecord, PlayerHandStat as F, RivalShare, User
+from app.db.models import HandAudit, HandDetail, HandEmoteCount, HandParticipantDetail, HandRecord, PlayerHandStat as F, RivalShare, User
 from app.db.models import ComboTotal, MonthlyTotal, PositionTotal, RivalTotal, StatCounts, StatProgress
+from app.db.queries import public_second_board
 from app.db.stat_projection import RATIOS, stats_snapshot, valid_hole
 from app.db.stat_totals import LOCAL_TIME, month_key, public_sums
 
@@ -207,21 +209,39 @@ def graph_indices(hands: int) -> list[int]:
     return [1 + int(i * step) for i in range(points - 1)] + [hands]
 
 
+class RecentHandRow(NamedTuple):
+    hand_id: int
+    end_time: datetime
+    net: int
+    showed: bool
+    position: str | None
+    combo: str | None
+    hole_cards: str | None
+    board: str | None
+    final_pot: int
+    second_board: str
+
+
 async def _recent(db: AsyncSession, filters, order, pending: int):
     d = HandParticipantDetail
     hole = func.coalesce(F.hole_cards, d.hole_cards) if pending else F.hole_cards
     query = (
         select(F.hand_id, F.end_time, F.net, F.showed, F.position, F.combo, hole.label("hole_cards"), HandDetail.board,
-               HandRecord.final_pot)
+               HandRecord.final_pot, HandAudit.settlement)
         .join(HandRecord, HandRecord.id == F.hand_id)
         .outerjoin(HandDetail, HandDetail.hand_id == F.hand_id)
+        .outerjoin(HandAudit, HandAudit.hand_id == F.hand_id)
         .where(*filters).order_by(order.desc()).limit(gameconfig.STATS_RECENT_LIMIT)
     )
     if pending:
         # 只有旧库尚未补齐时才回查。新手牌及已处理区间直接读本人统计行。
         query = query.outerjoin(d, and_(F.hand_id <= pending, d.hand_id == F.hand_id,
                                         d.uid == F.uid, valid_hole(d.hole_cards)))
-    return (await db.execute(query)).all()
+    # 审计原文不进入统计缓存或响应。
+    return [
+        RecentHandRow(*row[:-1], public_second_board(row.board, row.settlement))
+        for row in await db.execute(query)
+    ]
 
 
 async def _cumulative(db: AsyncSession, uid: int, daily: bool, pending: int):

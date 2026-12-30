@@ -40,6 +40,7 @@ class HandRecordView(BaseModel):
     final_pot: int  # 各子池金额之和(不含退还的未叫注)
     participants: list[HandParticipantView]  # 全部参与者(按 nickname 升序)
     board: list[str] = []  # 公共牌(0–5 张,如 ["Ah","7c","2d"]);0110 之前的手为空
+    second_board: list[str] = []  # 发两次时的第二组完整公共牌
     button_position: int | None = None  # 庄位座位号
     big_blind: int | None = None  # 本手大盲额
 
@@ -132,6 +133,7 @@ def make_hands_router(
                 final_pot=pot,
                 participants=[participant(hid, n, i, f) for n, i, f in ps],
                 board=_split_cards(details[hid].board) if hid in details else [],
+                second_board=_split_cards(details[hid].second_board) if hid in details else [],
                 button_position=details[hid].button_position if hid in details else None,
                 big_blind=details[hid].big_blind if hid in details else None,
             )

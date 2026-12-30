@@ -1,5 +1,7 @@
 # DB 读路径(查询;与写侧 orm_persister.py 分文件)。载入一次 / 不做实时判定的语义见 storage.md / db.md。
 
+import json
+import re
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import NamedTuple
@@ -202,6 +204,26 @@ class HandDetailRow(NamedTuple):
     board: str  # 公共牌 treys 串连写
     button_position: int | None
     big_blind: int | None
+    second_board: str
+
+
+def public_second_board(board: str | None, settlement: str | None) -> str:
+    """只取发两次的完整公共牌，旧记录和损坏记录回退到单组。"""
+    if not settlement or not board or len(board) != 10:
+        return ""
+    try:
+        data = json.loads(settlement)
+    except (ValueError, RecursionError):
+        return ""
+    second = data.get("second_board") if isinstance(data, dict) else None
+    if not isinstance(second, str) or not re.fullmatch(r"(?:[2-9TJQKA][cdhs]){5}", second):
+        return ""
+    # 两次发牌只能共用已发的翻牌或转牌，后续各张从同一副牌中抽取。
+    prefix = 8 if board[:8] == second[:8] else 6 if board[:6] == second[:6] else 0
+    dealt = board + second[prefix:]
+    if len({dealt[i:i+2] for i in range(0, len(dealt), 2)}) != len(dealt) // 2:
+        return ""
+    return second
 
 
 class ParticipantDetailRow(NamedTuple):
@@ -221,12 +243,13 @@ async def load_hand_details(
         return {}, {}
     async with sessionmaker() as session:
         hands = {
-            hid: HandDetailRow(board, btn, bb)
-            for hid, board, btn, bb in (
+            hid: HandDetailRow(board, btn, bb, public_second_board(board, settlement))
+            for hid, board, btn, bb, settlement in (
                 await session.execute(
-                    select(HandDetail.hand_id, HandDetail.board, HandDetail.button_position, HandDetail.big_blind).where(
-                        HandDetail.hand_id.in_(hand_ids)
-                    )
+                    select(HandDetail.hand_id, HandDetail.board, HandDetail.button_position, HandDetail.big_blind,
+                           HandAudit.settlement)
+                    .outerjoin(HandAudit, HandAudit.hand_id == HandDetail.hand_id)
+                    .where(HandDetail.hand_id.in_(hand_ids))
                 )
             ).all()
         }
@@ -295,6 +318,7 @@ class PlayerHandRow(NamedTuple):
     showed: bool | None
     seats: tuple[int, ...]  # 这手全部发到牌的座位(推位置用)
     actions: str | None  # 动作流水 JSON(0111 之前的手为 None)
+    second_board: str = ""
 
 
 async def load_uids_by_nicks(

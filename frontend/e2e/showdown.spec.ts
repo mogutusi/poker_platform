@@ -14,7 +14,7 @@ import { FACE_UP_CARD, advanceHand, joinTable, seatPoints } from './helpers'
 
 /**
  * 从结算面板上读「谁分到了多少」(赢取 + 退还都算,都是回到座位的钱)。
- * 面板的行是「名字 span + `+N` span」一对;标题行(本手结算 ×)不是两个 span,自然被滤掉。
+ * 每一行包含昵称和分配金额两个 span。
  * 定位按「标着本手结算的那个 role=status」——页面上还有别的 role=status(连接横幅、投票结果),
  * 只按 role 取第一个是在赌它们恰好不在场。
  */
@@ -29,7 +29,7 @@ async function settlementByNick(page: Page): Promise<Record<string, number>> {
       const spans = row.querySelectorAll(':scope > span')
       if (spans.length !== 2) continue
       const name = (spans[0].textContent || '').replace('(你)', '').trim()
-      out[name] = (out[name] ?? 0) + Number((spans[1].textContent || '').replace('+', ''))
+      out[name] = (out[name] ?? 0) + Number((spans[1].textContent || '').replaceAll(',', ''))
     }
     return out
   })

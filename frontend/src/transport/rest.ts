@@ -92,6 +92,8 @@ export interface HandRecord {
   participants: HandParticipant[]
   /** 公共牌,如 ["Ah","7c","2d"];翻牌前结束为空。较早(没记明细)的手也为空。 */
   board: string[]
+  /** 发两次时的第二组完整公共牌，含两组共用的牌。单次为空数组，旧响应可缺省。 */
+  second_board?: string[]
   /** 庄位座位号(0 起);较早的手为 null。 */
   button_position: number | null
   big_blind: number | null
@@ -186,6 +188,7 @@ export interface PlayerStats {
     end_time: string
     hole_cards: string[] | null
     board: string[]
+    second_board?: string[]
     net: number
     pot: number
     combo: string | null

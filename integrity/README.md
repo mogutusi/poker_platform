@@ -3,12 +3,12 @@
 启动器从本机加载登录页、大厅、牌桌和排行榜。新版清单没有固定有效期，日常启动无需连接 GitHub。版本核对、账号登录、牌局、历史统计和玩家上传的图片仍需联网。请从 GitHub 的 `mogutusi/poker_platform` 仓库 `develop` 分支获取本说明和工具，勿使用游戏网页提供的替代文件。
 
 <!-- build start -->
-- 构建号 `dFEFDT_scWd6jwo2CptXt`
-- 清单生成于 `2026-12-30T02:33:54.039Z`，没有固定到期日。每次启动时核对服务器签名的前端版本。
-- 登录页 `GET /`，HTML 共 231251 字节，SHA-256 如下
+- 构建号 `cxtnSAEtlVXaPRi8GFGQQ`
+- 清单生成于 `2026-12-30T06:24:07.664Z`，没有固定到期日。每次启动时核对服务器签名的前端版本。
+- 登录页 `GET /`，HTML 共 232216 字节，SHA-256 如下
 
 ```text
-543ecddbca90aa184e9b9ef0b58681aa5d51ffb1f3e8ef3f3ccb221773449ec6
+8eebc84afa5dd8146e86367bce9f68edb7b1ffc20b4d9e7679e071acedeb988d
 ```
 <!-- build end -->
 

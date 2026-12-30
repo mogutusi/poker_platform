@@ -3,6 +3,7 @@
 import { cn } from '@/lib/utils'
 import { Card } from '@/types/poker'
 import { Club, Diamond, Heart, Spade } from 'lucide-react'
+import { useState } from 'react'
 
 const sizeClasses = {
   sm: 'h-14 w-10',
@@ -61,6 +62,28 @@ const CARDS_BASE = '/cards'
 
 const SUIT_ICON = { hearts: Heart, diamonds: Diamond, clubs: Club, spades: Spade }
 
+// 自己的底牌下半部分会被座位遮住，点数与花色都放在上半部。
+function FacePlaceholder({ card }: { card: Card }) {
+  const Suit = SUIT_ICON[card.suit]
+  const red = card.suit === 'hearts' || card.suit === 'diamonds'
+  return (
+    <svg
+      data-card-placeholder
+      aria-hidden="true"
+      viewBox="0 0 40 56"
+      preserveAspectRatio="xMidYMin meet"
+      className={cn('pointer-events-none absolute inset-0 h-full w-full bg-white', red ? 'text-[#c61d29]' : 'text-[#13151a]')}
+      fill="currentColor"
+    >
+      <text x="11" y="19" textAnchor="middle" fontFamily="Arial, sans-serif" fontWeight="bold" fontSize={card.rank === '10' ? 16 : 21}>
+        {card.rank}
+      </text>
+      <Suit x="22" y="5" width="15" height="15" fill="currentColor" strokeWidth={1} />
+      <Suit x="8" y="26" width="24" height="24" fill="currentColor" strokeWidth={1} />
+    </svg>
+  )
+}
+
 /** 座位小牌只画一组居中的点数和花色，缩放时四角仍留白。 */
 function SmallFace({ card }: { card: Card }) {
   const Suit = SUIT_ICON[card.suit]
@@ -95,32 +118,23 @@ interface PokerCardProps {
   style?: React.CSSProperties
 }
 
-export default function PokerCard({ card, isHidden = false, size = 'md', fit = 'cover', className, style }: PokerCardProps) {
-  const sizeClass = sizeClasses[size]
+function PrintedFace({ card, fit, src }: Pick<PokerCardProps, 'card' | 'fit'> & { src: string }) {
+  const [loaded, setLoaded] = useState(false)
   const aspect = fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice'
-  const src = isHidden ? `${CARDS_BASE}/back.png` : `${CARDS_BASE}/${getCardFilename(card)}`
-  const smallFace = !isHidden && size === 'sm'
-  const face = !isHidden && !smallFace && card.suit === 'hearts' && (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K')
+  const face = card.suit === 'hearts' && (card.rank === 'J' || card.rank === 'Q' || card.rank === 'K')
     ? heartCourt[card.rank] : null
 
   return (
-    <div
-      className={cn(
-        'relative overflow-hidden rounded-[10px] border border-white/90 bg-white shadow-lg transition-all duration-200 hover:shadow-xl hover:scale-[1.02]',
-        sizeClass,
-        className
-      )}
-      style={style}
-    >
-      {smallFace ? <SmallFace card={card} /> : (
-        <img
-          data-card-face={!isHidden || undefined}
-          src={src}
-          alt={isHidden ? 'Card back' : `${card.rank} of ${card.suit}`}
-          className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')}
-        />
-      )}
-      {!isHidden && !smallFace && card.rank === '10' && card.suit === 'spades' && <TenSpadesPip src={src} aspect={aspect} />}
+    <>
+      <img
+        data-card-face
+        src={src}
+        alt={`${card.rank} of ${card.suit}`}
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(false)}
+        className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')}
+      />
+      {card.rank === '10' && card.suit === 'spades' && <TenSpadesPip src={src} aspect={aspect} />}
       {face && (
         <svg
           aria-hidden="true"
@@ -131,6 +145,29 @@ export default function PokerCard({ card, isHidden = false, size = 'md', fit = '
           <HeartPip transform={`translate(${face.x} ${face.y})`} />
           <HeartPip transform={`translate(${face.oppositeX} ${face.oppositeY}) rotate(180)`} />
         </svg>
+      )}
+      {!loaded && <FacePlaceholder card={card} />}
+    </>
+  )
+}
+
+export default function PokerCard({ card, isHidden = false, size = 'md', fit = 'cover', className, style }: PokerCardProps) {
+  const src = isHidden ? `${CARDS_BASE}/back.png` : `${CARDS_BASE}/${getCardFilename(card)}`
+  return (
+    <div
+      className={cn(
+        'relative overflow-hidden rounded-[10px] border border-white/90 bg-white shadow-lg transition-all duration-200 hover:shadow-xl hover:scale-[1.02]',
+        sizeClasses[size],
+        className
+      )}
+      style={style}
+    >
+      {isHidden ? (
+        <img src={src} alt="Card back" className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')} />
+      ) : size === 'sm' ? (
+        <SmallFace card={card} />
+      ) : (
+        <PrintedFace key={src} src={src} card={card} fit={fit} />
       )}
     </div>
   )

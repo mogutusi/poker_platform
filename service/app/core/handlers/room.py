@@ -15,8 +15,9 @@ from app.core.domain import Player, Room, UserState, Work
 from app.core.enums import RoomStatus, UserStatus
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, Event, Personal
-from app.core.handlers.between_hands import cancel_next_hand, next_eligible, refresh_next_hand
+from app.core.handlers.between_hands import cancel_next_hand, next_eligible
 from app.core.handlers.host import require_host, select_host
+from app.core.handlers.play import refresh_next_hand
 from app.core.handlers.shared import (
     ReduceResult,
     board_cards,

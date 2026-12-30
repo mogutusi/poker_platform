@@ -36,7 +36,7 @@ from app.core.commands import (
 from app.core.domain import Work
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast
-from app.core.handlers.between_hands import extend_next_hand, refresh_next_hand
+from app.core.handlers.between_hands import extend_next_hand
 from app.core.handlers.host import select_host, transfer_host
 from app.core.handlers.play import (
     cleanup,
@@ -45,6 +45,7 @@ from app.core.handlers.play import (
     next_hand_due,
     next_hand_vote,
     player_action,
+    refresh_next_hand,
     start_hand,
     timeout,
 )

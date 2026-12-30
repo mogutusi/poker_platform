@@ -48,8 +48,7 @@ def _first_to_show(hand: Hand, room: Room, reveals: list[ShowdownReveal]) -> Sho
 
 def settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False) -> list[Event]:
     # 摊牌(reveal)或无摊牌(单人)结算:边池(rules.md ③)→ 分配进 Player.points → 收尾。
-    # twice(0115):全员同意发两次 → 第二块牌面只补发征求时还没发的那几张;底池按人对半拆开,
-    # 两块牌面各结一半(单数筹码那一份归第一块),两次结果相加。
+    # 发两次时共用已发的公共牌，主池与各边池都按两组牌分别判胜。
     room = work.room
     assert room is not None
     live = [p for p in hand.players if p.status is not PlayerStatus.FOLDED]
@@ -90,24 +89,15 @@ def settle_and_end(work: Work, hand: Hand, *, reveal: bool, twice: bool = False)
         strength = {live[0].nickname: 0}  # 仅一名未弃牌者,牌力无需比较
         strength2 = {}
 
-    def settle(contributed: dict[str, int], power: dict[str, int]) -> sidepot.Payout:
-        return sidepot.settle(
-            contributed=contributed,
-            live={p.nickname for p in live},
-            strength=power,
-            seat_of=seat_of,
-            button_position=room.button_position,
-            seat_size=len(room.seats),
-        )
-
-    if reveal and twice:
-        # 每人的投入对半拆:向上取整的一半跟第一块,向下取整的一半跟第二块。取整对每个人同向,
-        # 所以两半各自的边池分层和原来一致(谁比谁投得多不会颠倒)。
-        first = settle({n: (c + 1) // 2 for n, c in hand.contributed.items()}, strength)
-        second = settle({n: c // 2 for n, c in hand.contributed.items()}, strength2)
-        payout = _merge_payouts(first, second)
-    else:
-        payout = settle(hand.contributed, strength)
+    payout = sidepot.settle(
+        contributed=hand.contributed,
+        live={p.nickname for p in live},
+        strength=strength,
+        second_strength=strength2 if reveal and twice else None,
+        seat_of=seat_of,
+        button_position=room.button_position,
+        seat_size=len(room.seats),
+    )
     for nick, amount in payout.total.items():
         by_nick(hand, nick).points += amount  # 赢得 + 退还进本手剩余筹码,随后由 finalize 还回座位
 
@@ -149,22 +139,6 @@ def _best_of(strength: dict[str, int], shown: dict[str, set[int]]) -> tuple[str,
         return ()
     best = min(seen.values())
     return tuple(sorted(n for n, v in seen.items() if v == best))
-
-
-def _merge_payouts(a: sidepot.Payout, b: sidepot.Payout) -> sidepot.Payout:
-    # 发两次的两半结算相加(0115)。
-    def add(x: dict[str, int], y: dict[str, int]) -> dict[str, int]:
-        out = dict(x)
-        for k, v in y.items():
-            out[k] = out.get(k, 0) + v
-        return {k: v for k, v in out.items() if v}
-
-    return sidepot.Payout(
-        refunds=add(a.refunds, b.refunds),
-        pots=[*a.pots, *b.pots],
-        winnings=add(a.winnings, b.winnings),
-        total=add(a.total, b.total),
-    )
 
 
 def _seven_deuce_bounty(work: Work, hand: Hand, payout: sidepot.Payout) -> list[Event]:

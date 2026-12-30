@@ -258,15 +258,22 @@ for L in levels:
     contributors = [p for p in all_players if contributed[p] >= L]   # 含弃牌者
     pot_amount   = per * len(contributors)
     eligible     = [p for p in contributors if p in live]            # 只有未弃牌能赢
-    sub_pots.append((pot_amount, eligible))
+    if not eligible:
+        refund_each(contributors, per)
+    elif sub_pots and sub_pots[-1].eligible == eligible:
+        sub_pots[-1].amount += pot_amount
+    else:
+        sub_pots.append(SidePot(pot_amount, eligible))
     prev = L
 ```
 
-**第 3 步 · 判池归属。**每个子池,`winners` = `eligible` 中牌力最强者,可并列。
+当有资格争夺筹码的玩家名单发生变化时，才新建边池。弃牌者的筹码仍计入对应池，争夺者相同的相邻档合并后只做一次取整。参考 [PokerKit 的分池算法](https://github.com/uoftcprg/pokerkit/blob/main/pokerkit/state.py#L2763-L2777)。
 
-- 均分 `pot_amount // len(winners)` 给每个赢家。
-- 奇数零头给最接近庄家左手的赢家:`winners` 按 `(seat_position - button_position) % seat_size` 升序,第一个拿零头。
-- 奖金进 `Player.points`。
+**第 3 步 · 按池判胜。** 主池与各边池独立判胜。发两次时，先按整手投入退还未跟注部分并建池，再把每个池各分成两份。每个奇数池多出的 1 分归第一组。两组使用同一份参赛名单，分别比较该池有资格的玩家，最后加总所得。参考 [Poker TDA 第 23 条](https://www.pokertda.com/view-poker-tda-rules/)和 [PokerStars 发两次规则](https://www.pokerstars.com/help/articles/run-it-twice-new/34777/)。
+
+- 例如三人分别投入 101、102、102，主池 303 分成 152 和 151，后两人的边池 2 分成 1 和 1。
+- 同一组牌同一池有多位赢家时，先均分。按本桌房规，平分后的全部余数给从庄位本身起顺时针遇到的首位赢家，即 `(seat_position - button_position) % seat_size` 最小者。
+- 分得的底池金额包含玩家自己的投入。未跟注退还单列，7-2 奖励另计。整手净盈亏等于结算后筹码减去开局筹码，不计下一手的补码。
 
 空 `eligible` 子池,即本档投入者全弃:正常下注不会出现,但 [④](#-手牌进行中的离桌--坐出--断线) 的 auto-fold 可折掉本可不弃者。分两种,都不算 bug:
 
@@ -285,7 +292,7 @@ for L in levels:
 1. **单池**:A/B/C 各投 100,live={A,B,C},`S(B)=1` → B 独得 300。
 2. **基本边池**:A all-in 50、B 投 100、C 投 100。levels=[50,100]。主池=150{A,B,C}、边池=100{B,C}。若 `S(A)=1` → A 得主池 150;边池由 B/C 比,`S(B)=1` → B 得 100。
 3. **未叫注退还**:A all-in 100、B all-in 60、C 弃(投 0)。h1=100(A 唯一最高)>h2=60 → 退 40 给 A、A 降到 60。单层 60{A,B},pot=120 比 A/B;A 另得退还 40。
-4. **弃牌者投入计入低池**:A all-in 100、B 投 20 后弃、C 跟 100。levels=[20,100]。L=20 池=60(含 B 的 20),eligible={A,C};L=100 池=160,eligible={A,C}。B 的 20 在池里但 B 不能赢。
+4. **弃牌者投入计入主池**。A 全下 100、B 投 20 后弃、C 跟 100。两档都是 A、C 争夺，合并为唯一的 220 分主池。
 5. **奇数零头**:主池 5,A、B 并列最强,button=座 0,A=座 1、B=座 3 → `(1-0)%N < (3-0)%N` → A 拿 3、B 拿 2。
 6. **全 all-in 跑公共牌**:3 人全 all-in 不同额 → 不再行动,一次发齐 board,按 2/3 的分层判池。
 7. **无摊牌**:A 加到 50 全弃 → 走边池算法,未叫注退还把 A 多投的退回、A 作为唯一 eligible 收主体,等价全收 `contributed`。

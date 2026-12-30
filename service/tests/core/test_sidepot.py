@@ -54,9 +54,8 @@ def test_uncalled_bet_refunded():
 def test_folded_contribution_counts_in_low_pot():
     contributed = {"A": 100, "B": 20, "C": 100}  # B 投 20 后弃
     payout = _settle(contributed, {"A", "C"}, {"A": 1, "C": 2})
-    # levels [20,100]:L20 池=60{A,C}(含 B 的 20)、L100 池=160{A,C};A 全胜
-    assert payout.pots[0].amount == 60 and set(payout.pots[0].eligible) == {"A", "C"}
-    assert payout.pots[1].amount == 160 and set(payout.pots[1].eligible) == {"A", "C"}
+    # B 的 20 计入主池。两档都是 A、C 争夺，无须另外设边池。
+    assert payout.pots == [sidepot.SidePot(220, ["A", "C"])]
     assert payout.total["A"] == 220
     _assert_conserved(payout, contributed)
 
@@ -72,7 +71,7 @@ def test_odd_chip_goes_to_closest_left_of_button():
         seat_of={"A": 1, "B": 3, "C": 5},
         button=0,
     )
-    # L1 池=3{A,B} → 各 1,零头 1 给 A;L2 池=2{A,B} → 各 1。A=3、B=2
+    # 池=5{A,B} → 各 2，零头 1 给 A。
     assert payout.total["A"] == 3
     assert payout.total["B"] == 2
     _assert_conserved(payout, contributed)
@@ -92,6 +91,34 @@ def test_odd_chip_wraps_around_nonzero_button():
     )
     assert payout.total["A"] == 3
     assert payout.total["B"] == 4  # 零头 1 归更接近庄左的 B(座5),非座号更小的 A
+    _assert_conserved(payout, contributed)
+
+
+def test_button_keeps_all_odd_chips_even_when_there_is_more_than_one():
+    payout = _settle(
+        {"A": 100, "B": 100, "C": 100, "D": 100, "E": 100},
+        {"A", "B", "C"}, {"A": 1, "B": 1, "C": 1}, button=1,
+    )
+    assert payout.winnings == {"A": 166, "B": 168, "C": 166}
+
+
+def test_folded_players_cannot_create_multiple_remainders_for_the_same_winners():
+    contributed = {"A": 103, "B": 103, "C": 101, "D": 100, "E": 99}
+    payout = _settle(contributed, {"A", "B"}, {"A": 1, "B": 1})
+    assert payout.pots == [sidepot.SidePot(506, ["A", "B"])]
+    assert payout.winnings == {"A": 253, "B": 253}
+
+
+def test_split_each_pot_before_awarding_ties_on_each_board():
+    # 7 分主池的第一组 A 独赢 4，第二组平分 3，余 1 给庄位 C。B、C 的边池各赢一次。
+    contributed = {"A": 2, "B": 3, "C": 3, "D": 1}
+    payout = sidepot.settle(
+        contributed, {"A", "B", "C"}, {"A": 1, "B": 2, "C": 3},
+        {"A": 0, "B": 1, "C": 2, "D": 3}, 2, SEAT_SIZE,
+        second_strength={"A": 1, "B": 2, "C": 1},
+    )
+    assert payout.pots == [sidepot.SidePot(7, ["A", "B", "C"]), sidepot.SidePot(2, ["B", "C"])]
+    assert payout.winnings == {"A": 5, "B": 1, "C": 3}
     _assert_conserved(payout, contributed)
 
 

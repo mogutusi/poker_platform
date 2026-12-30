@@ -18,7 +18,7 @@ from app.core.records import ChipGrantWrite, HandRecordWrite
 from app.shell.connection import Connection, ConnectionManager
 from app.shell.persist import WriteBuffer
 from app.shell.timer import Timer
-from app.wire.server import ChipRequestClosed, ErrorMessage, NextHandCountdown, ServerMessage, StateSnapshot
+from app.wire.server import ChipRequestClosed, ErrorMessage, HandStarted, NextHandCountdown, ServerMessage, StateSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +48,9 @@ class Dispatcher:
     def dispatch(self, ev: Event) -> None:
         match ev:
             case Broadcast(room=r, msg=m):
+                if isinstance(m, HandStarted):
+                    # 提前开局时客户端随 HandStarted 收起倒计时，服务器也撤掉旧定时器。
+                    self.timer.clear_next_hand(r)
                 room = self.world.rooms.get(r)  # reduce 可能刚销毁该房(最后一人离开)→ 跳过
                 if room is None:
                     return

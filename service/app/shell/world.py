@@ -2,6 +2,7 @@
 # checkout 只深拷贝目标房。用户按昵称记录变更，成功才写回，失败时丢弃整个 Work。
 
 import copy
+from datetime import datetime, timezone
 
 from app.core.commands import (
     Cleanup,
@@ -52,6 +53,7 @@ def checkout(world: World, cmd: Command) -> Work:
         room_name=room_name,
         room=copy.deepcopy(existing),
         users=UserChanges(world.users),
+        processed_at=datetime.now(timezone.utc),
     )
 
 

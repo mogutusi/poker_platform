@@ -16,7 +16,7 @@ from app.core.domain import Hand, Player, Room, Work
 from app.core.enums import HandStatus, PlayerActionType, PlayerStatus, RoomStatus, UserStatus
 from app.core.errors import Err, ErrorCode
 from app.core.events import Broadcast, Event, Personal, TurnChanged
-from app.core.handlers.between_hands import next_eligible, next_hand_event
+from app.core.handlers.between_hands import cancel_next_hand, next_eligible, next_hand_event, open_next_hand
 from app.core.handlers.seating import evict
 from app.core.handlers.settlement import offer_rit, resolve_rit, settle_and_end
 from app.core.handlers.shared import (
@@ -536,6 +536,25 @@ def _begin_leave(work: Work, room: Room, nick: str) -> list[Event]:
     return [_acted_broadcast(work, hand, player, PlayerActionType.FOLD, snapshot, big_blind)]
 
 
+def refresh_next_hand(work: Work, room: Room) -> list[Event]:
+    if room.hand is not None or room.paused or room.next_hand_delay <= 0 or room.require_manual_start:
+        return []
+    if room.next_hand is None:
+        return open_next_hand(work, room) if room.hand_seq > 0 else []
+    return _resolve_next_hand_votes(work, room, next_eligible(room), work.processed_at)
+
+
+def _resolve_next_hand_votes(work: Work, room: Room, eligible: list[str], started_at: datetime) -> list[Event]:
+    # 最后一名未准备者暂离、离桌或断线也会让剩余玩家全票通过。
+    assert room.next_hand is not None
+    if len(eligible) < 2:
+        return cancel_next_hand(work, room)
+    room.next_hand.votes.intersection_update(eligible)
+    if len(room.next_hand.votes) == len(eligible):
+        return _auto_start(work, room, started_at)
+    return [next_hand_event(work, room)]  # 仅刷新名单和票数，原截止时间不变
+
+
 def next_hand_vote(work: Work, nick: str | None, started_at: datetime) -> ReduceResult:
     room = work.room
     if room is None or nick is None or nick not in room.users_in_room:
@@ -548,9 +567,7 @@ def next_hand_vote(work: Work, nick: str | None, started_at: datetime) -> Reduce
     if nick not in eligible:
         return [], Err(ErrorCode.NOT_READY, f"{nick} 这一手不打(没坐下 / 没筹码 / 坐出了)")
     room.next_hand.votes.add(nick)
-    if set(eligible) <= room.next_hand.votes:
-        return _auto_start(work, room, started_at), None  # 全员到齐:不等了
-    return [next_hand_event(work, room)], None
+    return _resolve_next_hand_votes(work, room, eligible, started_at), None
 
 
 def next_hand_due(work: Work, cmd: NextHandDue) -> ReduceResult:

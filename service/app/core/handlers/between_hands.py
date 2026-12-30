@@ -25,11 +25,12 @@ def next_eligible(room: Room) -> list[str]:
 
 def next_hand_event(work: Work, room: Room, **kw: object) -> NextHandTimer:
     assert work.room_name is not None and room.next_hand is not None
+    eligible = tuple(next_eligible(room))
     return NextHandTimer(
         room=work.room_name,
         token=room.next_hand.token,
-        votes=tuple(n for n in next_eligible(room) if n in room.next_hand.votes),
-        eligible=tuple(next_eligible(room)),
+        votes=tuple(n for n in eligible if n in room.next_hand.votes),
+        eligible=eligible,
         **kw,  # type: ignore[arg-type]
     )
 
@@ -41,23 +42,6 @@ def cancel_next_hand(work: Work, room: Room) -> list[Event]:
     # 丢弃本轮投票。恢复时 open_next_hand 分配新 token，已入队的到期命令也会失效。
     room.next_hand = None
     return [event]
-
-
-def refresh_next_hand(work: Work, room: Room) -> list[Event]:
-    # 两手之间「谁能打」变了(0117):
-    #   在倒计时、能打的不够两个了 → 收起(各自 Ready + Start);
-    #   在倒计时、名单变了 → 广播新名单(剩余时间不变);全员都点过「下一手」→ 不等了(交给下一次点或到点)
-    #   没在倒计时、打过至少一手、现在够两个人(比如筹码刚批下来)→ 开一轮倒计时
-    if room.hand is not None or room.paused or room.next_hand_delay <= 0 or room.require_manual_start:
-        return []
-    eligible = next_eligible(room)
-    if room.next_hand is not None:
-        if len(eligible) < 2:
-            return cancel_next_hand(work, room)
-        return [next_hand_event(work, room)]
-    if room.hand_seq > 0 and len(eligible) >= 2:
-        return open_next_hand(work, room)
-    return []
 
 
 def open_next_hand(work: Work, room: Room) -> list[Event]:

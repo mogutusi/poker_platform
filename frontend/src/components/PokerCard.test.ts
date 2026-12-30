@@ -31,6 +31,18 @@ function render(rank: Card['rank'], suit: Card['suit'], isHidden = false, size: 
   return renderToStaticMarkup(createElement(PokerCard, { card: { rank, suit, value: 0 }, isHidden, size }))
 }
 
+describe('牌图加载前的即时牌面', () => {
+  it.each(['md', 'lg'] as const)('%s 图片还没到就能看清点数与花色，扣牌不生成兜底牌面', (size) => {
+    const face = render('8', 'spades', false, size)
+    expect(face).toContain('data-card-placeholder')
+    expect(face).toContain('>8</text>')
+    expect(face).toContain('lucide-spade')
+    expect(face).toContain('/cards/8s.png')
+    expect(render('2', 'diamonds', false, size)).toContain('lucide-diamond')
+    expect(render('8', 'spades', true, size)).not.toContain('data-card-placeholder')
+  })
+})
+
 describe('黑桃 10 的角标', () => {
   it('普通公共牌完整显示四角，修补花色和牌图使用同样的缩放方式', () => {
     for (const card of [
@@ -56,9 +68,10 @@ describe('黑桃 10 的角标', () => {
     for (const [suit, code] of [['hearts', 'h'], ['diamonds', 'd'], ['clubs', 'c']] as const) {
       const ten = render('10', suit)
       expect(ten).toContain(`/cards/10${code}.png`)
-      expect(ten).not.toContain('<svg')
+      expect(ten).not.toContain('<image')
+      expect(ten).not.toContain('<g transform=')
     }
-    expect(render('9', 'spades')).not.toContain('<svg')
+    expect(render('9', 'spades')).not.toContain('<image')
   })
 })
 
@@ -68,7 +81,7 @@ describe('红桃人头牌', () => {
       const face = render(rank, 'hearts')
       expect(face).toContain(`/cards/${rank}h.png`)
       expect(face.match(/<g transform=/g)).toHaveLength(2)
-      expect(render(rank, 'diamonds')).not.toContain('<svg')
+      expect(render(rank, 'diamonds')).not.toContain('<g transform=')
       expect(render(rank, 'hearts', true)).toBe(render('2', 'clubs', true))
     })
   }

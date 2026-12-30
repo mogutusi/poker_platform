@@ -23,7 +23,7 @@ from app import gameconfig
 from app.auth.session import SessionStore
 from app.db.queries import PlayerHandRow, as_utc
 from app.db.stat_projection import RATIOS, backfill_percent, combo_of, opportunities, position_names
-from app.db.stat_queries import StatCache, graph_indices, load_player_totals
+from app.db.stat_queries import RecentHandRow, StatCache, graph_indices, load_player_totals
 from app.rest.cpu import run_cpu
 from app.rest.secure import RequestContext, SecureRequest, SecureResponse, open_request, seal_for_token
 
@@ -89,6 +89,7 @@ class RecentHand(BaseModel):
     end_time: datetime
     hole_cards: list[str] | None
     board: list[str]
+    second_board: list[str]
     net: int
     pot: int
     combo: str | None
@@ -143,10 +144,11 @@ def _player_stats(nickname, positions, combos, graph, recent) -> PlayerStats:
         graph=[GraphPoint(n=n, net=net, sd=sd, nsd=net - sd) for n, net, sd in graph],
         recent=[
             RecentHand(
-                id=hid, end_time=as_utc(end), net=net, showed=showed, position=pos, combo=combo,
-                hole_cards=_split(hole) or None, board=_split(board), pot=pot,
+                id=r.hand_id, end_time=as_utc(r.end_time), net=r.net, showed=r.showed, position=r.position,
+                combo=r.combo, hole_cards=_split(r.hole_cards) or None, board=_split(r.board),
+                second_board=_split(r.second_board), pot=r.final_pot,
             )
-            for hid, end, net, showed, pos, combo, hole, board, pot in recent
+            for r in recent
         ],
     )
 
@@ -179,7 +181,8 @@ def compute_player_stats(nickname: str, uid: int, rows: list[PlayerHandRow], sin
         if n in samples:
             graph.append((n, net, sd))
         if n > recent_start:
-            recent.append((r.hand_id, r.end_time, r.net, bool(r.showed), pos, combo, r.hole_cards, r.board, r.final_pot))
+            recent.append(RecentHandRow(r.hand_id, r.end_time, r.net, bool(r.showed), pos, combo,
+                                        r.hole_cards, r.board, r.final_pot, r.second_board))
     return _player_stats(
         nickname,
         [dict(position=p, **v) for p, v in positions.items()],

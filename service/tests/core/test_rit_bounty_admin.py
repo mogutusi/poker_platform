@@ -123,7 +123,7 @@ def test_cannot_vote_when_not_asked():
     assert err is not None and err.code is ErrorCode.NO_RIT_VOTE
 
 
-def test_odd_pot_extra_chip_goes_to_first_run():
+def test_odd_contributions_make_an_even_pot_split_equally_across_runs():
     world = hand_world(
         [
             player("A", 0, seat=0, status=PlayerStatus.ALLIN, bet_amount=51, has_acted=True, hole=TRIP_ACES),
@@ -136,7 +136,7 @@ def test_odd_pot_extra_chip_goes_to_first_run():
     world, _, _ = run(world, RitVote(origin="A", agree=True))
     world, _, _ = run(world, RitVote(origin="B", agree=True))
     room = world.rooms["r1"]
-    assert room.seats[0].points == 62 and room.seats[1].points == 60  # 122 = 62 + 60,守恒
+    assert room.seats[0].points == 61 and room.seats[1].points == 61
     assert room.seats[0].points + room.seats[1].points == 122
 
 

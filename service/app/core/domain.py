@@ -202,4 +202,4 @@ class Work:
     room_name: str | None  # 目标房键(None = 纯大厅命令,无房)
     room: Room | None  # 目标房深拷贝;None = world 中无此房(reduce 可新建)
     users: UserChanges
-    processed_at: datetime | None = None  # 本条命令开始处理时的服务器墙钟
+    processed_at: datetime  # 本条命令开始处理时的服务器墙钟，名单变化触发开局时也用它

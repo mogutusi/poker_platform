@@ -5,7 +5,6 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
 from app import gameconfig
 from app.core.commands import Command, Connect, GrantChips, JoinRoom
@@ -162,7 +161,6 @@ class GameLoop:
         # checkout → reduce → commit/discard → dispatch。
         # 日志挂此边界(log.md):命令进→事件出全程可见,无需在 reduce 分支里插 log(core 零日志,守不变量 1)。
         work = world_api.checkout(self.world, cmd)  # ① 解析目标房 + 房间副本和用户读写视图
-        work.processed_at = datetime.now(timezone.utc)
         hand = work.room.hand if work.room is not None else None
         token = bind_log_context(  # 关联字段:本命令处理期间所有 GameLoop 日志自动带上(contextvars 随协程传播)
             cmd_type=type(cmd).__name__,

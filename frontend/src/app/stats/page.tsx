@@ -5,7 +5,7 @@ import { Card } from "@/components/ui/card"
 import AppNav from "@/components/AppNav"
 import Avatar from "@/components/Avatar"
 import MiniCard from "@/components/MiniCard"
-import { HandDetailCard, formatNet, formatTime, netClass } from "@/components/HandDetailCard"
+import { HandDetailCard, HistoryBoards, formatNet, formatTime, netClass } from "@/components/HandDetailCard"
 import { cn } from "@/lib/utils"
 import { fetchHands, fetchMyStats, type HandRecord, type PlayerStats, type Ratio } from "@/transport/rest"
 import SessionView from "@/components/SessionView"
@@ -493,7 +493,7 @@ function HistoryList({ recent, total, me, combo, onClearCombo }: { recent: Recen
                 data-testid="history-row"
                 onClick={() => setOpen(open === h.id ? null : h.id)}
                 className={cn(
-                  "grid w-full grid-cols-[92px_44px_54px_minmax(0,1fr)_64px] items-center gap-3 rounded-lg px-3 py-1.5 text-left transition-colors sm:grid-cols-[120px_52px_60px_minmax(0,1fr)_80px]",
+                  "grid w-full grid-cols-[minmax(0,1fr)_auto_46px_auto] items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors sm:grid-cols-[120px_52px_60px_minmax(0,1fr)_80px] sm:gap-3 sm:px-3",
                   open === h.id ? "bg-primary/10 ring-1 ring-primary/30" : "hover:bg-white/[0.04]",
                 )}
               >
@@ -502,16 +502,11 @@ function HistoryList({ recent, total, me, combo, onClearCombo }: { recent: Recen
                 <span className="flex gap-0.5">
                   {h.hole_cards ? h.hole_cards.map((c) => <MiniCard key={c} code={c} />) : <span className="text-xs text-muted-foreground">—</span>}
                 </span>
-                <span className="flex min-w-0 gap-0.5" aria-label="公共牌">
-                  {h.board.length === 0 ? (
-                    <span className="text-[10px] text-muted-foreground">翻牌前结束</span>
-                  ) : (
-                    h.board.map((c) => <MiniCard key={c} code={c} size="xs" />)
-                  )}
-                </span>
+                <HistoryBoards hand={h} compact />
                 <span className={cn("num text-right text-sm font-bold", netClass(h.net))}>
+                  {!!h.second_board?.length && <span className="block text-[10px] font-normal text-muted-foreground">整手净盈亏</span>}
                   {formatNet(h.net)}
-                  {h.showed && <span className="ml-1 align-middle text-[9px] font-normal text-muted-foreground">摊牌</span>}
+                  {h.showed && <span className="block text-[9px] font-normal text-muted-foreground sm:ml-1 sm:inline sm:align-middle">摊牌</span>}
                 </span>
               </button>
               {open === h.id && <HandDetail id={h.id} me={me} />}

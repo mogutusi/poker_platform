@@ -24,7 +24,7 @@ from app.shell.inbox import CommandInbox
 from app.shell.receiver import _build_join, _frame_to_command, run_receiver
 from app.wire import client
 from app.wire.server import (
-    ErrorMessage, HandStarted, NextHandCountdown, PlayerActed, StateSnapshot, TablePauseChanged, UserStatusChanged,
+    ErrorMessage, HandStarted, HoleCards, NextHandCountdown, PlayerActed, StateSnapshot, TablePauseChanged, UserStatusChanged,
 )
 from tests.builders import DECK, T0, make_table, seat
 from tests.shell._fakes import Shell, drain, make_conn
@@ -261,6 +261,69 @@ async def test_load_room_cannot_resume_another_membership(monkeypatch, case):
     expected = ErrorCode.INTERNAL if case in ("missing", "wrong_uid") else ErrorCode.ALREADY_IN_ROOM
     assert error.code is expected
     assert sh.world.rooms["r1"] is room
+
+
+def countdown_table(nicks):
+    sh = Shell(make_table(
+        {i: seat(n, 100, new_here=False) for i, n in enumerate(nicks)},
+        statuses={n: UserStatus.SITTING_IN for n in nicks},
+    ))
+    room = sh.world.rooms["r1"]
+    room.hand_seq = 1
+    room.next_hand_delay = 15
+    room.next_hand_token = 7
+    room.next_hand = NextHand(token=7)
+    sh.timer.set_next_hand("r1", 7, 15)
+    return sh, sh.connect(*nicks)
+
+
+@pytest.mark.parametrize("sit_out_first", [False, True])
+async def test_five_ready_at_six_seat_table_start_as_soon_as_sixth_sits_out(sit_out_first):
+    sh, conns = countdown_table("ABCDEF")
+    sit_out = SetUserStatus("F", UserStatus.SITTING_OUT, seat=5)
+    votes = [NextHandVote(n, T0) for n in "ABCDE"]
+    for cmd in ([sit_out, *votes] if sit_out_first else [*votes, sit_out]):
+        assert sh.world.rooms["r1"].hand is None
+        await sh.gameloop.handle(cmd)
+
+    room = sh.world.rooms["r1"]
+    assert room.hand is not None and room.next_hand is None
+    assert room.users_in_room["F"] is UserStatus.SITTING_OUT
+    assert room.seats[5].points == 100
+    assert not any(isinstance(m, HoleCards) for m in drain(conns["F"]))
+    assert sh.timer.next_hand_remaining("r1", 7) == 0
+    messages = drain(conns["A"])
+    started, = [m for m in messages if isinstance(m, HandStarted)]
+    assert started.hand_seq == 2 and {p.nickname for p in started.players} == set("ABCDE")
+    assert not any(isinstance(m, NextHandCountdown) and m.active and m.votes == m.eligible for m in messages)
+    await sh.gameloop.handle(NextHandDue(None, "r1", 7, T0))
+    assert sh.world.rooms["r1"].hand_seq == 2 and not drain(conns["A"])
+
+
+@pytest.mark.parametrize("exit_cmd", [LeaveRoom("C"), Disconnect(None, "C"), SetUserStatus("C", UserStatus.WATCHING)])
+async def test_last_unready_player_exits_before_deadline(exit_cmd):
+    sh, conns = countdown_table("ABC")
+    for n in "AB":
+        await sh.gameloop.handle(NextHandVote(n, T0))
+    await sh.gameloop.handle(exit_cmd)
+    assert {p.nickname for p in get(conns["A"], HandStarted).players} == {"A", "B"}
+
+
+async def test_sit_out_drops_own_vote_without_resetting_other_votes_or_deadline(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(timer, "now", lambda: now)
+    sh, conns = countdown_table("ABC")
+    for n in "AB":
+        await sh.gameloop.handle(NextHandVote(n, T0))
+    drain(conns["A"])
+    now += 5
+    await sh.gameloop.handle(SetUserStatus("B", UserStatus.SITTING_OUT, seat=1))
+    waiting = get(conns["A"], NextHandCountdown)
+    assert waiting.eligible == ("A", "C") and waiting.votes == ("A",)
+    await sh.gameloop.handle(SetUserStatus("B", UserStatus.SITTING_IN, seat=1))
+    waiting = get(conns["A"], NextHandCountdown)
+    assert waiting.eligible == ("A", "B", "C") and waiting.votes == ("A",)
+    assert waiting.remaining_ms == 10000
 
 
 async def test_pause_cancels_countdown_and_resume_ignores_old_votes_and_timeouts(monkeypatch):
