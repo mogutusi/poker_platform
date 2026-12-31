@@ -28,6 +28,9 @@ interface PlayerInfoCardProps {
   folded?: boolean
   /** Position this hand (BTN, SB, BB, UTG, …), shown as a badge on the corner. */
   position?: string
+  /** Optional click handler on the poker table to inspect this player's public stats card. */
+  onInspect?: () => void
+  inspected?: boolean
   className?: string
 }
 
@@ -37,18 +40,38 @@ export default function PlayerInfoCard({
   isCurrentPlayer = false,
   folded = false,
   position,
+  onInspect,
+  inspected = false,
   className,
 }: PlayerInfoCardProps) {
   const status = player.readiness && seatLabels[player.readiness]
   return (
     <div
+      role={onInspect ? "button" : undefined}
+      tabIndex={onInspect ? 0 : undefined}
+      aria-label={onInspect ? `查看 ${player.name} 的公开数据` : undefined}
+      aria-expanded={onInspect ? inspected : undefined}
+      data-player-inspect={onInspect ? player.name : undefined}
+      onClick={onInspect}
+      onKeyDown={
+        onInspect
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault()
+                onInspect()
+              }
+            }
+          : undefined
+      }
       className={cn(
         "player-plate relative bg-black/80 backdrop-blur-md border-2 rounded-lg p-2 shadow-2xl transition-all duration-300",
-        isCurrentPlayer && "ring-2 ring-green-500/70 ring-offset-2 ring-offset-black/50",
-        isCurrentPlayer && "border-green-500",
-        !isCurrentPlayer && isButton && "border-primary/70",
-        !isCurrentPlayer && !isButton && "border-primary/50",
-        folded && "border-slate-500/60 ring-0",
+        onInspect && "cursor-pointer hover:border-amber-300/80 focus-visible:outline-2 focus-visible:outline-amber-300",
+        inspected && "ring-2 ring-amber-300 border-amber-300",
+        isCurrentPlayer && !inspected && "ring-2 ring-green-500/70 ring-offset-2 ring-offset-black/50",
+        isCurrentPlayer && !inspected && "border-green-500",
+        !isCurrentPlayer && !inspected && isButton && "border-primary/70",
+        !isCurrentPlayer && !inspected && !isButton && "border-primary/50",
+        folded && !inspected && "border-slate-500/60 ring-0",
         folded && !status && "grayscale opacity-60",
         status && "py-1",
         className

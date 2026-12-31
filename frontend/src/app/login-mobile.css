@@ -1,0 +1,43 @@
+/* 只调整 Android 本机登录页，桌面和浏览器版保留原布局。 */
+[data-login-platform="android"] .login-binding button {
+  min-height: 44px;
+}
+
+[data-login-platform="android"] .login-binding [role="status"] {
+  flex-basis: 8rem;
+}
+
+/* 矮屏横放时两栏并排，留足软键盘关闭后的操作空间。 */
+@media (orientation: landscape) and (min-width: 520px) and (max-height: 500px) {
+  [data-login-platform="android"] {
+    padding-block: 8px;
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+
+  [data-login-platform="android"] > .max-w-md {
+    margin-top: 0;
+    max-width: 36rem;
+  }
+
+  [data-login-platform="android"] form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+  }
+
+  [data-login-platform="android"] form > * {
+    margin-block: 0;
+  }
+
+  [data-login-platform="android"] form > :not(.login-field) {
+    grid-column: 1 / -1;
+  }
+
+  [data-login-platform="android"] .login-binding {
+    padding-block: 4px;
+  }
+
+  [data-login-platform="android"] form + p {
+    padding-top: 10px;
+  }
+}

@@ -7,6 +7,7 @@ import type { RoomStatus } from '@/types/wire.gen'
 import { openRestResponse, restRequest } from './envelopes'
 import { mediaFrame } from './mediaWorker'
 import { API_BASE_URL } from './config'
+import { desktop, desktopPost } from './desktop'
 import { getSession, nextRestSeq, requireSession } from './session'
 import type { Withdrawal } from './wallet'
 
@@ -197,19 +198,29 @@ export interface PlayerStats {
   }[]
 }
 
-// 排行榜仅使用公开的动作与结算汇总。个人接口中的底牌、组合、位置和逐手记录不属于排行榜。
-export type BaseMetric = keyof PlayerStats['summary'] | 'bb_hands' | 'aggressive' | 'calls' | 'avg_think_seconds' | 'seven_deuce_wins'
-  | 'emotes' | 'emotes_per_hand' | 'most_won_from' | 'most_lost_to'
-export type RatioMetric = {
-  [K in keyof PlayerStats['summary']]: PlayerStats['summary'][K] extends Ratio ? K : never
-}[keyof PlayerStats['summary']]
-export type StatsMetric = BaseMetric | `${RatioMetric}_${'made' | 'chances'}`
+// 排行榜仅暴露允许公开的结果与表情指标。翻前/翻后打法比率、位置、底牌和逐手记录仅在个人接口 /stats/me 中对本人可见。
+export interface PublicSummary {
+  hands: number
+  net: number
+  won_hands: number
+  win_rate: number | null
+}
 
-export const BOARD_POSITIONS = ['BTN', 'BTN/SB', 'SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO'] as const
-export type BoardPosition = typeof BOARD_POSITIONS[number]
+export type BaseMetric =
+  | 'net'
+  | 'most_won_from'
+  | 'most_lost_to'
+  | 'vs_me'
+  | 'hands'
+  | 'seven_deuce_wins'
+  | 'win_rate'
+  | 'avg_think_seconds'
+  | 'emotes_per_hand'
+  | 'emotes'
+export type StatsMetric = BaseMetric
 
 /** 两人净输赢估值，正数表示金额大小，方向由字段名确定。 */
-interface Rival {
+export interface Rival {
   nickname: string
   amount: number
 }
@@ -217,10 +228,7 @@ interface Rival {
 export interface PublicStatsEntry {
   rank: number | null
   nickname: string
-  summary: PlayerStats['summary']
-  bb_hands: number
-  aggressive: number
-  calls: number
+  summary: PublicSummary
   seven_deuce_wins: number | null
   avg_think_seconds: number | null
   think_samples: number
@@ -229,10 +237,11 @@ export interface PublicStatsEntry {
   emotes_per_hand: number | null
   most_won_from?: Rival | null
   most_lost_to?: Rival | null
+  /** 当前登录玩家对该名玩家的累计净输赢估值（正数=我净赢 TA，负数=我净输 TA，本人行为 null）。 */
+  vs_me?: number | null
 }
 
 export interface PublicLeaderboard extends BoardRange {
-  position: BoardPosition | null
   truncated: boolean
   metric: StatsMetric
   order: RankOrder
@@ -240,7 +249,6 @@ export interface PublicLeaderboard extends BoardRange {
 }
 
 export type LeaderboardQuery = BoardPeriod & BoardLength & {
-  position?: BoardPosition
   metric?: StatsMetric
   order?: RankOrder
 }
@@ -249,7 +257,7 @@ type ReportProgress = (percent: number) => boolean
 
 export function fetchLeaderboardStats(q: LeaderboardQuery, progress?: ReportProgress): Promise<PublicLeaderboard> {
   return fetchStats<PublicLeaderboard>('/leaderboard/stats', defined({
-    ...boardPeriod(q), position: q.position,
+    ...boardPeriod(q),
     metric: q.metric, order: q.order, limit: q.limit, full: q.full,
   }), progress)
 }
@@ -260,15 +268,14 @@ export interface EmoteUsageEntry {
 }
 
 interface EmoteUsage extends BoardRange {
-  position: BoardPosition | null
   entries: EmoteUsageEntry[]
 }
 
 export function fetchEmoteUsage(
-  q: BoardPeriod & { position?: BoardPosition; nickname?: string }, progress?: ReportProgress,
+  q: BoardPeriod & { nickname?: string }, progress?: ReportProgress,
 ): Promise<EmoteUsage> {
   return fetchStats<EmoteUsage>('/leaderboard/stats', defined({
-    ...boardPeriod(q), position: q.position, emote_usage: true, nickname: q.nickname,
+    ...boardPeriod(q), emote_usage: true, nickname: q.nickname,
   }), progress)
 }
 
@@ -327,11 +334,13 @@ export async function postSealed<T>(path: string, payload: unknown): Promise<T> 
     : restRequest(session.rest, session.sessionId, seq, path, payload).body
   if (getSession() !== session) throw new Error('session changed')
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
+  const wireBody = JSON.stringify(request)
+  const signal = path.startsWith('/media/') ? session.mediaSignal : undefined
+  const res = desktop ? await desktopPost(path, wireBody, signal) : await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal: path.startsWith('/media/') ? session.mediaSignal : undefined,
+    body: wireBody,
+    signal,
   })
   if (getSession() !== session) throw new Error('session changed')
   if (!res.ok) throw new RestError(`POST ${path} failed`, res.status)

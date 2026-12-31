@@ -3,18 +3,17 @@ import { ChevronDown, Smile } from "lucide-react"
 import MemeImage from "@/components/table/MemeImage"
 import { useMediaLibrary } from "@/store/useMedia"
 import { isEmote } from "@/transport/media"
-import { fetchEmoteUsage, type BoardPeriod, type BoardPosition, type EmoteUsageEntry } from "@/transport/rest"
+import { fetchEmoteUsage, type BoardPeriod, type EmoteUsageEntry } from "@/transport/rest"
 import { MEMES, memeById } from "@/utils/memes"
 import { cn } from "@/lib/utils"
 import { Board, type Progress } from "./Board"
 
-export default function EmoteUsage({ query, position, nickname }: {
+export default function EmoteUsage({ query, nickname }: {
   query: BoardPeriod
-  position?: BoardPosition
   nickname?: string
 }) {
-  const load = useCallback((progress: Progress) => fetchEmoteUsage({ ...query, position, nickname }, progress),
-    [query, position, nickname])
+  const load = useCallback((progress: Progress) => fetchEmoteUsage({ ...query, nickname }, progress),
+    [query, nickname])
   return (
     <section data-testid={nickname === undefined ? "board-emote-usage" : "player-emote-usage"}
       className="min-w-0 space-y-2 rounded-xl border border-primary/20 bg-primary/[0.03] p-3">

@@ -16,11 +16,26 @@
 
 .game-view[data-table-layout="wide"] {
   .opponent-hand.order-first { margin-bottom: 8px; }
+  .table-player-hud {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+  .table-player-hud--below-result {
+    top: 15.5rem;
+  }
 }
 
 /* 左侧座位在桌宽的 12% 处。扣掉牌桌半宽的 76%、座位半宽和页边距，
-   剩余空间不足 18rem 时，结算改为操作区下的一行，不遮住摊牌或离桌按钮。 */
+   剩余空间不足 18rem 时，结算改为操作区下的一行，不遮住摊牌或离桌按钮；
+   玩家公开数据卡片则在窄宽屏和手机端统一采用顶部居中紧凑浮层，不挤压牌桌也不挡底部行动区。 */
 @media (width < calc(130vh + 32rem)) {
+  .game-view[data-table-layout="wide"] .table-player-hud {
+    position: fixed;
+    left: 50%;
+    top: 3.5rem;
+    transform: translateX(-50%);
+  }
   .game-view[data-table-layout="wide"] .table-result {
     position: relative;
     order: 2;
@@ -167,6 +182,12 @@
   .table-stage:has([data-hand-name]) { padding-top: 20px; }
   .table-result { position: relative; order: 2; max-width: 100%; }
   .table-result:empty { display: none; }
+  .table-player-hud {
+    position: fixed;
+    left: 50%;
+    top: 3.25rem;
+    transform: translateX(-50%);
+  }
   .table-surface {
     flex-shrink: 0;
     container-type: inline-size;

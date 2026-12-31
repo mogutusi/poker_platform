@@ -1,4 +1,4 @@
-"""公开牌桌排名、独立资金口径、自然月边界和私牌隔离。"""
+"""公开牌桌排名、独立资金口径、自然月边界和个人战术数据隔离。"""
 
 import json
 from dataclasses import replace
@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
 
 from app import gameconfig
 from app.auth.session import SessionStore
@@ -28,6 +27,11 @@ from tests.rest._sealed import TTL, call, seal_req
 
 START = datetime(2025, 12, 31, 16, tzinfo=timezone.utc)
 TIME = (START + timedelta(days=10)).timestamp()
+
+PRIVATE_METRIC_KEYS = (
+    "vpip", "pfr", "three_bet", "fold_to_three_bet", "cbet", "saw_flop", "wtsd", "wsd", "wwsf",
+    "af", "aggressive", "calls", "bb_per_100", "bb_hands", "showdown_net", "non_showdown_net",
+)
 
 
 @pytest.fixture
@@ -65,20 +69,21 @@ async def ranks():
             nonlocal seq
             seq += 1
             return await call(path, routes[path], sid, session, params, seq=seq)
-        yield get, sm, views, routes, session
+        yield get, sm, views, routes, session, store
     finally:
         await engine.dispose()
 
 
-async def test_month_start_in_beijing_and_never_reveal_hole_cards(ranks):
+async def test_month_start_in_beijing_and_never_reveal_hole_cards_or_private_tactical_stats(ranks):
     get, sm, *_ = ranks
     board = await get(period="month")
     assert board["current_month"] == board["month"] == "2026-01"
+    assert "position" not in board
     a, b, c = board["entries"]
     assert [(x["nickname"], x["rank"], x["summary"]["net"]) for x in (a, b, c)] == [
         ("A", 1, 10), ("B", 1, 10), ("C", 3, -20),
     ]
-    assert a["summary"]["three_bet"] == {"chances": 2, "made": 1, "pct": 0.5}
+    assert set(a["summary"]) == {"hands", "net", "won_hands", "win_rate"}
     assert [e["emotes_per_hand"] for e in board["entries"]] == [2, 0, None]
     prev = await get(period="month", month="2025-12")
     assert prev["entries"][0]["summary"]["hands"] == 1
@@ -88,16 +93,19 @@ async def test_month_start_in_beijing_and_never_reveal_hole_cards(ranks):
     assert all_time["entries"][0]["emotes_per_hand"] == 2
     assert all_time["entries"][0]["emote_hands"] == 2
     public = json.dumps([board, prev, all_time])
-    for key in ("hole_cards", "combo", "recent", "private", "AsKs", "7c2d", "TcTd", "AKs", "72o", "uid", "actions"):
+    for key in (
+        "hole_cards", "combo", "recent", "private", "AsKs", "7c2d", "TcTd", "AKs", "72o", "uid", "actions",
+        *PRIVATE_METRIC_KEYS,
+    ):
         assert key not in public
     async with sm.begin() as db:
         (await db.get(User, 1)).nickname = "A-new"
     assert (await get())["entries"][0]["nickname"] == "A-new"
 
 
-async def test_rivals_use_current_names_split_winners_and_rank_before_limit(ranks):
-    get, sm, *_ = ranks
-    # 第一手 A 从 B、C 各赢 20，后两手 A 和 B 各从 C 赢 5。
+async def test_rivals_and_vs_me_use_current_names_split_winners_and_rank_before_limit(ranks):
+    get, sm, _, routes, _, store = ranks
+    # 第一手 A 从 B、C 各赢 20，后两手 A 和 B 各从 C 赢 5。当前会话是 B(uid=2)。
     board = await get(metric="most_won_from")
     a, b, c = board["entries"]
     assert [e["rank"] for e in board["entries"]] == [1, 2, None]
@@ -106,39 +114,46 @@ async def test_rivals_use_current_names_split_winners_and_rank_before_limit(rank
     assert b["most_won_from"] == {"nickname": "C", "amount": 10}
     assert b["most_lost_to"] == {"nickname": "A", "amount": 20}
     assert c["most_lost_to"] == {"nickname": "A", "amount": 30}
+    # B 视角：对 A 净输 20(-20)，对自己为 None，对 C 净赢 10(+10)
+    assert (a["vs_me"], b["vs_me"], c["vs_me"]) == (-20, None, 10)
+    by_vs_me = await get(metric="vs_me", order="desc")
+    assert [(e["nickname"], e["vs_me"], e["rank"]) for e in by_vs_me["entries"]] == [
+        ("C", 10, 1), ("A", -20, 2), ("B", None, None),
+    ]
+    # 换成 A(uid=1) 查询同一缓存时，vs_me 按 A 自己的视角返回
+    sid_a, session_a = store.create("private1", "A", TIME, uid=1)
+    board_a = await call("/leaderboard/stats", routes["/leaderboard/stats"], sid_a, session_a, {}, seq=1)
+    by_nick_a = {e["nickname"]: e["vs_me"] for e in board_a["entries"]}
+    assert by_nick_a == {"A": None, "B": 20, "C": 30}
+
     assert (await get(metric="most_lost_to", limit=1))["entries"] == [{**c, "rank": 1}]
     assert [e["nickname"] for e in (await get(metric="most_lost_to", order="asc"))["entries"]] == ["B", "C", "A"]
-    prev = dict(period="month", month="2025-12", position="BTN")
-    row, = (await get(**prev))["entries"]
-    assert row["most_won_from"] == {"nickname": "B", "amount": 20}
+    prev = dict(period="month", month="2025-12")
+    prev_entries = {e["nickname"]: e for e in (await get(**prev))["entries"]}
+    assert prev_entries["A"]["most_won_from"] == {"nickname": "B", "amount": 20}
+    assert prev_entries["A"]["vs_me"] == -20 and prev_entries["C"]["vs_me"] == 0
     async with sm.begin() as db:
         (await db.get(User, 2)).nickname = "Z"
-    row, = (await get(**prev))["entries"]
-    assert row["most_won_from"] == {"nickname": "C", "amount": 20}
-    row, = (await get(period="month", position="BB"))["entries"]
-    assert row["most_lost_to"] == {"nickname": "A", "amount": 10}
-    assert row["most_won_from"] is None
+    prev_entries = {e["nickname"]: e for e in (await get(**prev))["entries"]}
+    assert prev_entries["A"]["most_won_from"] == {"nickname": "C", "amount": 20}
 
 
-async def test_rivals_net_both_directions_only_when_the_ranked_player_has_selected_position(ranks):
+async def test_rivals_net_both_directions(ranks):
     get, sm, *_ = ranks
     async with sm.begin() as db:
-        # B 先输给 A 20，再赢回 8 和 12；最后一手换庄，B 不再是 SB。
+        # B 先输给 A 20，再赢回 8 和 12，全期净额抵消为 0。
         for h, amount in ((2, 8), (3, 12)):
             for uid, delta in enumerate((-amount, amount, 0), 1):
                 (await db.get(HandParticipant, (h, uid))).final_points = 50 + delta
-        (await db.get(HandDetail, 3)).button_position = 1
-    b = next(e for e in (await get())["entries"] if e["nickname"] == "B")
-    assert b["most_won_from"] is b["most_lost_to"] is None
-    b = next(e for e in (await get(position="SB"))["entries"] if e["nickname"] == "B")
-    assert b["most_won_from"] is None
-    assert b["most_lost_to"] == {"nickname": "A", "amount": 12}
-    b = next(e for e in (await get(period="month", position="SB"))["entries"] if e["nickname"] == "B")
-    assert b["most_won_from"] == {"nickname": "A", "amount": 8}
-    assert b["most_lost_to"] is None
+    entries = {e["nickname"]: e for e in (await get())["entries"]}
+    assert entries["B"]["most_won_from"] is entries["B"]["most_lost_to"] is None
+    assert entries["A"]["vs_me"] == 0 and entries["C"]["vs_me"] == 0
+    month_entries = {e["nickname"]: e for e in (await get(period="month"))["entries"]}
+    assert month_entries["B"]["most_won_from"] == {"nickname": "A", "amount": 20}
+    assert month_entries["A"]["vs_me"] == 20
 
 
-async def test_emote_usage_by_current_nickname_position_and_beijing_month(ranks, monkeypatch):
+async def test_emote_usage_by_current_nickname_and_beijing_month(ranks, monkeypatch):
     get, sm, *_ = ranks
     assert (await get(emote_usage=True))["entries"] == []  # 旧版本总数不能推断具体种类
     async with sm.begin() as db:
@@ -151,7 +166,7 @@ async def test_emote_usage_by_current_nickname_position_and_beijing_month(ranks,
         ])
     ordinary = await get()
     assert await get(emote_usage=True, report_progress=True) == dict(
-        current_month="2026-01", period="all", month=None, position=None,
+        current_month="2026-01", period="all", month=None,
         entries=[dict(emote="e", count=4), dict(emote="67", count=2), dict(emote="siu", count=2)],
     )
     assert (await get(emote_usage=True, period="month", month="2025-12"))["entries"] == [
@@ -159,8 +174,6 @@ async def test_emote_usage_by_current_nickname_position_and_beijing_month(ranks,
     ]
     a = [dict(emote="67", count=2), dict(emote="e", count=2)]
     assert (await get(emote_usage=True, nickname="A"))["entries"] == a
-    assert (await get(emote_usage=True, period="month", position="BTN"))["entries"] == a
-    assert (await get(emote_usage=True, nickname="A", period="month", position="SB"))["entries"] == []
     assert await get() == ordinary
     async with sm.begin() as db:
         (await db.get(User, 1)).nickname = "A-new"
@@ -175,6 +188,7 @@ async def test_emote_usage_requires_explicit_filter_and_valid_options(ranks):
     get, *_ = ranks
     for params in ({"emote_usage": 1}, {"emote_usage": False}, {"nickname": "A"},
                    {"emote_usage": True, "limit": 3}, {"emote_usage": True, "report_progress": 1},
+                   {"emote_usage": True, "position": "BTN"},
                    *({"emote_usage": True, "nickname": n} for n in (None, [], 0, "", " ", "x" * 51, "\x00"))):
         with pytest.raises(HTTPException) as error:
             await get(**params)
@@ -206,8 +220,6 @@ async def test_thinking_time_is_weighted_by_actions_and_sorted_before_limit(rank
         asc = await get(metric=metric, order="asc", period=period)
         assert [r["nickname"] for r in asc["entries"]] == ["B", "A", "C"]
         assert (await get(metric=metric, order="asc", period=period, limit=1))["entries"] == asc["entries"][:1]
-        a, = (await get(metric=metric, period=period, position="BTN"))["entries"]
-        assert a[metric] == 4 and a["think_samples"] == 3
     previous = await get(metric=metric, period="month", month="2025-12")
     assert all(r["rank"] is None and r[metric] is None and not r["think_samples"] for r in previous["entries"])
 
@@ -230,8 +242,6 @@ async def test_seven_deuce_needs_rule_and_pot_win_even_when_bonus_is_zero(ranks)
         result = await get(metric=metric, period=period)
         expected = [("B", 1, 1), ("A", 0, 2), ("C", 0 if period == "all" else None, 2 if period == "all" else None)]
         assert [(r["nickname"], r[metric], r["rank"]) for r in result["entries"]] == expected
-        b, = (await get(metric=metric, period=period, position="SB"))["entries"]
-        assert b[metric] == 1
         assert all(key not in json.dumps(result) for key in ("hole_cards", "combo", "2h7h", "72s", "settlement"))
     previous = await get(metric=metric, period="month", month="2025-12")
     assert all(r[metric] == 0 for r in previous["entries"])
@@ -276,12 +286,8 @@ async def test_every_public_column_sorts_before_limit_and_missing_is_always_last
             scores = []
             for entry in result["entries"]:
                 value = entry.get(metric, entry["summary"].get(metric))
-                if metric.endswith(("_made", "_chances")):
-                    name, part = metric.rsplit("_", 1)
-                    ratio = entry["summary"][name]
-                    value = ratio[part] if part == "chances" or ratio["chances"] else None
                 if isinstance(value, dict):
-                    value = value["amount"] if metric in ("most_won_from", "most_lost_to") else value["pct"]
+                    value = value["amount"]
                 if metric == "emotes" and entry["emote_hands"] == 0:
                     value = None
                 if value is not None:
@@ -295,19 +301,20 @@ async def test_every_public_column_sorts_before_limit_and_missing_is_always_last
     assert (await get(metric="emotes_per_hand", order="asc", limit=1))["entries"] == by_emote["entries"][:1]
 
 
-async def test_positions_and_maximum_page_size(ranks, monkeypatch):
+async def test_maximum_page_size_and_position_or_private_metrics_rejected(ranks, monkeypatch):
     get, *_ = ranks
     monkeypatch.setattr(gameconfig.config, "LEADERBOARD_MAX_LIMIT", 2)
     for path in ("/leaderboard", "/leaderboard/stats"):
         result = await get(path, full=True)
         assert result["truncated"] and len(result["entries"]) == 2
-    for period, hands in (("month", 2), ("all", 3)):
-        for pos, name in (("BTN", "A"), ("SB", "B"), ("BB", "C")):
-            result = await get(position=pos, period=period, full=True)
-            assert result["position"] == pos and not result["truncated"]
-            row, = result["entries"]
-            assert row["nickname"] == name and row["summary"]["hands"] == hands
-        assert (await get(position="CO", period=period, full=True))["entries"] == []
+    for bad_params in (
+        dict(position="BTN"),
+        dict(position="BTN/SB"),
+        *(dict(metric=m) for m in (*PRIVATE_METRIC_KEYS, "won_hands", "vpip_made", "three_bet_chances")),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await get("/leaderboard/stats", **bad_params)
+        assert exc.value.status_code == 400
 
 
 async def test_public_funding_uses_settled_grants_only_and_does_not_double_count(ranks, monkeypatch):
@@ -365,7 +372,7 @@ async def test_trial_initial_credits_separate_from_actual_recharge(ranks, monkey
 
 
 async def test_all_public_routes_require_login_and_exact_parameters(ranks):
-    get, _, _, routes, session = ranks
+    get, _, _, routes, session, _ = ranks
     for path, endpoint in routes.items():
         with pytest.raises(HTTPException) as exc:
             await endpoint(seal_req(path, "missing", session, 1, {}))

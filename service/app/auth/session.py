@@ -7,6 +7,7 @@
 
 import asyncio
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app import gameconfig
@@ -62,6 +63,7 @@ class SessionStore:
 
     def create(
         self, name: str, nickname: str, now: float, *, uid: int, confirmed: bool = True,
+        token_for_sid: Callable[[str], bytes] | None = None,
     ) -> tuple[str, Session]:
         # 铸新会话:公开 session_id + 秘密 32B token,登记带 exp=now+ttl。返回 (session_id, Session)。
         # id/token 独立随机;不强制每用户单会话(轮换靠新登录 + 连接层顶替,会话层可并存新旧)。
@@ -69,7 +71,10 @@ class SessionStore:
         # 主动清一遍(清扫频率 = 登录频率,零额外接线;过期密钥不常驻内存)。
         self.prune(now)
         session_id = secrets.token_urlsafe(_SESSION_ID_BYTES)
-        token = secrets.token_bytes(_SESSION_TOKEN_BYTES)
+        # 旧登录下发随机 token。启动器与服务端各自从本次握手和新 sid 派生，不在线传 token。
+        token = token_for_sid(session_id) if token_for_sid else secrets.token_bytes(_SESSION_TOKEN_BYTES)
+        if len(token) != _SESSION_TOKEN_BYTES:
+            raise ValueError("invalid session token length")
         absolute = now + gameconfig.SESSION_ABSOLUTE_TTL_SECONDS
         expires = min(now + self._ttl, absolute)
         session = Session(

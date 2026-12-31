@@ -6,26 +6,69 @@ import { loginRequest } from './envelopes'
 import { API_BASE_URL } from './config'
 import { deviceSnapshot, loginKey, rememberDevice, type KeyChoice } from './device'
 import { VaultUnavailable } from './deviceVault'
-import { getSession, startSession, type Session } from './session'
+import { desktop, desktopRuntime } from './desktop'
+import { getSession, startSession, type Session, type SessionPolicy } from './session'
 
 let latestAttempt: symbol | undefined
 
 export class LoginError extends Error {
   constructor(
     message: string,
-    readonly kind: 'no_key' | 'unlock' | 'rejected' | 'bad_response' | 'network' | 'throttled',
+    readonly kind: 'no_key' | 'unlock' | 'rejected' | 'bad_response' | 'network' | 'throttled' | 'update' | 'restart',
     readonly retryAfter?: number,
   ) {
     super(message)
   }
 }
 
-/** 登录验证通过前，输入的密钥只存在于本次请求的内存中。 */
-export async function login(name: string, password: string, choice: KeyChoice): Promise<Session> {
+type DesktopReply =
+  | { kind: LoginError['kind']; message?: string; retryAfter?: number }
+  | { kind: 'ok'; sessionId: string; gameKey: string; expiresAt: number; policy: SessionPolicy; rotateHint?: boolean; deviceWarning?: string }
+
+async function desktopLogin(password: string, stillCurrent: () => boolean, onUpdating?: () => void) {
+  let reply: DesktopReply
+  let unsubscribe: (() => void) | undefined
+  try {
+    const { Call, Events } = await desktopRuntime()
+    // Only a verified newer release emits this event. Normal logins stay on the form.
+    if (onUpdating) {
+      unsubscribe = Events.On('poker:updating', () => {
+        if (stillCurrent()) onUpdating()
+      })
+    }
+    reply = await Call.ByName<DesktopReply>('main.Client.Login', password)
+  } catch {
+    throw new LoginError('无法连接登录程序，请重新启动。', 'network')
+  } finally {
+    unsubscribe?.()
+  }
+  if (!stillCurrent() || !reply?.kind) throw new LoginError('登录请求已失效', 'bad_response')
+  if (reply.kind !== 'ok') {
+    const retry = reply.kind === 'throttled' ? Math.min(30, Math.max(1, reply.retryAfter || 5)) : undefined
+    throw new LoginError(reply.message || '登录失败，请稍后重试。', reply.kind, retry)
+  }
+  if (!/^[A-Za-z0-9_-]{22}$/.test(reply.sessionId) || !/^[0-9a-f]{64}$/i.test(reply.gameKey) ||
+      !Number.isFinite(reply.expiresAt) || !Number.isFinite(reply.policy?.absolute_exp) ||
+      !Number.isFinite(reply.policy.idle_seconds) || !Number.isFinite(reply.policy.activity_interval_seconds)) {
+    throw new LoginError('登录程序返回了无效的游戏会话。', 'bad_response')
+  }
+  const session = startSession({
+    sessionId: reply.sessionId, sessionToken: hexToBytes(reply.gameKey), expiresAt: reply.expiresAt,
+    policy: reply.policy, rotateHint: !!reply.rotateHint,
+  })
+  session.deviceWarning = reply.deviceWarning
+  return session
+}
+
+/** 桌面版只把密码交给本地 Go。网页版沿用客户端加密登录。 */
+export async function login(name: string, password: string, choice?: KeyChoice, onUpdating?: () => void): Promise<Session> {
   const previous = getSession()
+  if (desktop && previous) throw new LoginError('请先退出当前会话，再重新登录。', 'rejected')
   const attempt = Symbol()
   latestAttempt = attempt
   const stillCurrent = () => attempt === latestAttempt && getSession() === previous
+  if (desktop) return desktopLogin(password, stillCurrent, onUpdating)
+  if (!choice) throw new LoginError('请输入 K_user 密钥。', 'no_key')
   const saved = deviceSnapshot(name)
   let unlocked
   try { unlocked = await loginKey(name, password, choice, saved) }

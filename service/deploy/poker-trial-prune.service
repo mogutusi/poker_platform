@@ -1,0 +1,20 @@
+[Unit]
+Description=Prune old Poker trial releases (keep current and previous)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/poker-trial/prune_releases.py --root /opt/poker-trial --keep 2
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/poker-trial/releases
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_PTRACE
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=none
+LimitCORE=0

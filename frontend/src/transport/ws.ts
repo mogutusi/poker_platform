@@ -5,6 +5,8 @@
 import { bytesEqual, bytesToUtf8, createWsProof, openFrame, sealFrame, utf8ToBytes } from '@/crypto'
 import type { ClientMessage, ServerMessage } from '@/types/wire.gen'
 import { wsUrl } from './config'
+import { desktop } from './desktop'
+import { DesktopSocket } from './desktopSocket'
 import { acceptServerSeq, endSession, getSession, nextWsSeq, requireSession, type Session } from './session'
 
 /** 服务器因鉴权/信封问题主动关连接;会话已经不能用了,应重新登录,不要自动重连。 */
@@ -31,7 +33,7 @@ export interface ChannelHandlers {
   onAuthLost?: (reason: AuthLostReason) => void
 }
 
-let socket: WebSocket | null = null
+let socket: WebSocket | DesktopSocket | null = null
 let owner: Session | null = null
 let handshakeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -84,8 +86,8 @@ function open(): void {
   owner = session
   setState(reconnectAttempt === 0 ? 'connecting' : 'reconnecting')
 
-  const ws = new WebSocket(wsUrl(session.sessionId))
-  ws.binaryType = 'arraybuffer'
+  const ws = desktop ? new DesktopSocket() : new WebSocket(wsUrl(session.sessionId))
+  if (!(ws instanceof DesktopSocket)) ws.binaryType = 'arraybuffer'
   socket = ws
 
   // 原生 onopen 只代表传输已连接。服务端确认之前保持 connecting，阻止 join_room 提前发送。
@@ -106,7 +108,7 @@ function open(): void {
     handlers?.onAuthLost?.(reason)
   }
 
-  ws.onmessage = (ev) => {
+  ws.onmessage = (ev: { data: unknown }) => {
     if (socket !== ws || getSession() !== session) return
     if (!authenticated) {
       try {
@@ -145,7 +147,7 @@ function open(): void {
     handlers?.onMessage(msg)
   }
 
-  ws.onclose = (ev) => {
+  ws.onclose = (ev: { code: number }) => {
     if (socket !== ws) return  // 已切到新连接，旧连接晚到的 close 不能清掉新 socket
     clearHandshakeTimer()
     socket = null
@@ -157,7 +159,7 @@ function open(): void {
     scheduleReconnect()
   }
 
-  ws.onerror = () => {
+  if (!(ws instanceof DesktopSocket)) ws.onerror = () => {
     // 错误之后必然跟一个 close,重连逻辑统一放在 onclose,这里不重复处理。
   }
 }

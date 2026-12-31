@@ -36,6 +36,9 @@ count.py
 # Local recovery queue. Never commit game or message payloads.
 .poker-recovery/
 
-# 仅发布与核验清单配套的 Windows 启动器包。
+# 客户端发行包白名单。模拟器、签名材料和服务端更新元数据不得进入发行目录。
 /dist/*
 !/dist/PokerVerify-windows-amd64.zip
+!/dist/PokerVerify-darwin-arm64.zip
+!/dist/PokerVerify-darwin-amd64.zip
+!/dist/PokerVerify-android-arm64.apk

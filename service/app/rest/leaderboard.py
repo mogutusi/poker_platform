@@ -21,7 +21,6 @@ from app.db.stat_queries import StatCache, load_emote_usage, load_public_matchup
 from app.db.stat_totals import LOCAL_TIME
 from app.rest.cpu import run_cpu
 from app.rest.secure import SecureRequest, SecureResponse, open_request, seal_for_token
-from app.rest.stats import POSITION_ORDER, Ratio, Summary, summary_from_counts
 from app.shell.journal import BalanceView
 
 
@@ -60,18 +59,21 @@ class StatsEntry(BaseModel):
 
 
 def _best_matchups(nets):
-    # 缓存只保留两个方向的最大净额和并列对手的 UID。改名后仍按当前昵称打破平局。
+    # 缓存只保留两个方向的最大净额、并列对手的 UID 以及成对净输赢，改名后仍按当前昵称打破平局。
     best = {}
+    pairs = {}
     for uid, other, net in nets:
-        amount = abs(net)
-        if not round(amount):
+        rounded = round(net)
+        if not rounded:
             continue
+        pairs[uid, other] = rounded
+        amount = abs(net)
         key = uid, (1 if net > 0 else -1)
         if key not in best or amount > best[key][0]:
             best[key] = (amount, [other])
         elif amount == best[key][0]:
             best[key][1].append(other)
-    return best
+    return best, pairs
 
 
 def _rival(best, names, uid, sign: int) -> Rival | None:
@@ -90,7 +92,7 @@ def _rank(totals, pairs, users, limit: int) -> list[StatsEntry]:
         took[winner][loser] += amount
         took[loser][winner] -= amount
 
-    best = _best_matchups((me, other, net) for me, rivals in took.items() for other, net in rivals.items())
+    best, _ = _best_matchups((me, other, net) for me, rivals in took.items() for other, net in rivals.items())
     names = {uid: user[0] for uid, user in users.items()}
 
     order = sorted(totals, key=lambda u: (-totals[u]["net"], -totals[u]["hands"], users[u][0]))
@@ -170,14 +172,19 @@ def _period(params: dict, now: float) -> Period:
     return Period("month", current, month, start.astimezone(timezone.utc), end.astimezone(timezone.utc))
 
 
-# 只允许明确属于公开牌桌表现的字段。将来个人页增加私牌指标时不能自动带到排行榜。
+class PublicSummary(BaseModel):
+    """公开榜单允许展示的基础成绩，不含翻前/翻后打法比率、摊牌拆分和盲注折算。"""
+    hands: int
+    net: int
+    won_hands: int
+    win_rate: float | None
+
+
+# 只允许明确属于公开牌桌表现的字段。个人高阶打法指标（VPIP/PFR/3-Bet/AF/WTSD 等）仅在 /stats/me 返回给本人。
 class TableEntry(BaseModel):
     rank: int | None = None
     nickname: str
-    summary: Summary
-    bb_hands: int
-    aggressive: int
-    calls: int
+    summary: PublicSummary
     emotes: int
     emote_hands: int
     emotes_per_hand: float | None
@@ -186,15 +193,13 @@ class TableEntry(BaseModel):
     seven_deuce_wins: int | None
     most_won_from: Rival | None
     most_lost_to: Rival | None
+    vs_me: int | None = None
 
 
-_PUBLIC_RATIOS = ("vpip", "pfr", "three_bet", "fold_to_three_bet", "cbet", "saw_flop", "wtsd", "wsd", "wwsf")
-_RATIO_COUNTS = {f"{name}_{part}": (name, part) for name in _PUBLIC_RATIOS for part in ("made", "chances")}
 _RIVAL_METRICS = ("most_won_from", "most_lost_to")
 _TABLE_METRICS = frozenset({
-    "net", "hands", "won_hands", "bb_per_100", "bb_hands", "win_rate", "showdown_net", "non_showdown_net",
-    *_PUBLIC_RATIOS, *_RATIO_COUNTS, *_RIVAL_METRICS,
-    "af", "aggressive", "calls", "emotes", "emote_hands", "emotes_per_hand", "avg_think_seconds", "seven_deuce_wins",
+    "net", *_RIVAL_METRICS, "vs_me",
+    "hands", "win_rate", "emotes", "emotes_per_hand", "avg_think_seconds", "seven_deuce_wins",
 })
 _BALANCE_METRICS = frozenset({"total_points", "points", "table_points", "credit_amount", "credit_count"})
 _COMMON = {"period", "month", "limit"}
@@ -205,7 +210,7 @@ def _ordering(params: dict, *, table: bool) -> tuple[str, str]:
     order = params.get("order", "desc")
     metrics = _TABLE_METRICS if table else _BALANCE_METRICS
     if (not isinstance(metric, str) or metric not in metrics or order not in ("asc", "desc")
-            or params.keys() - _COMMON - {"metric", "order", "full"} - ({"report_progress", "position"} if table else set())
+            or params.keys() - _COMMON - {"metric", "order", "full"} - ({"report_progress"} if table else set())
             or type(params.get("report_progress", False)) is not bool):
         raise HTTPException(400, "bad ranking option")
     return metric, order
@@ -213,7 +218,7 @@ def _ordering(params: dict, *, table: bool) -> tuple[str, str]:
 
 def _emote_filter(params: dict) -> str | None:
     if (params["emote_usage"] is not True
-            or params.keys() - {"period", "month", "position", "emote_usage", "nickname", "report_progress"}
+            or params.keys() - {"period", "month", "emote_usage", "nickname", "report_progress"}
             or type(params.get("report_progress", False)) is not bool):
         raise HTTPException(400, "bad emote usage option")
     nickname = params.get("nickname")
@@ -229,14 +234,8 @@ def _score(row: TableEntry | LeaderboardEntry, metric: str):
         if metric in _RIVAL_METRICS:
             rival = getattr(row, metric)
             return rival.amount if rival else None
-        if metric in _RATIO_COUNTS:
-            name, part = _RATIO_COUNTS[metric]
-            ratio = getattr(row.summary, name)
-            # 从没遇到这个场景时，可以按 0 次机会排，但没有达成次数的可比样本。
-            return ratio.chances if part == "chances" else (ratio.made if ratio.chances else None)
-        if metric in Summary.model_fields:
-            value = getattr(row.summary, metric)
-            return value.pct if isinstance(value, Ratio) else value
+        if metric in PublicSummary.model_fields:
+            return getattr(row.summary, metric)
         if metric == "emotes" and not row.emote_hands:
             return None
     return getattr(row, metric)
@@ -258,37 +257,51 @@ def _ranked(rows, metric: str, order: str, limit: int) -> list[dict]:
     return out
 
 
-async def _load_standings(db, start, through, end, position):
-    totals = await load_public_totals(db, start, through, position)
+async def _load_standings(db, start, through, end):
+    totals = await load_public_totals(db, start, through, None)
     if not totals:
-        return totals, {}
-    nets = await load_public_matchups(db, through, start, end, position)
-    return totals, await run_cpu(_best_matchups, nets)
+        return totals, {}, {}
+    nets = await load_public_matchups(db, through, start, end, None)
+    best, pairs = await run_cpu(_best_matchups, nets)
+    return totals, best, pairs
 
 
-def _table_entries(totals, names, best):
+def _public_summary(t: dict) -> PublicSummary:
+    hands = t["hands"]
+    won = t["won"]
+    return PublicSummary(
+        hands=hands,
+        net=t["net"],
+        won_hands=won,
+        win_rate=won / hands if hands else None,
+    )
+
+
+def _table_entries(totals, names, best, pairs, viewer_uid: int):
     for uid, t in totals.items():
         if uid not in names or not t["hands"]:
             continue
         measured = t["emote_hands"]
         samples = t["think_samples"]
         yield TableEntry(
-            nickname=names[uid], summary=summary_from_counts(t),
-            bb_hands=t["bb_hands"], aggressive=t["aggressive"], calls=t["calls"],
-            emotes=t["emotes"], emote_hands=measured,
+            nickname=names[uid],
+            summary=_public_summary(t),
+            emotes=t["emotes"],
+            emote_hands=measured,
             emotes_per_hand=t["emotes"] / measured if measured else None,
             avg_think_seconds=t["think_us"] / (samples * 1_000_000) if samples else None,
             think_samples=samples,
             seven_deuce_wins=t["seven_deuce_wins"] if t["seven_deuce_hands"] else None,
             most_won_from=_rival(best, names, uid, 1),
             most_lost_to=_rival(best, names, uid, -1),
+            vs_me=None if uid == viewer_uid else pairs.get((viewer_uid, uid), 0),
         )
 
 
-def _table_response(token, context, period, totals, names, best, metric, order, limit, position):
-    rows = list(_table_entries(totals, names, best))
+def _table_response(token, context, period, totals, names, best, pairs, viewer_uid: int, metric, order, limit):
+    rows = list(_table_entries(totals, names, best, pairs, viewer_uid))
     return seal_for_token(token, context, dict(
-        **period.response(), metric=metric, order=order, position=position,
+        **period.response(), metric=metric, order=order,
         entries=_ranked(rows, metric, order, limit), truncated=len(rows) > limit,
     ))
 
@@ -355,9 +368,6 @@ def make_leaderboard_router(
     async def get_standings(req: SecureRequest) -> SecureResponse:
         at = now()
         session, context, params = open_request(session_store, req, at, "/leaderboard/stats")
-        position = params.get("position")
-        if "position" in params and position not in POSITION_ORDER:
-            raise HTTPException(400, "bad position")
         period = _period(params, at)
         if "emote_usage" in params:
             nickname = _emote_filter(params)
@@ -371,15 +381,16 @@ def make_leaderboard_router(
             return seal_for_token(session.token, context, {"backfill_percent": progress})
         if "emote_usage" in params:
             async with stats_snapshot(sm) as through, sm() as db:
-                entries = await load_emote_usage(db, through, period.start, period.end, position, nickname)
+                entries = await load_emote_usage(db, through, period.start, period.end, None, nickname)
             return await run_cpu(seal_for_token, session.token, context, dict(
-                **period.response(), position=position, entries=entries,
+                **period.response(), entries=entries,
             ))
-        totals, best = await cache.get(sm, period.start, period.end, position)
-        # 筛选位置时，对手可以不在榜上。只查展示名，不读取账户、私牌或牌型信息。
+        totals, best, pairs = await cache.get(sm, period.start, period.end)
         uids = set(totals).union(other for _, others in best.values() for other in others)
         async with sm() as db:
             names = dict((await db.execute(select(User.id, User.nickname).where(User.id.in_(uids)))).all())
-        return await run_cpu(_table_response, session.token, context, period, totals, names, best, metric, order, limit, position)
+        return await run_cpu(
+            _table_response, session.token, context, period, totals, names, best, pairs, session.uid, metric, order, limit,
+        )
 
     return router

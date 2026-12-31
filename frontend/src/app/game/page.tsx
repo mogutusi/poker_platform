@@ -9,6 +9,7 @@ import ConnectionBanner from "@/components/ConnectionBanner"
 import FreeEntryVote from "@/components/FreeEntryVote"
 import RoomConfig from "@/components/RoomConfig"
 import HandResult from "@/components/HandResult"
+import TablePlayerCard from "@/components/table/TablePlayerCard"
 import AiPlayers from "@/components/AiPlayers"
 import TableControls from "@/components/table/TableControls"
 import TopUpControl from "@/components/table/TopUpControl"
@@ -104,6 +105,7 @@ function GameView() {
   const portrait = layout === "portrait"
   const compact = layout !== "wide"
   const [hideMemes, setHideMemes] = useState(false) // 「屏蔽别人的表情」(0126,存在这台浏览器)
+  const [inspectedPlayer, setInspectedPlayer] = useState<string | null>(null) // 点击座位头像/名牌查看公开数据小卡片
 
   useEffect(() => {
     if (!getSession()) {
@@ -586,6 +588,23 @@ function GameView() {
               <HandResult onDismiss={clearResult} />
             </div>
           )}
+          {/* 玩家公开数据小卡片：宽屏停靠左侧空白区（若本手结算同时展开则在左栏自动叠放），窄屏/手机端转为顶部紧凑悬浮框且不遮挡底部操作区。 */}
+          {inspectedPlayer && (
+            <div
+              className={cn(
+                "table-player-hud z-40",
+                boardDone && state.lastResult ? "table-player-hud--below-result" : "",
+              )}
+            >
+              <TablePlayerCard
+                nickname={inspectedPlayer}
+                me={state.me}
+                seatPoints={seats.find((s) => s.player?.name === inspectedPlayer)?.player?.points}
+                handVersion={state.lastResult}
+                onClose={() => setInspectedPlayer(null)}
+              />
+            </div>
+          )}
           <div
             data-testid="table-box"
             className="table-surface relative isolate w-full mx-auto"
@@ -795,6 +814,10 @@ function GameView() {
                           isCurrentPlayer={true}
                           folded={tableCardsVisible && currentPlayerFolded}
                           position={positions.get(seat.number - 1)}
+                          onInspect={() =>
+                            setInspectedPlayer((cur) => (cur === seat.player!.name ? null : seat.player!.name))
+                          }
+                          inspected={inspectedPlayer === seat.player.name}
                           className="scale-105"
                         />
                       </div>
@@ -807,6 +830,10 @@ function GameView() {
                         isCurrentPlayer={false}
                         folded={seatFolded}
                         position={positions.get(seat.number - 1)}
+                        onInspect={() =>
+                          setInspectedPlayer((cur) => (cur === seat.player!.name ? null : seat.player!.name))
+                        }
+                        inspected={inspectedPlayer === seat.player.name}
                         className="scale-90"
                       />
                       {tableCardsVisible && (!seatFolded || isRevealed) && hand.length === 2 && (

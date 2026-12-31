@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Poker trial deployment root for release switches
+
+[Path]
+PathChanged=/opt/poker-trial
+Unit=poker-trial-prune.service
+
+[Install]
+WantedBy=multi-user.target

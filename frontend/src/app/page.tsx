@@ -6,9 +6,12 @@ import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { UpdateDialog, type UpdatePhase } from "@/components/UpdateDialog"
 import { login, LoginError } from "@/transport/login"
+import { desktop, desktopProfile, type DesktopProfile } from "@/transport/desktop"
 import { availableKey, forgetDevice, type KeyChoice, type KeySource } from "@/transport/device"
 import pokerRoomBg from "@/pics/poker-room.webp"
+import "./login-mobile.css"
 
 export default function PokerLoginPage() {
   const router = useRouter()
@@ -29,18 +32,40 @@ export default function PokerLoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
+  const [profile, setProfile] = useState<DesktopProfile | null>(null)
+  const platform = profile?.platform ?? "windows"
+  const [rebinding, setRebinding] = useState(false)
+  const [updatePhase, setUpdatePhase] = useState<UpdatePhase | null>(null)
 
   useEffect(() => {
-    setReady(true)
+    if (!desktop) setReady(true)
     // 被服务器断开时,是带着原因跳回这一页的(见 transport/ws.ts)。不说清楚的话,用户看到的
     // 只是「莫名其妙回到了登录页」。用 location 读而不是 useSearchParams:后者会逼整棵子树进
     // Suspense 边界(Next 15 的要求,0077 在 /game 上踩过)。
     const reason = new URLSearchParams(window.location.search).get("reason")
     if (reason === "displaced") setNotice("这个账号刚在别处登录,本页的连接已被接管。")
     else if (reason === "expired") setNotice("会话已过期,请重新登录。")
+    if (!desktop) return
+    let current = true
+    desktopProfile().then(profile => {
+      if (!current) return
+      setUsername(profile.name)
+      setProfile(profile)
+      setReady(true)
+      if (profile.restartRequired) {
+        // 窗口刷新时沿用 Go 已校验的更新状态，不再要求登录或重新下载。
+        submitting.current = true
+        setPassword("")
+        setUpdatePhase("restart")
+      }
+    }).catch(() => {
+      if (current) setError("无法读取绑定账号，请重试。")
+    })
+    return () => { current = false }
   }, [])
 
   useEffect(() => {
+    if (desktop) return
     const syncDevice = () => {
       const source = availableKey(username)
       if (source !== savedKey) {
@@ -78,33 +103,75 @@ export default function PokerLoginPage() {
     setNotice("已忘记此设备，请重新输入登录密钥。")
   }
 
+  const handleRebind = async () => {
+    if (!desktop || !ready || submitting.current) return
+    submitting.current = true
+    setRebinding(true)
+    setError(null)
+    setNotice(null)
+    try {
+      // 取消时原生客户端返回原账号。即使只换了密钥，也请玩家重新输入密码。
+      const next = await desktopProfile("Rebind")
+      setPassword("")
+      setUsername(next.name)
+      setProfile(next)
+    } catch {
+      setError(platform === "windows" ? "未能更换账号或密钥，已保留原账号。请查看控制台提示后重试。"
+        : "未能更换账号或密钥，已保留原账号。请重试。")
+    } finally {
+      submitting.current = false
+      setRebinding(false)
+    }
+  }
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!ready || submitting.current || secondsLeft > 0) return
+    if (!ready || rebinding || submitting.current || secondsLeft > 0) return
     submitting.current = true
     setError(null)
     setNotice(null)
     setIsLoading(true)
 
     try {
-      const choice: KeyChoice = useSaved && savedKey ? { use: savedKey } : { key: kUser }
-      if ("use" in choice && choice.use === "remembered" && unlockPassword !== null) {
-        choice.unlockPassword = unlockPassword
+      if (desktop) {
+        await login(username, password, undefined, () => {
+          setPassword("")
+          setUpdatePhase("updating")
+        })
+      } else {
+        const choice: KeyChoice = useSaved && savedKey ? { use: savedKey } : { key: kUser }
+        if ("use" in choice && choice.use === "remembered" && unlockPassword !== null) {
+          choice.unlockPassword = unlockPassword
+        }
+        await login(username, password, choice)
       }
-      await login(username, password, choice)
       setKUser("")
       setPassword("")
       setUnlockPassword(null)
       router.replace("/lobby")
     } catch (err) {
+      if (desktop && err instanceof LoginError && err.kind === "restart") {
+        // 保持旧版登录和换绑锁定。只有弹窗确认按钮可以请求进程重启。
+        setPassword("")
+        setIsLoading(false)
+        setUpdatePhase("restart")
+        return
+      }
       submitting.current = false
       setIsLoading(false)
       setUnlockPassword(value => value === null ? null : "")
+      if (desktop && err instanceof LoginError && err.kind === "update") {
+        // Go 已切换静态页面。旧页面不持有新会话，刷新后由玩家重新登录。
+        setPassword("")
+        window.location.reload()
+        return
+      }
+      setUpdatePhase(null)
       if (err instanceof LoginError && err.retryAfter) {
         setRetryAccount(username)
         setRetryUntil(Date.now() + err.retryAfter * 1000)
         setRetrySeconds(err.retryAfter)
-      } else if (err instanceof LoginError && err.kind === "unlock") {
+      } else if (!desktop && err instanceof LoginError && err.kind === "unlock") {
         setError(unlockPassword === null
           ? "无法解锁本机密钥。请检查密码，若在别处改过密码，请选择“用旧密码解锁”，也可以重新输入 K_user。"
           : "旧密码未能解锁本机密钥。请核对旧密码，或选择“换一把 K_user 密钥”重新输入密钥。")
@@ -119,7 +186,7 @@ export default function PokerLoginPage() {
   }
 
   return (
-      <div 
+      <div data-login-platform={profile?.platform}
         className="min-h-screen relative overflow-hidden flex items-center justify-center p-4"
         style={{
           backgroundColor: "#17100b",
@@ -147,7 +214,7 @@ export default function PokerLoginPage() {
                 {error}
               </div>
             )}
-            <div className="space-y-3">
+            <div className="login-field space-y-3">
               <Label 
                 htmlFor="username" 
                 className="text-white font-bold text-lg tracking-wider uppercase"
@@ -164,9 +231,11 @@ export default function PokerLoginPage() {
               <Input
                   id="username"
                   type="text"
-                  autoComplete="username"
+                  readOnly={desktop}
+                  autoComplete={desktop ? "off" : "username"}
                   value={username}
                   onChange={(e) => {
+                    if (desktop) return
                     setUsername(e.target.value)
                     setPassword("")
                     setKUser("")
@@ -196,7 +265,7 @@ export default function PokerLoginPage() {
                   }}
               />
             </div>
-            <div className="space-y-3">
+            <div className="login-field space-y-3">
               <Label 
                 htmlFor="password" 
                 className="text-white font-bold text-lg tracking-wider uppercase"
@@ -217,7 +286,7 @@ export default function PokerLoginPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  disabled={!ready || isLoading}
+                  disabled={!ready || isLoading || rebinding}
                   className="h-12 bg-black/20 backdrop-blur-sm border-2 rounded-lg text-white placeholder:text-orange-200/60 focus:ring-0 transition-all font-semibold input-shine"
                   style={{
                     fontFamily: "var(--font-orbitron), monospace",
@@ -237,7 +306,7 @@ export default function PokerLoginPage() {
               />
             </div>
 
-            {!useSaved && (
+            {!desktop && !useSaved && (
               <div className="space-y-3">
                 <Label
                   htmlFor="kuser"
@@ -277,8 +346,26 @@ export default function PokerLoginPage() {
               </div>
             )}
 
-            <div className="space-y-2 rounded-lg bg-black/45 px-4 py-3 text-sm text-amber-50 backdrop-blur-sm">
-              {useSaved ? (
+            <div className="login-binding space-y-2 rounded-lg bg-black/45 px-4 py-3 text-sm text-amber-50 backdrop-blur-sm">
+              {desktop ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p role="status" className="flex-1 basis-44 text-xs leading-5 text-amber-100/90">
+                    {rebinding ? (platform === "windows" ? "请在启动器控制台输入账号和密钥。留空按回车可取消。"
+                      : "请在弹出的绑定窗口中输入账号和密钥。")
+                      : !ready ? (error ? "账号读取失败。" : "正在读取账号…")
+                      : profile?.pending ? "客户端已更新，请输入刚才的密码继续登录。"
+                      : profile?.saved ? "已绑定本机账号，请输入游戏密码。"
+                      : "首次登录成功后，客户端会用游戏密码加密保存密钥。"}
+                  </p>
+                  {!ready && error ? (
+                    <button type="button" onClick={() => window.location.reload()}
+                      className="text-amber-200 underline underline-offset-4">重新读取账号</button>
+                  ) : (
+                    <button type="button" onClick={handleRebind} disabled={!ready || isLoading || rebinding}
+                      className="text-amber-200 underline underline-offset-4 disabled:opacity-60">换账号或密钥</button>
+                  )}
+                </div>
+              ) : useSaved ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>{savedKey === "legacy" ? "将使用本机原有密钥" : "已记住此账号的密钥"}</span>
                   <button type="button" disabled={isLoading}
@@ -300,7 +387,7 @@ export default function PokerLoginPage() {
                   </p>
                 </>
               )}
-              {useSaved && savedKey === "remembered" && (
+              {!desktop && useSaved && savedKey === "remembered" && (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-amber-100/90">在别处改过密码？</span>
@@ -327,7 +414,7 @@ export default function PokerLoginPage() {
                   </div>
                 </div>
               )}
-              {savedKey && (
+              {!desktop && savedKey && (
                 <button type="button" disabled={isLoading} onClick={handleForget}
                   className="text-amber-200 underline underline-offset-4">忘记此设备</button>
               )}
@@ -379,7 +466,7 @@ export default function PokerLoginPage() {
                   e.currentTarget.style.textShadow = "0 0 10px rgba(246, 243, 67, 0.8), 0 2px 4px rgba(0, 0, 0, 0.8)"
                   e.currentTarget.style.color = "#f6f343"
                 }}
-                disabled={!ready || isLoading || secondsLeft > 0}
+                disabled={!ready || isLoading || rebinding || secondsLeft > 0}
                 onMouseMove={(e) => {
                   if (isHovered && !isLoading) {
                     const rect = e.currentTarget.getBoundingClientRect()
@@ -391,7 +478,7 @@ export default function PokerLoginPage() {
                 }}
             >
               <span className="relative z-10" aria-live="polite">
-                {!ready ? '正在加载登录程序…' : isLoading ? 'Loading...' : 'Enter'}
+                {rebinding ? (platform === "windows" ? '等待控制台输入…' : '等待绑定…') : !ready ? (error ? '请重试' : '正在加载登录程序…') : isLoading ? 'Loading...' : 'Enter'}
               </span>
               {isHovered && !isLoading && (
                 <div 
@@ -409,6 +496,7 @@ export default function PokerLoginPage() {
             忘记登录密码请联系管理员重置，并准备好 K_user 密钥。
           </p>
         </div>
+        {desktop && updatePhase && <UpdateDialog phase={updatePhase} platform={platform} />}
       </div>
   )
 }

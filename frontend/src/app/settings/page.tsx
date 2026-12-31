@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { changeNickname, fetchProfile, RestError, type Profile } from "@/transport/rest"
 import { availableKey, forgetDevice } from "@/transport/device"
+import { desktop } from "@/transport/desktop"
 import { changeDevicePassword } from "@/transport/devicePassword"
 import { getSession } from "@/transport/session"
 import { setMe } from "@/store/room"
@@ -126,7 +127,7 @@ export default function SettingsPage() {
       const { deviceWarning } = await changeDevicePassword(profile.name, oldPassword, newPassword)
       setOldPassword("")
       setNewPassword("")
-      setRemembered(availableKey(profile.name) === "remembered")
+      if (!desktop) setRemembered(availableKey(profile.name) === "remembered")
       setPasswordMsg({
         ok: true,
         text: "密码已更新。你在其它设备上的登录已被退出。当前设备继续有效，下次登录请用新密码。",
@@ -146,7 +147,7 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    if (!profile) return
+    if (desktop || !profile) return
     const sync = () => setRemembered(availableKey(profile.name) === "remembered")
     sync()
     window.addEventListener("storage", sync)
@@ -247,7 +248,9 @@ export default function SettingsPage() {
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">Password</p>
           <p className="text-lg font-semibold text-primary">修改密码</p>
           <p id="new-password-hint" className="mt-1 text-xs text-muted-foreground">
-            {NEW_PASSWORD_HINT} 请避开常见密码。修改后，其它设备会退出登录。再次登录时，若无法解锁已保存的密钥，请用旧密码解锁一次，或重新输入 K_user。
+            {NEW_PASSWORD_HINT} 请避开常见密码。修改后，其它设备会退出登录。
+            {desktop ? "若下次登录无法解锁，请在登录页选择「换账号或密钥」。"
+              : "再次登录时，若无法解锁已保存的密钥，请用旧密码解锁一次，或重新输入 K_user。"}
           </p>
           <form onSubmit={handlePassword} className="mt-4 grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
@@ -299,8 +302,8 @@ export default function SettingsPage() {
           <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">K_user</p>
           <p className="text-lg font-semibold text-primary">更换 K_user 密钥</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            管理员通常每 90 天更换一次密钥。下次登录时输入账号，选择“换一把 K_user 密钥”，
-            再输入新的 32 位十六进制密钥。登录成功后，浏览器才会替换此账号的旧密钥。
+            {desktop ? "请退出登录，在登录页选择「换账号或密钥」，按提示输入账号和管理员发放的新密钥。"
+              : "管理员通常每 90 天更换一次密钥。下次登录时输入账号，选择“换一把 K_user 密钥”，再输入新的 32 位十六进制密钥。登录成功后，浏览器才会替换此账号的旧密钥。"}
           </p>
           {rotateHint && (
             // 登录时服务器是用宽限期内的旧钥认出你的,宽限期一过这把就废了。
@@ -308,7 +311,7 @@ export default function SettingsPage() {
               你这次登录用的是旧钥匙,请尽快向管理员要新的换上。
             </p>
           )}
-          {remembered && (
+          {!desktop && remembered && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-muted-foreground">浏览器已记住此账号的密钥，退出后仍保留。</p>
               <Button type="button" variant="outline" disabled={passwordBusy} onClick={handleForget}>忘记此设备</Button>

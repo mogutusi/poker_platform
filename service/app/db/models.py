@@ -173,6 +173,7 @@ class HandRecord(SQLModel, table=True):
 
 class HandParticipant(SQLModel, table=True):
     # 一手牌的一个参与者(对齐 core.records.ParticipantWrite);(hand_id, uid) 复合主键 = 一手内一人一行。
+    __table_args__ = (Index("ix_handparticipant_uid_hand", "uid", "hand_id"),)
     hand_id: int = Field(foreign_key="handrecord.id", primary_key=True)  # 所属手牌(FK → handrecord.id)
     uid: int = Field(foreign_key="user.id", primary_key=True)  # 参与者不可变账号主键(FK → user.id)
     initial_points: int  # 开局锁入本手的筹码(in_game_points 快照)

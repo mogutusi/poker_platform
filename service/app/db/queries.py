@@ -10,7 +10,7 @@ from sqlalchemy import and_, case, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
-from app.db.accounts import enabled
+from app.db.accounts import enabled, latest_action_id
 from app.db.models import DMMessage, DMReadCursor, HandAudit, HandDetail, HandParticipant, HandParticipantDetail, HandRecord, HandShown, User
 
 
@@ -24,6 +24,7 @@ class LoginUser(NamedTuple):
     k_cur: str | None  # 当前 SM4 密钥 hex;NULL = 未发密钥(未启用登录)
     k_prev: str | None  # 上一把 SM4 密钥 hex;宽限期内仍可登录(NULL = 无旧钥)
     k_prev_until: float | None  # 旧钥宽限截止(epoch 秒);过期即拒(登录端点查)
+    account_action_id: int | None = None  # 停用后重新启用也必须使旧的待登录握手失效
 
 
 async def load_user_for_login(
@@ -32,11 +33,14 @@ async def load_user_for_login(
     # 按登录账号 name 读鉴权字段供 /user/login(auth.md §登录握手)。无此行返回 None
     # (name 唯一 + NULL 不匹配 → 未启用登录的历史行天然跳过)。秘密 hash_password/k_cur/k_prev 只回给 authenticate,不进日志。
     async with sessionmaker() as session:
-        user = (await session.execute(select(User).where(User.name == name, enabled()))).scalar_one_or_none()
-        if user is None:
+        row = (await session.execute(
+            select(User, latest_action_id()).where(User.name == name, enabled())
+        )).one_or_none()
+        if row is None:
             return None
+        user, action_id = row
         return LoginUser(
-            user.id, user.name, user.nickname, user.hash_password, user.k_cur, user.k_prev, user.k_prev_until
+            user.id, user.name, user.nickname, user.hash_password, user.k_cur, user.k_prev, user.k_prev_until, action_id
         )
 
 

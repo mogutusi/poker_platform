@@ -10,6 +10,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from contextlib import suppress
@@ -20,12 +21,13 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import gameconfig
-from app.auth.channel import seal_envelope
+from app.auth.channel import hmac_sm3, seal_envelope
 from app.auth.credentials import LOGIN_MAX_BYTES, LOGIN_PROTOCOL, LOGIN_ROUTE, login_keys, read_login
 from app.auth.nonce import NonceCache
 from app.auth.passwords import verify_password
 from app.auth.session import SessionStore
 from app.db.queries import LoginUser, load_user_for_login
+from app.rest import bootstrap
 from app.rest.cpu import run_cpu
 from app.rest.login_limit import LoginLimit, busy
 
@@ -67,7 +69,6 @@ def make_login_router(
     limit = LoginLimit(clock)
     router = APIRouter()
 
-    @router.post("/user/login", response_model=LoginResponse)
     async def login(req: LoginRequest) -> LoginResponse:
         # 限制键长度并先筛掉明显无效的输入，不占用查询和计算名额。
         try:
@@ -89,6 +90,33 @@ def make_login_router(
         except Exception:
             log.exception("login: user lookup failed")
             raise HTTPException(status_code=401, detail="login failed") from None
+
+    async def verify(
+        user: LoginUser, password: str, rotate: bool, valid: Callable[[float], bool],
+        *, request_hash: str | None = None,
+    ) -> float:
+        # 两条入口共用密码限流和签发前的账号复核。调用期间必须持有 limit.admit(name)。
+        if user.hash_password is None:
+            raise bootstrap.denied()
+        correct = await _login_cpu(verify_password, password, user.hash_password)
+        current = await lookup(user.name)
+        issued_at = now()
+        if (
+            current != user or not valid(issued_at)
+            or (rotate and (user.k_prev_until is None or issued_at > user.k_prev_until))
+        ):
+            raise bootstrap.denied()
+        if not correct:
+            if not re.fullmatch(r"[0-9a-fA-F]{32}\$[1-9]\d*\$[0-9a-fA-F]{64}", user.hash_password):
+                raise bootstrap.denied()
+            # 旧登录按请求摘要记失败；新入口已一次性消费经认证的 boot_id。
+            if request_hash is not None and not rejected.check_and_add(
+                user.name, request_hash, issued_at, 2 * gameconfig.LOGIN_REPLAY_WINDOW_SECONDS,
+            ):
+                raise busy()
+            limit.failed_password(user.name)
+            raise bootstrap.denied()
+        return issued_at
 
     async def check(name: str, frame: bytes) -> LoginResponse:
         user = await lookup(name)
@@ -116,24 +144,10 @@ def make_login_router(
         # 两种结果都必须可去重。容量不足时不能退化为只验证密码却不记失败。
         if nonce_cache.full(checked_at) or rejected.full(checked_at):
             raise busy()
-        correct = await _login_cpu(verify_password, attempt.password, user.hash_password)
-        # 改密、改名、轮换、过期或查询失败不能算作密码错误，也不能签发旧身份的会话。
-        current = await lookup(name)
-        issued_at = now()
-        if (
-            current != user or abs(issued_at - attempt.ts) > window
-            or (rotate and (user.k_prev_until is None or issued_at > user.k_prev_until))
-        ):
-            raise HTTPException(status_code=401, detail="login failed")
-        if not correct:
-            # 未启用或损坏的凭据不算输错密码。沿用原验证器对旧版可用凭据的兼容性。
-            if not re.fullmatch(r"[0-9a-fA-F]{32}\$[1-9]\d*\$[0-9a-fA-F]{64}", user.hash_password):
-                raise HTTPException(status_code=401, detail="login failed")
-            # 相同错误包只计算一次。不同的密码即便复用 nonce 也不能绕过计数。
-            if not rejected.check_and_add(name, attempt.request_hash, issued_at, 2 * window):
-                raise busy()
-            limit.failed_password(name)
-            raise HTTPException(status_code=401, detail="login failed")
+        issued_at = await verify(
+            user, attempt.password, rotate, lambda t: abs(t - attempt.ts) <= window,
+            request_hash=attempt.request_hash,
+        )
         # 同账号从准入到此处互斥。有效 nonce 不能提前驱逐，2W 覆盖客户端时钟超前的情况。
         if not nonce_cache.check_and_add(name, attempt.client_nonce, issued_at, 2 * window):
             raise busy()
@@ -162,5 +176,67 @@ def make_login_router(
         ).encode("utf-8")
         response = seal_envelope(*login_keys(k_user, response=True), 1, payload)
         return LoginResponse(frame=response.hex())
+
+    helper = os.environ.get("POKER_BOOTSTRAP_HELPER")
+    only = os.environ.get("POKER_BOOTSTRAP_ONLY", "0")
+    if only not in ("0", "1"):
+        raise ValueError("POKER_BOOTSTRAP_ONLY must be 0 or 1")
+    if only == "1":
+        if not helper or not os.path.isfile(helper) or not os.access(helper, os.X_OK):
+            raise ValueError("POKER_BOOTSTRAP_ONLY requires an executable POKER_BOOTSTRAP_HELPER")
+    else:
+        router.add_api_route("/user/login", login, methods=["POST"], response_model=LoginResponse)
+    if not helper:
+        return router
+    if not os.path.isabs(helper):
+        raise ValueError("POKER_BOOTSTRAP_HELPER must be an absolute path")
+    boots = bootstrap.BootStore()
+
+    @router.post("/client/bootstrap/v1/open")
+    async def boot_open(req: bootstrap.OpenRequest) -> dict:
+        req.check(now())
+        if boots.nonces.contains(req.name, req.nonce, now()):
+            raise bootstrap.denied()
+        async with limit.admit(req.name):
+            user = await lookup(req.name)
+            if user is None:
+                raise bootstrap.denied()
+            checked = now()
+            req.check(checked)
+            key, rotate = req.authenticate(user, checked)
+            boots.reserve(req, checked)
+            secret, reply = await _login_cpu(bootstrap.exchange, helper, req, key)
+            if user != await lookup(req.name):
+                raise bootstrap.denied()
+            issued = now()
+            req.check(issued)
+            if rotate and (user.k_prev_until is None or issued > user.k_prev_until):
+                raise bootstrap.denied()
+            boots.put(reply["boot_id"], secret, user, rotate, issued)
+            return reply
+
+    @router.post("/client/bootstrap/v1/login", response_model=LoginResponse)
+    async def boot_login(req: bootstrap.BootLogin) -> LoginResponse:
+        record = boots.get(req, now())
+        user = record.user
+        async with limit.admit(user.name):
+            password = await _login_cpu(req.password, record.boot)
+            boots.consume(req.boot_id, record, now())
+            if user != await lookup(user.name) or now() >= record.expires or (
+                record.rotate and (user.k_prev_until is None or now() > user.k_prev_until)
+            ):
+                raise bootstrap.denied()
+            issued = await verify(user, password, record.rotate, lambda t: t < record.expires)
+            limit.succeeded(user.name)
+            sid, session = session_store.create(
+                user.name, user.nickname, issued, uid=user.uid, confirmed=False,
+                token_for_sid=lambda sid: hmac_sm3(record.boot, b"game/" + sid.encode("ascii")),
+            )
+            payload = json.dumps({
+                "boot_id": req.boot_id, "session_id": sid, "rotate": record.rotate,
+                "issued_at": issued, "confirm_by": session.confirm_by, **session.timing(),
+            }).encode()
+            frame = seal_envelope(*bootstrap.login_keys(record.boot, response=True), 1, payload)
+            return LoginResponse(frame=frame.hex())
 
     return router
