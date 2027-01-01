@@ -34,10 +34,9 @@ export default function CommunityBoard({
   const recap = state.reveals.length ? "上一手摊牌" : state.rabbit
     ? `剩余公共牌 · ${state.rabbit.by} 看的` : anyShown ? "上一手亮牌" : "上一手"
 
-  function cardStyle(winner: boolean, slide = false) {
+  function cardStyle(winner: boolean) {
     return cn(
       "board-face h-full w-full hover:scale-100",
-      slide ? "flop-slide" : "deal-in",
       highlight && (winner ? "ring-amber-300 ring-2" : "brightness-[0.82]"),
     )
   }
@@ -75,13 +74,13 @@ export default function CommunityBoard({
                   <div data-board-slot data-run1-card>
                     {i === split && <span data-run-label="1">1</span>}
                     {cards[i] && i < shownBoard && (
-                      <PokerCard card={cards[i]} size={face} className={cardStyle(firstWins)} />
+                      <PokerCard card={cards[i]} size={face} className={cn("deal-in", cardStyle(firstWins))} />
                     )}
                   </div>
                   <div data-board-slot data-run2-card>
                     {i === split && <span data-run-label="2">2</span>}
                     {second[i] && shownSecond && (
-                      <PokerCard card={second[i]} size={face} className={cardStyle(best2?.has(cardCode(state.secondBoard[i])) ?? false)} />
+                      <PokerCard card={second[i]} size={face} className={cn("deal-in", cardStyle(best2?.has(cardCode(state.secondBoard[i])) ?? false))} />
                     )}
                   </div>
                 </div>
@@ -92,13 +91,18 @@ export default function CommunityBoard({
             return (
               <div key={i} data-board-slot style={{ zIndex: 5 - i }}>
                 {cards[i] && i < shownBoard ? (
-                  <PokerCard
-                    card={cards[i]}
-                    size={face}
-                    fit="contain"
-                    className={cardStyle(firstWins || (twice && !!best2?.has(code)), slide)}
+                  // 让外层负责位移，避免 WebKit 同时在动画层裁剪圆角并合成牌图。
+                  <div
+                    className={cn("h-full w-full", slide ? "flop-slide" : "deal-in")}
                     style={slide ? { "--dx": `calc(${-i} * (var(--card-w) + var(--board-gap)))` } as CSSProperties : undefined}
-                  />
+                  >
+                    <PokerCard
+                      card={cards[i]}
+                      size={face}
+                      fit="contain"
+                      className={cardStyle(firstWins || (twice && !!best2?.has(code)))}
+                    />
+                  </div>
                 ) : !playing && remaining ? (
                   <div data-rabbit-card className="deal-in h-full w-full opacity-60 outline-dashed outline-pink-300/80">
                     <PokerCard card={remaining} size={face} fit="contain" className="board-face h-full w-full hover:scale-100" />

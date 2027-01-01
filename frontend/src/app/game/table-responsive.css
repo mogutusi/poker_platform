@@ -110,6 +110,10 @@
   outline-width: var(--gold-edge);
   outline-offset: var(--gold-edge);
 }
+/* 发牌结束后释放动画层，避免牌图一直留在独立合成层。 */
+.community-row :is(.flop-slide, .deal-in):not([data-rabbit-card]) {
+  animation-fill-mode: backwards;
+}
 .community-row .board-face.ring-amber-300 {
   box-shadow: 0 0 0 var(--gold-edge) #ffd353, 0 0 var(--board-gap) #ffbe3599;
 }

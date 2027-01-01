@@ -79,19 +79,22 @@ function checkAnimatedWebP(view: DataView, limits: MediaLimits) {
   budget.done()
 }
 
-/** 动画和 GIF 保持原始字节，避免 canvas 只保留首帧。其余图片先在浏览器裁剪、缩小。 */
+/** 动画和 GIF 返回实际 MIME 并保持原始字节，避免 canvas 只保留首帧。其余图片重新编码。 */
 export function checkImageHeader(bytes: ArrayBuffer, mime: string, kind: MediaKind, limits: MediaLimits) {
   const view = new DataView(bytes)
   if (view.byteLength < 30) throw new Error(invalid)
   const u32 = (offset: number) => view.getUint32(offset)
-  const webp = mime === 'image/webp' && u32(0) === 0x52494646 && u32(8) === 0x57454250
-  const gif = mime === 'image/gif' && u32(0) === 0x47494638 && [0x3761, 0x3961].includes(view.getUint16(4))
+  const webp = u32(0) === 0x52494646 && u32(8) === 0x57454250
+  const gif = u32(0) === 0x47494638 && [0x3761, 0x3961].includes(view.getUint16(4))
   if (gif || (webp && u32(12) === 0x56503858 && (view.getUint8(20) & 2))) {
     if (kind !== 'emote') throw new Error(invalid)
+    // 部分聊天软件将动态 WebP 存为 .gif，系统会据此误报类型或留空。
+    // 仅对这两种动图兼容此情况，实际格式和预览 MIME 都由文件内容决定。
+    if (!['image/gif', 'image/webp', '', 'application/octet-stream'].includes(mime)) throw new Error(badAnimation)
     if (view.byteLength > limits.max_upload_bytes) throw new Error('动图不能超过 ' + sizeLabel(limits.max_upload_bytes) + '。')
     if (gif) checkGif(view, limits)
     else checkAnimatedWebP(view, limits)
-    return 'original'
+    return gif ? 'image/gif' : 'image/webp'
   }
   if (mime === 'image/png' && u32(0) === 0x89504e47 && u32(4) === 0x0d0a1a0a && u32(12) === 0x49484452) {
     checkSize(u32(16), u32(20), limits)
@@ -101,7 +104,7 @@ export function checkImageHeader(bytes: ArrayBuffer, mime: string, kind: MediaKi
     }
     return 'compress'
   }
-  if (webp) {
+  if (mime === 'image/webp' && webp) {
     const tag = String.fromCharCode(...new Uint8Array(bytes, 12, 4))
     if (tag === 'VP8X') {
       const u24 = (i: number) => view.getUint16(i, true) + (view.getUint8(i + 2) << 16)
@@ -148,7 +151,8 @@ function prepared(bytes: ArrayBuffer, mime: string) {
 export async function prepareImage(file: File, kind: MediaKind, limits: MediaLimits) {
   if (file.size > limits.max_source_bytes) throw new Error('原图不能超过 ' + sizeLabel(limits.max_source_bytes) + '。')
   const bytes = await file.arrayBuffer()
-  if (checkImageHeader(bytes, file.type, kind, limits) === 'original') return prepared(bytes, file.type)
+  const format = checkImageHeader(bytes, file.type, kind, limits)
+  if (format !== 'compress') return prepared(bytes, format)
   const image = await createImageBitmap(file).catch(() => { throw new Error(invalid) })
   try {
     checkSize(image.width, image.height, limits)

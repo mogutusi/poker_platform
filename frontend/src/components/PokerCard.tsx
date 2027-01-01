@@ -62,8 +62,9 @@ const CARDS_BASE = '/cards'
 
 const SUIT_ICON = { hearts: Heart, diamonds: Diamond, clubs: Club, spades: Spade }
 
+// load 事件不能保证 WebKit 已画出图片。始终保留这层，图片未就绪时让它盖住破图图标。
 // 自己的底牌下半部分会被座位遮住，点数与花色都放在上半部。
-function FacePlaceholder({ card }: { card: Card }) {
+function FacePlaceholder({ card, loaded }: { card: Card; loaded: boolean }) {
   const Suit = SUIT_ICON[card.suit]
   const red = card.suit === 'hearts' || card.suit === 'diamonds'
   return (
@@ -72,7 +73,8 @@ function FacePlaceholder({ card }: { card: Card }) {
       aria-hidden="true"
       viewBox="0 0 40 56"
       preserveAspectRatio="xMidYMin meet"
-      className={cn('pointer-events-none absolute inset-0 h-full w-full bg-white', red ? 'text-[#c61d29]' : 'text-[#13151a]')}
+      className={cn('pointer-events-none absolute inset-0 h-full w-full bg-white', !loaded && 'z-10',
+        red ? 'text-[#c61d29]' : 'text-[#13151a]')}
       fill="currentColor"
     >
       <text x="11" y="19" textAnchor="middle" fontFamily="Arial, sans-serif" fontWeight="bold" fontSize={card.rank === '10' ? 16 : 21}>
@@ -114,8 +116,6 @@ interface PokerCardProps {
   /** 公共牌留出完整四角，印花补丁跟随同一套缩放。 */
   fit?: 'cover' | 'contain'
   className?: string
-  /** Inline style, e.g. the --dx offset the flop slide animation starts from. */
-  style?: React.CSSProperties
 }
 
 function PrintedFace({ card, fit, src }: Pick<PokerCardProps, 'card' | 'fit'> & { src: string }) {
@@ -126,13 +126,15 @@ function PrintedFace({ card, fit, src }: Pick<PokerCardProps, 'card' | 'fit'> & 
 
   return (
     <>
+      <FacePlaceholder card={card} loaded={loaded} />
       <img
         data-card-face
         src={src}
+        decoding="sync"
         alt={`${card.rank} of ${card.suit}`}
         onLoad={() => setLoaded(true)}
         onError={() => setLoaded(false)}
-        className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')}
+        className={cn('relative h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')}
       />
       {card.rank === '10' && card.suit === 'spades' && <TenSpadesPip src={src} aspect={aspect} />}
       {face && (
@@ -146,12 +148,11 @@ function PrintedFace({ card, fit, src }: Pick<PokerCardProps, 'card' | 'fit'> & 
           <HeartPip transform={`translate(${face.oppositeX} ${face.oppositeY}) rotate(180)`} />
         </svg>
       )}
-      {!loaded && <FacePlaceholder card={card} />}
     </>
   )
 }
 
-export default function PokerCard({ card, isHidden = false, size = 'md', fit = 'cover', className, style }: PokerCardProps) {
+export default function PokerCard({ card, isHidden = false, size = 'md', fit = 'cover', className }: PokerCardProps) {
   const src = isHidden ? `${CARDS_BASE}/back.png` : `${CARDS_BASE}/${getCardFilename(card)}`
   return (
     <div
@@ -160,7 +161,6 @@ export default function PokerCard({ card, isHidden = false, size = 'md', fit = '
         sizeClasses[size],
         className
       )}
-      style={style}
     >
       {isHidden ? (
         <img src={src} alt="Card back" className={cn('h-full w-full object-center', fit === 'contain' ? 'object-contain' : 'object-cover')} />

@@ -55,9 +55,31 @@ it('内置最大的 135 帧动画按完整字节上传，头像拒绝动画，�
   await expect(prepareImage(file, 'emote', { ...limits, max_upload_bytes: 4096 })).rejects.toThrow(/4 KiB/)
 })
 
+it.each(['image/gif', '', 'application/octet-stream'])('动态 WebP 被保存为 .gif，类型为 "%s" 时按真实格式预览', async type => {
+  const { readFileSync } = await import('node:fs')
+  const webp = readFileSync('public/memes/e-wu.webp')
+  const file = new File([Uint8Array.from(webp)], 'animation.gif', { type })
+  const result = await prepareImage(file, 'emote', limits)
+  expect(result.data === webp.toString('base64')).toBe(true)
+  expect(result.preview === 'data:image/webp;base64,' + result.data).toBe(true)
+  await expect(prepareImage(file, 'avatar', limits)).rejects.toThrow(/静态/)
+  await expect(prepareImage(file, 'emote', { ...limits, max_frames: 134 })).rejects.toThrow(/帧/)
+  await expect(prepareImage(file, 'emote', { ...limits, max_upload_bytes: 4096 })).rejects.toThrow(/4 KiB/)
+})
+
+it('动图格式兼容不接受截断数据、无关类型或伪装成动图的静态文件', async () => {
+  const { readFileSync } = await import('node:fs')
+  const webp = Uint8Array.from(readFileSync('public/memes/e-wu.webp'))
+  expect(() => checkImageHeader(webp.buffer, 'image/svg+xml', 'emote', limits)).toThrow()
+  expect(() => checkImageHeader(webp.slice(0, 30).buffer, 'image/gif', 'emote', limits)).toThrow()
+  expect(() => checkImageHeader(png(), 'image/gif', 'emote', limits)).toThrow()
+})
+
 it('GIF 支持表情上传，静态头像仍不允许 GIF', async () => {
   const data = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
   const file = new File([Uint8Array.from(Buffer.from(data, 'base64'))], 'a.gif', { type: 'image/gif' })
   expect(await prepareImage(file, 'emote', limits)).toEqual({ data, preview: 'data:image/gif;base64,' + data })
+  const renamed = new File([file], 'animation.webp', { type: 'image/webp' })
+  expect(await prepareImage(renamed, 'emote', limits)).toEqual({ data, preview: 'data:image/gif;base64,' + data })
   await expect(prepareImage(file, 'avatar', limits)).rejects.toThrow()
 })
